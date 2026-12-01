@@ -209,6 +209,72 @@ impl Session {
             .collect())
     }
 
+    // ------------------------------------------------- timeline (FR-09, FR-12)
+
+    /// Length of the session timeline in samples: the end of the latest take.
+    /// Takes are laid end to end by their `start_sample` (FR-23).
+    pub fn timeline_length(&self) -> u64 {
+        self.takes
+            .iter()
+            .map(|t| t.start_sample + t.length_samples)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Timeline range `[start, end)` of a take.
+    pub fn take_range(&self, take: u32) -> Option<(u64, u64)> {
+        self.take(take)
+            .map(|t| (t.start_sample, t.start_sample + t.length_samples))
+    }
+
+    /// The take covering timeline position `pos`, if any.
+    pub fn take_at(&self, pos: u64) -> Option<&Take> {
+        self.takes
+            .iter()
+            .find(|t| pos >= t.start_sample && pos < t.start_sample + t.length_samples)
+    }
+
+    /// Marker timeline positions, sorted, without duplicates.
+    pub fn marker_positions(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self
+            .markers
+            .iter()
+            .filter_map(|m| self.marker_timeline_position(m))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// First marker strictly after `pos` (FR-09 next marker).
+    pub fn next_marker(&self, pos: u64) -> Option<u64> {
+        self.marker_positions().into_iter().find(|&m| m > pos)
+    }
+
+    /// Last marker strictly before `pos` (FR-09 previous marker).
+    pub fn prev_marker(&self, pos: u64) -> Option<u64> {
+        self.marker_positions().into_iter().rev().find(|&m| m < pos)
+    }
+
+    /// The section between the markers around `pos`, for "loop between two
+    /// markers" (FR-09): from the last marker at or before `pos` (or 0) to
+    /// the next marker after it (or the end of the timeline).
+    pub fn marker_section(&self, pos: u64) -> (u64, u64) {
+        let marks = self.marker_positions();
+        let start = marks
+            .iter()
+            .rev()
+            .find(|&&m| m <= pos)
+            .copied()
+            .unwrap_or(0);
+        let end = marks
+            .iter()
+            .find(|&&m| m > start)
+            .copied()
+            .unwrap_or_else(|| self.timeline_length());
+        (start, end.max(start))
+    }
+
     /// Format and version as read from or written to disk.
     pub(crate) fn header(&self) -> (&str, u32) {
         (&self.format, self.version)
@@ -353,5 +419,35 @@ mod tests {
         // A removed track's file is skipped.
         s.show.remove_tracks(&[1]).unwrap();
         assert_eq!(s.playback_plan(1, 64).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn timeline_and_marker_navigation() {
+        let mut s = Session::new(ShowConfig::new("x", 1).unwrap(), None);
+        assert_eq!(s.timeline_length(), 0);
+        let mut t1 = take(1, 0, &[]);
+        t1.length_samples = 1000;
+        let mut t2 = take(2, 1000, &[]);
+        t2.length_samples = 500;
+        s.add_take(t1);
+        s.add_take(t2);
+        assert_eq!(s.timeline_length(), 1500);
+        assert_eq!(s.take_range(2), Some((1000, 1500)));
+        assert_eq!(s.take_at(999).unwrap().id, 1);
+        assert_eq!(s.take_at(1000).unwrap().id, 2);
+        assert!(s.take_at(1500).is_none());
+
+        s.add_marker(1, 200, "A").unwrap();
+        s.add_marker(2, 100, "B").unwrap(); // timeline 1100
+        s.add_marker(1, 200, "dup").unwrap();
+        assert_eq!(s.marker_positions(), [200, 1100]);
+        assert_eq!(s.next_marker(0), Some(200));
+        assert_eq!(s.next_marker(200), Some(1100));
+        assert_eq!(s.next_marker(1100), None);
+        assert_eq!(s.prev_marker(1100), Some(200));
+        assert_eq!(s.prev_marker(200), None);
+        assert_eq!(s.marker_section(50), (0, 200));
+        assert_eq!(s.marker_section(200), (200, 1100));
+        assert_eq!(s.marker_section(1200), (1100, 1500));
     }
 }
