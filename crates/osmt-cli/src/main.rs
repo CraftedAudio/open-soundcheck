@@ -8,7 +8,10 @@
 //!   `--host fake` runs it on the fake device, with no hardware.
 //! - `osmt-cli record`: record a show into a recording folder, with splice,
 //!   markers and auto-splice (FR-05, FR-10, FR-23).
+//! - `osmt-cli play`: play a recording folder to the outputs, with seek,
+//!   loop, markers, mute/solo (FR-08, FR-09, FR-14, FR-21).
 
+mod play;
 mod record;
 
 use std::io::{IsTerminal, Write};
@@ -100,6 +103,39 @@ enum Command {
         #[arg(long)]
         auto_splice_gb: Option<f64>,
     },
+    /// Play a recording folder back to a device's outputs (virtual soundcheck).
+    ///
+    /// While playing, type: Enter/p = play/pause, 0 = start, n/b = next/prev
+    /// marker, l = loop section, l A-B, l off, seek T, mute N, solo N, q = quit.
+    Play {
+        /// Recording folder (contains session.json).
+        #[arg(long)]
+        folder: PathBuf,
+        /// Use this show's track names and channel numbers (e.g. another console).
+        #[arg(long)]
+        show: Option<PathBuf>,
+        /// Host (default: ASIO if a driver is installed, else the system default).
+        #[arg(long)]
+        host: Option<String>,
+        /// Device index or name (default: the host's default device).
+        #[arg(long)]
+        device: Option<String>,
+        /// Buffer size in frames (default: the driver's).
+        #[arg(long)]
+        buffer: Option<u32>,
+        /// Play only this take.
+        #[arg(long)]
+        take: Option<u32>,
+        /// Start at this time (e.g. 1:30).
+        #[arg(long)]
+        from: Option<String>,
+        /// Loop this time range (e.g. 1:00-2:30).
+        #[arg(long = "loop")]
+        loop_range: Option<String>,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<f64>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -143,6 +179,27 @@ fn main() -> Result<()> {
             seconds,
             auto_splice_min,
             auto_splice_gb,
+        }),
+        Command::Play {
+            folder,
+            show,
+            host,
+            device,
+            buffer,
+            take,
+            from,
+            loop_range,
+            seconds,
+        } => play::play(play::PlayArgs {
+            folder,
+            show,
+            host,
+            device,
+            buffer,
+            take,
+            from,
+            loop_range,
+            seconds,
         }),
     }
 }
