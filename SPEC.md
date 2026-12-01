@@ -280,7 +280,7 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
    - Done when: a recorded session plays back to the matching outputs; a loopback test (output wired to input) shows no channel offset.
 7. **GUI v0.1.** eframe app: device picker, track lanes with live waveforms (FR-12), lane headers with number/name/channel/arm/mute/solo/color/meter, multi-select, track colors (FR-25), lane reordering (FR-26), meter bridge labeled with track name and channel (FR-11), transport, record-safe stop, markers, disk time remaining, session new/open/save, autosave and crash recovery.
    - Done when: the use cases 1, 2 and 4 work end to end without the CLI.
-8. **Release v0.1.** Signed/notarized macOS build, Windows zip, Linux AppImage via GitHub Releases. First real-show test.
+8. **Release v0.1.** First, enable ASIO in every Windows build and CI (FR-01), and the human confirms meters, record and playback through an ASIO driver (deferred here from Milestone 4). Then: signed/notarized macOS build, Windows zip, Linux AppImage via GitHub Releases. First real-show test.
 
 ## Roadmap and open questions
 
