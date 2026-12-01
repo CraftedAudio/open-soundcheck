@@ -174,6 +174,7 @@ impl Controller {
     pub fn with_device(settings: Settings, device: Device) -> AppResult<Self> {
         let mut c = Self::empty(settings, None);
         c.device = Some(device);
+        c.fit_rate_to_device(None);
         c.reopen_input()?;
         Ok(c)
     }
@@ -329,7 +330,53 @@ impl Controller {
         self.settings.device = Some(dev.info.name.clone());
         self.save_settings();
         self.device = Some(dev);
+        self.fit_rate_to_device(self.folder_rate());
         self.reopen_input()
+    }
+
+    /// Sample rate fixed by the open recording folder: the rate of its
+    /// takes. Every take in a folder shares one rate.
+    pub fn folder_rate(&self) -> Option<u32> {
+        self.session
+            .as_ref()
+            .filter(|s| !s.takes.is_empty())
+            .map(|s| s.show.sample_rate)
+    }
+
+    /// Whether the open device reports supporting `rate` (`true` when the
+    /// device or its rate list is unknown).
+    pub fn device_supports_rate(&self, rate: u32) -> bool {
+        self.device_info()
+            .is_none_or(|d| d.sample_rates.is_empty() || d.sample_rates.contains(&rate))
+    }
+
+    /// When the device does not support the show's sample rate, switches
+    /// the show to one it does (FR-02): the device's default rate, else
+    /// the closest supported one. Not when a recording folder with takes
+    /// fixes the rate (`fixed`); then a warning explains why the input
+    /// won't open.
+    fn fit_rate_to_device(&mut self, fixed: Option<u32>) {
+        let Some(info) = self.device_info() else {
+            return;
+        };
+        let current = self.show.sample_rate;
+        let Some(rate) = pick_rate(current, info) else {
+            return;
+        };
+        let name = info.name.clone();
+        if let Some(fixed) = fixed {
+            self.warn(format!(
+                "{name} does not support {fixed} Hz, the rate of the open recording folder."
+            ));
+            return;
+        }
+        self.show.sample_rate = rate;
+        self.show_dirty = true;
+        self.settings.sample_rate = Some(rate);
+        self.save_settings();
+        self.info(format!(
+            "{name} does not support {current} Hz; sample rate set to {rate} Hz."
+        ));
     }
 
     /// Changes the buffer size (`None` = the driver's) and reopens.
@@ -459,28 +506,38 @@ impl Controller {
     pub fn new_show(&mut self, tracks: usize) -> AppResult<()> {
         let mut show = ShowConfig::new("Untitled show", tracks)?;
         show.sample_rate = self.settings.sample_rate.unwrap_or(show.sample_rate);
-        self.replace_show(show, None)
+        let fixed = self.folder_rate();
+        self.replace_show(show, None, fixed)
     }
 
     /// Opens a show config (FR-21).
     pub fn open_show(&mut self, path: &Path) -> AppResult<()> {
         let show = ShowConfig::load(path)?;
-        self.replace_show(show, Some(path.to_path_buf()))?;
+        let fixed = self.folder_rate();
+        self.replace_show(show, Some(path.to_path_buf()), fixed)?;
         self.settings.add_recent_show(path);
         self.save_settings();
         Ok(())
     }
 
-    fn replace_show(&mut self, show: ShowConfig, path: Option<PathBuf>) -> AppResult<()> {
+    /// `fixed_rate`: the sample rate of the recording folder that will be
+    /// open afterwards, if its takes fix one.
+    fn replace_show(
+        &mut self,
+        show: ShowConfig,
+        path: Option<PathBuf>,
+        fixed_rate: Option<u32>,
+    ) -> AppResult<()> {
         if self.rec.is_some() {
             return msg("Stop recording before opening another show.");
         }
-        let rate_changed = show.sample_rate != self.show.sample_rate;
+        let old_rate = self.show.sample_rate;
         self.show = show;
         self.show_path = path;
         self.show_dirty = false;
         self.close_player();
-        if rate_changed {
+        self.fit_rate_to_device(fixed_rate);
+        if self.show.sample_rate != old_rate {
             self.reopen_input()?;
         }
         Ok(())
@@ -550,7 +607,8 @@ impl Controller {
         }
         let session = folder.load_session()?;
         self.pending_recovery.retain(|p| p != path);
-        self.replace_show(session.show.clone(), None)?;
+        let fixed = (!session.takes.is_empty()).then_some(session.show.sample_rate);
+        self.replace_show(session.show.clone(), None, fixed)?;
         self.set_folder(folder, Some(session));
         self.settings.add_recent_folder(path);
         self.save_settings();
@@ -618,6 +676,12 @@ impl Controller {
             return msg("No input device is open.");
         };
         let channels = u32::from(rec.input().channels());
+        let rate = rec.input().sample_rate();
+        if let Some(fixed) = self.folder_rate().filter(|&f| f != rate) {
+            return msg(format!(
+                "This recording folder is at {fixed} Hz and the input is at {rate} Hz.                  Set the rate to {fixed} Hz or start a new recording folder."
+            ));
+        }
         if self.show.recordable_tracks(channels).is_empty() {
             return msg("Arm at least one available track.");
         }
@@ -1279,6 +1343,19 @@ impl Controller {
 }
 
 /// Track IDs and channel numbers: what a player's routing depends on.
+/// The rate to switch to when a device lacks `current` (`None` when it
+/// supports it, or reports no rates): the device's default rate if it is
+/// in the list, else the supported rate closest to `current`.
+pub fn pick_rate(current: u32, info: &osmt_engine::DeviceInfo) -> Option<u32> {
+    let rates = &info.sample_rates;
+    if rates.is_empty() || rates.contains(&current) {
+        return None;
+    }
+    info.default_sample_rate
+        .filter(|r| rates.contains(r))
+        .or_else(|| rates.iter().copied().min_by_key(|r| r.abs_diff(current)))
+}
+
 fn routing_key(show: &ShowConfig) -> Vec<(u32, u32)> {
     show.tracks().iter().map(|t| (t.id, t.channel)).collect()
 }

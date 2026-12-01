@@ -468,11 +468,24 @@ impl OsmtApp {
 
                 ui.label("Rate");
                 let mut rate = self.ctl.show().sample_rate;
+                let fixed = self.ctl.folder_rate();
                 egui::ComboBox::from_id_salt("rate")
                     .selected_text(format!("{rate} Hz"))
                     .show_ui(ui, |ui| {
                         for r in RATES {
-                            ui.selectable_value(&mut rate, r, format!("{r} Hz"));
+                            let why_not = if fixed.is_some_and(|f| f != r) {
+                                Some("The open recording folder's takes use another rate")
+                            } else if !self.ctl.device_supports_rate(r) {
+                                Some("Not supported by this device")
+                            } else {
+                                None
+                            };
+                            let resp = ui.add_enabled_ui(why_not.is_none(), |ui| {
+                                ui.selectable_value(&mut rate, r, format!("{r} Hz"))
+                            });
+                            if let Some(why) = why_not {
+                                resp.response.on_disabled_hover_text(why);
+                            }
                         }
                     });
                 if rate != self.ctl.show().sample_rate {
@@ -1037,7 +1050,7 @@ impl OsmtApp {
         );
         hui.spacing_mut().item_spacing = vec2(4.0, 3.0);
         hui.spacing_mut().button_padding = vec2(4.0, 1.0);
-        let number = self.ctl.show().position(t.id).map_or(0, |p| p + 1);
+        let number = self.ctl.show().position(t.id).unwrap_or(0); // 1-based
         hui.horizontal(|ui| {
             ui.dnd_drag_source(Id::unique(("lane-drag", t.id)), t.id, |ui| {
                 ui.label(RichText::new("☰").weak())

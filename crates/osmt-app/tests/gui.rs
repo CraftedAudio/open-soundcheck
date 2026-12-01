@@ -378,3 +378,52 @@ fn headless_frames_with_64_tracks_recording() {
     }
     app.ctl.stop_recording().unwrap();
 }
+
+/// FR-02: picking a device that lacks the show's sample rate switches the
+/// show to a rate the device supports, except when an open recording
+/// folder's takes fix the rate; recording into such a folder at another
+/// rate is refused.
+#[test]
+fn sample_rate_follows_the_device_unless_a_folder_fixes_it() {
+    use osmt_app::controller::pick_rate;
+    let mut info = fake(2, FakeSpeed::Manual).info;
+    info.sample_rates = vec![44_100, 96_000];
+    info.default_sample_rate = Some(96_000);
+    assert_eq!(pick_rate(44_100, &info), None, "supported: keep it");
+    assert_eq!(pick_rate(48_000, &info), Some(96_000), "the device default");
+    info.default_sample_rate = Some(192_000);
+    assert_eq!(pick_rate(48_000, &info), Some(44_100), "else the closest");
+    info.sample_rates.clear();
+    assert_eq!(pick_rate(48_000, &info), None, "rates unknown: keep it");
+
+    // A 44.1 kHz-only device and a 48 kHz show.
+    let mut dev = fake(4, FakeSpeed::Manual);
+    dev.info.sample_rates = vec![44_100];
+    dev.info.default_sample_rate = Some(44_100);
+    let ctl = Controller::with_device(Settings::default(), dev).unwrap();
+    assert_eq!(ctl.show().sample_rate, 44_100);
+    assert_eq!(ctl.input_sample_rate(), Some(44_100));
+    assert!(ctl.show_dirty());
+    assert!(ctl.messages().iter().any(|m| m.text.contains("44100 Hz")));
+    assert!(!ctl.device_supports_rate(48_000));
+
+    // A folder with a 48 kHz take fixes the rate.
+    let dir = TestDir::new("rate");
+    let mut ctl = Controller::with_device(Settings::default(), fake(4, FakeSpeed::Manual)).unwrap();
+    assert_eq!(ctl.show().sample_rate, 48_000);
+    ctl.arm_all();
+    ctl.new_folder(&dir.0.join("rec")).unwrap();
+    assert_eq!(ctl.folder_rate(), None, "no takes yet");
+    ctl.record().unwrap();
+    ctl.step_input(10).unwrap();
+    ctl.stop_recording().unwrap();
+    assert_eq!(ctl.folder_rate(), Some(48_000));
+    ctl.edit_show(|s| s.sample_rate = 44_100);
+    assert_eq!(ctl.input_sample_rate(), Some(44_100));
+    let err = ctl.record().unwrap_err().to_string();
+    assert!(err.contains("48000 Hz"), "{err}");
+    ctl.edit_show(|s| s.sample_rate = 48_000);
+    assert_eq!(ctl.record().unwrap(), 2);
+    ctl.step_input(10).unwrap();
+    ctl.stop_recording().unwrap();
+}
