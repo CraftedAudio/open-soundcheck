@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Milestone 3 acceptance tests: SPEC JSON examples, versioning, FR-22,
+//! shared take numbers, never reusing take numbers or overwriting files.
+
+// Test-only crate: helpers may unwrap (CLAUDE.md allows it in tests).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use osmt_core::*;
+use serde_json::{json, Value};
+
+/// SPEC.md "Show config (.osmt, v1)", verbatim.
+const SPEC_SHOW: &str = r#"{
+  "format": "osmt-show",
+  "version": 1,
+  "name": "MyTour",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [
+    { "id": 1, "name": "Kick In",   "channel": 1,  "armed": true },
+    { "id": 2, "name": "Kick Out",  "channel": 2,  "armed": true },
+    { "id": 3, "name": "Snare Top", "channel": 5,  "armed": true },
+    { "id": 4, "name": "Vocal 1",   "channel": 33, "armed": true }
+  ],
+  "last_recording_folder": "/path/to/Recordings/2026-12-05_Seattle"
+}"#;
+
+/// SPEC.md "Recording session (session.json, v1)", with the `"show"`
+/// placeholder (`{ "...": "full copy..." }`) replaced by the show example.
+fn spec_session() -> String {
+    format!(
+        r#"{{
+  "format": "osmt-session",
+  "version": 1,
+  "show": {SPEC_SHOW},
+  "device": {{ "host": "CoreAudio", "name": "Dante Virtual Soundcard", "channels": 64 }},
+  "takes": [
+    {{ "id": 1, "started_at": "2026-12-05T20:01:13Z", "start_sample": 0, "length_samples": 0,
+      "folder": "Audio/T001", "spliced": false,
+      "files": [ {{ "track_id": 1, "file": "Kick In_001.wav" }} ] }}
+  ],
+  "active_take": 1,
+  "markers": [
+    {{ "id": 1, "take": 1, "position_samples": 480000, "name": "Song 1" }}
+  ]
+}}"#
+    )
+}
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "osmt-core-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TestDir(dir)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// ------------------------------------------------------------- JSON examples
+
+#[test]
+fn spec_show_example_round_trips() {
+    let show = ShowConfig::from_json(SPEC_SHOW).unwrap();
+    assert_eq!(show.name, "MyTour");
+    assert_eq!(show.sample_rate, 48_000);
+    assert_eq!(show.sample_format, SampleFormat::Pcm24);
+    assert_eq!(show.track_count(), 4);
+    assert_eq!(show.tracks()[3].name, "Vocal 1");
+    assert_eq!(show.tracks()[3].channel, 33);
+    assert_eq!(
+        show.last_recording_folder.as_deref(),
+        Some(Path::new("/path/to/Recordings/2026-12-05_Seattle"))
+    );
+
+    let out = show.to_json().unwrap();
+    let a: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    let b: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(a, b, "serialized show must equal the SPEC example");
+    assert_eq!(ShowConfig::from_json(&out).unwrap(), show);
+}
+
+#[test]
+fn spec_session_example_round_trips() {
+    let json = spec_session();
+    let s = Session::from_json(&json).unwrap();
+    assert_eq!(s.show.name, "MyTour");
+    assert_eq!(s.device.as_ref().unwrap().channels, 64);
+    assert_eq!(s.takes[0].files[0].file, "Kick In_001.wav");
+    assert_eq!(s.active_take, Some(1));
+    assert_eq!(s.markers[0].position_samples, 480_000);
+    assert_eq!(s.next_take_number(), 2);
+
+    let out = s.to_json().unwrap();
+    let a: Value = serde_json::from_str(&json).unwrap();
+    let b: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(a, b, "serialized session must equal the SPEC example");
+    assert_eq!(Session::from_json(&out).unwrap(), s);
+}
+
+#[test]
+fn optional_fields_are_omitted_and_defaulted() {
+    let mut v: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    v.as_object_mut().unwrap().remove("last_recording_folder");
+    v["tracks"][0].as_object_mut().unwrap().remove("armed");
+    let mut show = ShowConfig::from_json(&v.to_string()).unwrap();
+    assert!(!show.tracks()[0].armed);
+    assert_eq!(show.last_recording_folder, None);
+    show.set_solo(2, true).unwrap();
+    let out: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(out["tracks"][1]["solo"], json!(true));
+    assert!(out["tracks"][0].get("muted").is_none());
+    assert!(out.get("last_recording_folder").is_none());
+}
+
+// ---------------------------------------------------------------- versioning
+
+#[test]
+fn newer_versions_and_wrong_formats_are_refused() {
+    let mut v: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    v["version"] = json!(2);
+    assert!(matches!(
+        ShowConfig::from_json(&v.to_string()),
+        Err(CoreError::UnsupportedVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+    v["version"] = json!(0);
+    assert!(ShowConfig::from_json(&v.to_string()).is_err());
+    v.as_object_mut().unwrap().remove("version");
+    assert!(matches!(
+        ShowConfig::from_json(&v.to_string()),
+        Err(CoreError::MissingVersion)
+    ));
+
+    // A session opened as a show, and vice versa.
+    assert!(matches!(
+        ShowConfig::from_json(&spec_session()),
+        Err(CoreError::WrongFormat {
+            expected: "osmt-show",
+            ..
+        })
+    ));
+    assert!(matches!(
+        Session::from_json(SPEC_SHOW),
+        Err(CoreError::WrongFormat {
+            expected: "osmt-session",
+            ..
+        })
+    ));
+
+    // A newer show snapshot inside a current session is refused too.
+    let mut s: Value = serde_json::from_str(&spec_session()).unwrap();
+    s["show"]["version"] = json!(9);
+    assert!(matches!(
+        Session::from_json(&s.to_string()),
+        Err(CoreError::UnsupportedVersion { found: 9, .. })
+    ));
+    let mut s: Value = serde_json::from_str(&spec_session()).unwrap();
+    s["version"] = json!(2);
+    assert!(Session::from_json(&s.to_string()).is_err());
+}
+
+#[test]
+fn invalid_shows_are_refused_and_empty_names_repaired() {
+    let mut v: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    v["tracks"][1]["name"] = json!("  ");
+    let show = ShowConfig::from_json(&v.to_string()).unwrap();
+    assert_eq!(show.tracks()[1].name, "Track-02");
+
+    let mut bad = v.clone();
+    bad["tracks"][1]["id"] = json!(1);
+    assert!(matches!(
+        ShowConfig::from_json(&bad.to_string()),
+        Err(CoreError::InvalidTrackId(1))
+    ));
+    let mut bad = v.clone();
+    bad["tracks"][1]["channel"] = json!(0);
+    assert!(ShowConfig::from_json(&bad.to_string()).is_err());
+    let mut bad = v.clone();
+    bad["tracks"] = json!([]);
+    assert!(matches!(
+        ShowConfig::from_json(&bad.to_string()),
+        Err(CoreError::InvalidTrackCount(0))
+    ));
+}
+
+// ----------------------------------------------------------------- FR-22
+
+#[test]
+fn fr22_unavailable_tracks_skipped_and_channel_unchanged_after_save_load() {
+    let dir = TestDir::new("fr22");
+    let path = dir.path().join("MyTour.osmt");
+    let mut show = ShowConfig::from_json(SPEC_SHOW).unwrap();
+
+    // 32-channel device: Vocal 1 on ch 33 is unavailable.
+    assert_eq!(show.available_count(32), 3);
+    let rec: Vec<&str> = show
+        .recordable_tracks(32)
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(rec, ["Kick In", "Kick Out", "Snare Top"]);
+    assert!(show.set_armed(4, true, Some(32)).is_err());
+    show.arm_all(Some(32));
+
+    show.save(&path).unwrap();
+    let loaded = ShowConfig::load(&path).unwrap();
+    assert_eq!(loaded.track(4).unwrap().channel, 33);
+    assert_eq!(loaded, show);
+    // On a 64-channel device it works again.
+    assert_eq!(loaded.available_count(64), 4);
+    assert_eq!(loaded.recordable_tracks(64).len(), 4);
+}
+
+// ------------------------------------------------------------ takes / folders
+
+fn armed(show: &mut ShowConfig, names: &[&str]) -> Vec<u32> {
+    show.disarm_all();
+    let ids: Vec<u32> = show
+        .tracks()
+        .iter()
+        .filter(|t| names.contains(&t.name.as_str()))
+        .map(|t| t.id)
+        .collect();
+    for id in &ids {
+        show.set_armed(*id, true, Some(64)).unwrap();
+    }
+    ids
+}
+
+/// Allocates a take, creates its files like the engine would (create_new),
+/// and records it in the session.
+fn record_take(folder: &RecordingFolder, session: &mut Session, spliced: bool) -> Take {
+    let ids: Vec<u32> = session
+        .show
+        .recordable_tracks(64)
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    let alloc = folder.allocate_take(session, &ids).unwrap();
+    for f in &alloc.files {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(alloc.path_of(f))
+            .unwrap();
+    }
+    let take = alloc.into_take(rfc3339_utc(std::time::SystemTime::now()), 0, spliced);
+    session.add_take(take.clone());
+    folder.save_session(session).unwrap();
+    take
+}
+
+fn file_names(take: &Take) -> Vec<&str> {
+    let mut v: Vec<&str> = take.files.iter().map(|f| f.file.as_str()).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn recording_folder_layout() {
+    let dir = TestDir::new("layout");
+    let root = dir.path().join("2026-12-05_Seattle");
+    let folder = RecordingFolder::create(&root).unwrap();
+    for sub in ["Audio", "Exports", "Recovery"] {
+        assert!(root.join(sub).is_dir(), "{sub}");
+    }
+    let session = Session::new(ShowConfig::from_json(SPEC_SHOW).unwrap(), None);
+    folder.save_session(&session).unwrap();
+    assert!(root.join("session.json").is_file());
+    assert!(matches!(
+        RecordingFolder::create(&root),
+        Err(CoreError::SessionExists(_))
+    ));
+    let reopened = RecordingFolder::open(&root).unwrap();
+    assert_eq!(reopened.load_session().unwrap(), session);
+
+    assert_eq!(folder.load_autosave().unwrap(), None);
+    folder.save_autosave(&session).unwrap();
+    assert!(root
+        .join("Recovery")
+        .join("session.autosave.json")
+        .is_file());
+    assert_eq!(folder.load_autosave().unwrap(), Some(session));
+    // No temp files left behind by atomic saves.
+    assert!(!root.join("session.json.tmp").exists());
+}
+
+#[test]
+fn take_numbers_are_shared_by_newly_armed_tracks() {
+    // SPEC example: Kick and Snare record takes 001 and 002; then Vocal and
+    // Bass are armed too, and all four record take 003.
+    let dir = TestDir::new("shared");
+    let folder = RecordingFolder::create(dir.path().join("rec")).unwrap();
+    let mut show = ShowConfig::new("x", 4).unwrap();
+    show.rename_from_list("Kick\nSnare\nVocal\nBass");
+    armed(&mut show, &["Kick", "Snare"]);
+    let mut session = Session::new(show, None);
+
+    let t1 = record_take(&folder, &mut session, false);
+    let t2 = record_take(&folder, &mut session, true);
+    assert_eq!((t1.id, t2.id), (1, 2));
+    assert_eq!(file_names(&t1), ["Kick_001.wav", "Snare_001.wav"]);
+    assert_eq!(file_names(&t2), ["Kick_002.wav", "Snare_002.wav"]);
+
+    armed(&mut session.show, &["Kick", "Snare", "Vocal", "Bass"]);
+    let t3 = record_take(&folder, &mut session, false);
+    assert_eq!(t3.id, 3);
+    assert_eq!(t3.folder, "Audio/T003");
+    assert_eq!(
+        file_names(&t3),
+        [
+            "Bass_003.wav",
+            "Kick_003.wav",
+            "Snare_003.wav",
+            "Vocal_003.wav"
+        ]
+    );
+    assert!(folder.take_dir(3).join("Vocal_003.wav").is_file());
+    assert!(!folder.take_dir(1).join("Vocal_001.wav").exists());
+
+    // Saved and reloaded, the session still continues at 004.
+    let reloaded = folder.load_session().unwrap();
+    assert_eq!(reloaded.next_take_number(), 4);
+}
+
+#[test]
+fn take_numbers_never_reused_and_files_never_overwritten() {
+    let dir = TestDir::new("reuse");
+    let folder = RecordingFolder::create(dir.path().join("rec")).unwrap();
+    let mut show = ShowConfig::new("x", 2).unwrap();
+    show.rename_from_list("Vocal\nVocal");
+    show.arm_all(None);
+    let mut session = Session::new(show, None);
+
+    let t1 = record_take(&folder, &mut session, false);
+    assert_eq!(file_names(&t1), ["Vocal 2_001.wav", "Vocal_001.wav"]);
+    record_take(&folder, &mut session, false);
+
+    // Take 2's files are deleted outside the app: 2 is still never reused.
+    std::fs::remove_dir_all(folder.take_dir(2)).unwrap();
+    assert_eq!(record_take(&folder, &mut session, false).id, 3);
+
+    // A take folder exists on disk that the session does not know about
+    // (crash before save, or copied in): it is skipped, never written into.
+    let stray = folder.take_dir(4);
+    std::fs::create_dir(&stray).unwrap();
+    std::fs::write(stray.join("Vocal_004.wav"), b"someone else's audio").unwrap();
+    let t = record_take(&folder, &mut session, false);
+    assert_eq!(t.id, 5);
+    assert_eq!(
+        std::fs::read(stray.join("Vocal_004.wav")).unwrap(),
+        b"someone else's audio"
+    );
+
+    // Even an empty stray folder counts as used.
+    std::fs::create_dir(folder.take_dir(6)).unwrap();
+    assert_eq!(record_take(&folder, &mut session, false).id, 7);
+
+    let ids: Vec<u32> = session.takes.iter().map(|t| t.id).collect();
+    assert_eq!(ids, [1, 2, 3, 5, 7]);
+}
+
+#[test]
+fn allocate_rejects_unknown_tracks() {
+    let dir = TestDir::new("unknown");
+    let folder = RecordingFolder::create(dir.path().join("rec")).unwrap();
+    let session = Session::new(ShowConfig::new("x", 2).unwrap(), None);
+    assert!(matches!(
+        folder.allocate_take(&session, &[1, 9]),
+        Err(CoreError::UnknownTrack(9))
+    ));
+    // Nothing was claimed.
+    assert!(!folder.take_dir(1).exists());
+}

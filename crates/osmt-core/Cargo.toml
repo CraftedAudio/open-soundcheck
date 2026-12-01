@@ -11,6 +11,9 @@ publish.workspace = true
 
 # Must never depend on cpal, egui or any audio/GUI crate (CLAUDE.md crate boundaries).
 [dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

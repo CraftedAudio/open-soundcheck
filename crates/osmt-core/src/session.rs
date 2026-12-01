@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Recording session (`session.json`): show snapshot, device, takes, markers.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{CoreError, Result};
+use crate::show::ShowConfig;
+
+/// `format` value of a session file.
+pub const SESSION_FORMAT: &str = "osmt-session";
+/// Session version written by this build.
+pub const SESSION_VERSION: u32 = 1;
+
+/// The device a session was recorded on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// Host API, e.g. "CoreAudio" or "ASIO".
+    pub host: String,
+    /// Device name.
+    pub name: String,
+    /// Input channel count.
+    pub channels: u32,
+}
+
+/// One audio file of a take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeFile {
+    /// Track the file belongs to (playback maps by this, FR-21).
+    pub track_id: u32,
+    /// File name inside the take folder, e.g. `Kick In_001.wav`.
+    pub file: String,
+}
+
+/// One record pass or splice segment (FR-14, FR-23).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Take {
+    /// Take number, shared by all its files; never reused.
+    pub id: u32,
+    /// Optional user name, e.g. the song (FR-14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Start time, RFC 3339 UTC (`2026-12-05T20:01:13Z`).
+    pub started_at: String,
+    /// Start sample relative to the first take (FR-23).
+    pub start_sample: u64,
+    /// Length in samples (updated while recording and on stop).
+    pub length_samples: u64,
+    /// Take folder relative to the recording folder, `/`-separated
+    /// (`Audio/T001`).
+    pub folder: String,
+    /// Whether this take began with a splice (gapless continuation).
+    pub spliced: bool,
+    /// One file per recorded track.
+    pub files: Vec<TakeFile>,
+}
+
+/// A session marker (FR-10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    /// Marker ID, unique in the session (also the WAV cue ID).
+    pub id: u32,
+    /// Take the marker is in.
+    pub take: u32,
+    /// Position in samples from the start of that take, the same offset as
+    /// the cue point in the take's WAV files (docs/decisions.md).
+    pub position_samples: u64,
+    /// Marker name.
+    pub name: String,
+}
+
+/// A recording session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    format: String,
+    version: u32,
+    /// Snapshot of the show config in use; updated if tracks are renamed or
+    /// renumbered for this recording (FR-21).
+    pub show: ShowConfig,
+    /// Device used for recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<DeviceInfo>,
+    /// Takes in recording order.
+    pub takes: Vec<Take>,
+    /// Take selected for playback (FR-14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_take: Option<u32>,
+    /// Markers.
+    pub markers: Vec<Marker>,
+}
+
+/// A file to play and where to route it (FR-08, FR-21).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaybackFile {
+    /// Track the file belongs to.
+    pub track_id: u32,
+    /// Path relative to the recording folder, `/`-separated.
+    pub path: String,
+    /// Output channel: the track's current channel number.
+    pub channel: u32,
+    /// Track muted.
+    pub muted: bool,
+    /// Track soloed.
+    pub solo: bool,
+}
+
+impl Session {
+    /// A new, empty session for `show` recorded on `device`.
+    pub fn new(show: ShowConfig, device: Option<DeviceInfo>) -> Self {
+        Session {
+            format: SESSION_FORMAT.to_owned(),
+            version: SESSION_VERSION,
+            show,
+            device,
+            takes: Vec::new(),
+            active_take: None,
+            markers: Vec::new(),
+        }
+    }
+
+    /// Lowest take number that may be used next: one above the highest take
+    /// ever recorded in this session (never reused, FR-14).
+    pub fn next_take_number(&self) -> u32 {
+        self.takes.iter().map(|t| t.id).max().unwrap_or(0) + 1
+    }
+
+    /// Take by number.
+    pub fn take(&self, id: u32) -> Option<&Take> {
+        self.takes.iter().find(|t| t.id == id)
+    }
+
+    /// Appends a take and makes it the active one.
+    pub fn add_take(&mut self, take: Take) {
+        self.active_take = Some(take.id);
+        self.takes.push(take);
+    }
+
+    /// Renames a take; an empty name clears it (FR-14).
+    pub fn rename_take(&mut self, id: u32, name: &str) -> Result<()> {
+        let take = self
+            .takes
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or(CoreError::UnknownTake(id))?;
+        let name = name.trim();
+        take.name = (!name.is_empty()).then(|| name.to_owned());
+        Ok(())
+    }
+
+    /// Adds a marker in `take` at `position_samples` from the take start and
+    /// returns its ID.
+    pub fn add_marker(&mut self, take: u32, position_samples: u64, name: &str) -> Result<u32> {
+        self.take(take).ok_or(CoreError::UnknownTake(take))?;
+        let id = self.markers.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        self.markers.push(Marker {
+            id,
+            take,
+            position_samples,
+            name: name.to_owned(),
+        });
+        Ok(id)
+    }
+
+    /// Renames a marker.
+    pub fn rename_marker(&mut self, id: u32, name: &str) -> bool {
+        match self.markers.iter_mut().find(|m| m.id == id) {
+            Some(m) => {
+                m.name = name.to_owned();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Deletes a marker.
+    pub fn delete_marker(&mut self, id: u32) -> bool {
+        let before = self.markers.len();
+        self.markers.retain(|m| m.id != id);
+        self.markers.len() != before
+    }
+
+    /// A marker's position on the session timeline (takes end to end):
+    /// `take.start_sample + position_samples`.
+    pub fn marker_timeline_position(&self, marker: &Marker) -> Option<u64> {
+        self.take(marker.take)
+            .map(|t| t.start_sample + marker.position_samples)
+    }
+
+    /// Files to play for `take`, mapped to tracks by `track_id` and routed to
+    /// each track's **current** channel in `self.show` (FR-21). Files whose
+    /// track no longer exists, or whose channel is above `device_channels`
+    /// (FR-22), are skipped.
+    pub fn playback_plan(&self, take: u32, device_channels: u32) -> Result<Vec<PlaybackFile>> {
+        let t = self.take(take).ok_or(CoreError::UnknownTake(take))?;
+        Ok(t.files
+            .iter()
+            .filter_map(|f| {
+                let track = self.show.track(f.track_id)?;
+                track.is_available(device_channels).then(|| PlaybackFile {
+                    track_id: f.track_id,
+                    path: format!("{}/{}", t.folder, f.file),
+                    channel: track.channel,
+                    muted: track.muted,
+                    solo: track.solo,
+                })
+            })
+            .collect())
+    }
+
+    /// Format and version as read from or written to disk.
+    pub(crate) fn header(&self) -> (&str, u32) {
+        (&self.format, self.version)
+    }
+}
+
+/// Formats `at` as RFC 3339 UTC with second precision, e.g.
+/// `2026-12-05T20:01:13Z`. Times before 1970 map to the epoch.
+pub fn rfc3339_utc(at: SystemTime) -> String {
+    let secs = at
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
+    let sod = secs % 86_400;
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        sod / 3600,
+        (sod / 60) % 60,
+        sod % 60
+    )
+}
+
+/// Days since 1970-01-01 to (year, month, day), proleptic Gregorian
+/// (Howard Hinnant's `civil_from_days`).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn rfc3339() {
+        assert_eq!(rfc3339_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            rfc3339_utc(UNIX_EPOCH + Duration::from_secs(1_796_500_873)),
+            "2026-12-05T20:01:13Z"
+        );
+    }
+
+    fn take(id: u32, start: u64, files: &[(u32, &str)]) -> Take {
+        Take {
+            id,
+            name: None,
+            started_at: "2026-12-05T20:01:13Z".into(),
+            start_sample: start,
+            length_samples: 0,
+            folder: format!("Audio/T{id:03}"),
+            spliced: false,
+            files: files
+                .iter()
+                .map(|&(track_id, f)| TakeFile {
+                    track_id,
+                    file: f.into(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn markers_are_take_relative() {
+        let mut s = Session::new(ShowConfig::new("x", 2).unwrap(), None);
+        s.add_take(take(1, 0, &[]));
+        s.add_take(take(2, 1_000_000, &[]));
+        assert_eq!(s.active_take, Some(2));
+        let id = s.add_marker(2, 480_000, "Song 2").unwrap();
+        let m = s.markers.iter().find(|m| m.id == id).unwrap().clone();
+        assert_eq!(s.marker_timeline_position(&m), Some(1_480_000));
+        assert!(s.add_marker(9, 0, "x").is_err());
+        assert!(s.rename_marker(id, "Song Two"));
+        assert_eq!(s.markers[0].name, "Song Two");
+        assert!(s.delete_marker(id));
+        assert!(!s.delete_marker(id));
+    }
+
+    #[test]
+    fn take_rename_and_next_number() {
+        let mut s = Session::new(ShowConfig::new("x", 1).unwrap(), None);
+        assert_eq!(s.next_take_number(), 1);
+        s.add_take(take(1, 0, &[]));
+        s.add_take(take(4, 0, &[]));
+        assert_eq!(s.next_take_number(), 5);
+        s.rename_take(4, " Song 1 ").unwrap();
+        assert_eq!(s.take(4).unwrap().name.as_deref(), Some("Song 1"));
+        s.rename_take(4, "").unwrap();
+        assert_eq!(s.take(4).unwrap().name, None);
+        assert!(s.rename_take(2, "x").is_err());
+    }
+
+    #[test]
+    fn playback_routes_by_track_id_to_current_channel() {
+        let mut show = ShowConfig::new("x", 3).unwrap();
+        show.rename(1, "Kick").unwrap();
+        let mut s = Session::new(show, None);
+        s.add_take(take(
+            1,
+            0,
+            &[
+                (1, "Kick_001.wav"),
+                (2, "Track-02_001.wav"),
+                (3, "Track-03_001.wav"),
+            ],
+        ));
+
+        // Different console: Kick moves from ch 1 to ch 17; track 3 to ch 40.
+        s.show.set_channel(1, 17).unwrap();
+        s.show.set_channel(3, 40).unwrap();
+        s.show.set_muted(2, true).unwrap();
+        let plan = s.playback_plan(1, 32).unwrap();
+        assert_eq!(
+            plan,
+            vec![
+                PlaybackFile {
+                    track_id: 1,
+                    path: "Audio/T001/Kick_001.wav".into(),
+                    channel: 17,
+                    muted: false,
+                    solo: false
+                },
+                PlaybackFile {
+                    track_id: 2,
+                    path: "Audio/T001/Track-02_001.wav".into(),
+                    channel: 2,
+                    muted: true,
+                    solo: false
+                },
+            ],
+            "track 3 (ch 40) is unavailable on a 32-ch device"
+        );
+        // A removed track's file is skipped.
+        s.show.remove_tracks(&[1]).unwrap();
+        assert_eq!(s.playback_plan(1, 64).unwrap().len(), 2);
+    }
+}

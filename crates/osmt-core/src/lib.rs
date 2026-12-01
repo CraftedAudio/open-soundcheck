@@ -2,10 +2,38 @@
 
 //! Show config and recording-session model for Open Soundcheck MT.
 //!
-//! This crate will hold the `.osmt` show config and `session.json` types,
-//! track count / default name / channel rules (FR-18 to FR-22), take
-//! numbering and file-name sanitizing (FR-05, FR-14, FR-23).
-//! It has no audio or GUI dependencies. Implemented in Milestone 3.
+//! - [`ShowConfig`]: the reusable `.osmt` file with track count, names and
+//!   channel numbers, and the track rules of FR-18 to FR-22.
+//! - [`Session`]: `session.json` in a recording folder, with a snapshot of the
+//!   show, takes and markers (FR-13, FR-14, FR-21, FR-23).
+//! - [`naming`]: file-name sanitizing, duplicate suffixes and take names.
+//! - [`RecordingFolder`]: folder layout and take-number allocation.
+//!
+//! Both file types carry a `format` and a `version`; newer versions are
+//! refused and older ones migrated on load.
+//!
+//! This crate has no audio or GUI dependencies.
+
+mod error;
+mod folder;
+mod io;
+pub mod naming;
+mod session;
+mod show;
+
+pub use error::{CoreError, Result};
+pub use folder::{
+    RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR, RECOVERY_DIR,
+    SESSION_FILE,
+};
+pub use session::{
+    rfc3339_utc, DeviceInfo, Marker, PlaybackFile, Session, Take, TakeFile, SESSION_FORMAT,
+    SESSION_VERSION,
+};
+pub use show::{
+    default_track_name, SampleFormat, ShowConfig, Track, DEFAULT_SAMPLE_RATE, MAX_TRACKS,
+    MIN_TRACKS, SHOW_FORMAT, SHOW_VERSION,
+};
 
 /// The short name used for binaries, the config directory and file prefixes.
 pub const SHORT_NAME: &str = "osmt";
