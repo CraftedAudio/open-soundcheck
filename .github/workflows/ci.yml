@@ -46,7 +46,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libjack-jackd2-dev
+          sudo apt-get install -y libasound2-dev libjack-jackd2-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
 
       # FR-01: ASIO is required on Windows. LLVM/Clang for bindgen, plus the
       # Steinberg ASIO SDK via CPAL_ASIO_DIR. The SDK is never committed.

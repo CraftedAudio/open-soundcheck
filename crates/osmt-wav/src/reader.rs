@@ -179,14 +179,14 @@ impl<R: Read + Seek> WavReader<R> {
             self.inner.read_exact(&mut self.scratch)?;
             match self.info.spec.format {
                 SampleFormat::Pcm24 => {
-                    for (dst, b) in chunk.iter_mut().zip(self.scratch.chunks_exact(3)) {
+                    for (dst, b) in chunk.iter_mut().zip(self.scratch.as_chunks::<3>().0) {
                         // Sign-extend the 24-bit little-endian value.
                         let v = i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8;
                         *dst = pcm24_to_f32(v);
                     }
                 }
                 SampleFormat::F32 => {
-                    for (dst, b) in chunk.iter_mut().zip(self.scratch.chunks_exact(4)) {
+                    for (dst, b) in chunk.iter_mut().zip(self.scratch.as_chunks::<4>().0) {
                         *dst = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                     }
                 }

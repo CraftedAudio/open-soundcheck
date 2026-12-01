@@ -254,7 +254,9 @@ pub fn read_peaks(path: impl AsRef<Path>, expected_samples: u64) -> Result<Peaks
         return Err(WavError::Malformed("peak file has the wrong length"));
     }
     let peaks = body
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| Peak {
             min: i16::from_le_bytes([c[0], c[1]]),
             max: i16::from_le_bytes([c[2], c[3]]),

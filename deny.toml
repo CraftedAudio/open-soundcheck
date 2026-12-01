@@ -38,6 +38,12 @@ allow = [
     "BSL-1.0",
 ]
 
+# egui's built-in fonts (font data bundled into the GUI binary, not linked
+# code). Maintainer approved 2026-12-01; notices go into the release.
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
 [licenses.private]
 # Our own workspace crates (publish = false) are GPL-3.0-or-later.
 ignore = true

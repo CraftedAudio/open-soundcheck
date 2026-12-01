@@ -160,7 +160,7 @@ impl FakeSource {
                     FakeSignal::Silence => 0.0,
                     FakeSignal::Levels(levels) => {
                         let l = levels.get(c).copied().unwrap_or(0.0);
-                        if n % 2 == 0 {
+                        if n.is_multiple_of(2) {
                             l
                         } else {
                             -l
@@ -268,7 +268,7 @@ mod tests {
         let mut expected = 0u64;
         for _ in 0..400 {
             let block = src.next_block().to_vec();
-            for frame in block.chunks_exact(3) {
+            for frame in block.as_chunks::<3>().0 {
                 for (c, &s) in frame.iter().enumerate() {
                     assert_eq!(
                         decode_counter(s),

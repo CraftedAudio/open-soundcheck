@@ -37,7 +37,7 @@ Dante Virtual Soundcard, MADI cards and console USB interfaces work as ordinary 
 
 ## Building
 
-You need stable Rust 1.85 or newer (see [rustup.rs](https://rustup.rs)).
+You need stable Rust 1.95 or newer (see [rustup.rs](https://rustup.rs)).
 
 ```sh
 cargo build --workspace

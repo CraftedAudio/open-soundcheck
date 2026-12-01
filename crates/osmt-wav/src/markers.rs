@@ -56,7 +56,9 @@ pub(crate) fn parse_cue(body: &[u8]) -> Vec<(u32, u64)> {
     };
     let count = u32_at(count, 0) as usize;
     body[4..]
-        .chunks_exact(24)
+        .as_chunks::<24>()
+        .0
+        .iter()
         .take(count)
         .map(|p| (u32_at(p, 0), u64::from(u32_at(p, 20))))
         .collect()
