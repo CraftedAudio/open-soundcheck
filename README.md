@@ -59,6 +59,18 @@ ASIO is required for Windows releases. During early development it is temporaril
 
 The ASIO SDK is not part of this repository. Windows releases include the ASIO SDK license notice. ASIO is a trademark of Steinberg Media Technologies GmbH.
 
+### Command-line tool
+
+```sh
+cargo run -p osmt-cli -- devices                     # hosts, devices, channels, sample rates
+cargo run -p osmt-cli -- meter                       # live meters on the default input
+cargo run -p osmt-cli -- meter --device "IN 1-4"     # pick a device by name or index
+cargo run -p osmt-cli -- meter --host fake           # no hardware: 64-ch fake device
+cargo run -p osmt-cli --features asio -- meter --host asio   # Windows, ASIO build
+```
+
+`meter` stops on Enter, or after `--seconds N`. `--plain` prints one line per second instead of a redrawing meter bridge.
+
 ### Checks run in CI
 
 ```sh

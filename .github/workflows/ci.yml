@@ -98,6 +98,10 @@ jobs:
         shell: bash
         run: cargo test --workspace $OSMT_FEATURES
 
-      - name: Show compiled-in audio hosts
+      - name: List audio hosts and devices
         shell: bash
-        run: cargo run -p osmt-cli $OSMT_FEATURES
+        run: cargo run -p osmt-cli $OSMT_FEATURES -- devices
+
+      - name: Fake-device meter smoke test
+        shell: bash
+        run: cargo run -p osmt-cli $OSMT_FEATURES -- meter --host fake --seconds 1 --plain
