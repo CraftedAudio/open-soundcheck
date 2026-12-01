@@ -47,17 +47,43 @@ cargo test --workspace
 ### Linux
 
 ```sh
-sudo apt-get install libasound2-dev libjack-jackd2-dev
+sudo apt-get install libasound2-dev libjack-jackd2-dev   libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
 ```
+
+The last line is for the GUI (`osmt-app`).
 
 ### Windows (ASIO)
 
-ASIO is required for Windows releases. During early development it is temporarily opt-in, until Milestone 4 (see [`docs/decisions.md`](docs/decisions.md)). A plain `cargo build` on Windows gives WASAPI only. To build with ASIO, run `cargo build --workspace --features osmt-engine/asio`. For that you need:
+ASIO is required for Windows releases. During early development it is temporarily opt-in, until the first step of Milestone 8 (see [`docs/decisions.md`](docs/decisions.md)). A plain `cargo build` on Windows gives WASAPI only. To build with ASIO, run `cargo build --workspace --features osmt-engine/asio`. For that you need:
 
 1. **LLVM/Clang** for bindgen. Install it from <https://github.com/llvm/llvm-project/releases> or with `winget install LLVM.LLVM`, then set `LIBCLANG_PATH`, e.g. `C:\Program Files\LLVM\bin`.
 2. **The Steinberg ASIO SDK.** Download it from <https://www.steinberg.net/asiosdk>, unzip it, and set `CPAL_ASIO_DIR` to the unzipped folder (the one containing `common\asio.h`). If `CPAL_ASIO_DIR` is not set, cpal's `asio-sys` build script tries to download the SDK itself.
 
 The ASIO SDK is not part of this repository. Windows releases include the ASIO SDK license notice. ASIO is a trademark of Steinberg Media Technologies GmbH.
+
+### Desktop app
+
+```sh
+cargo run -p osmt-app --release
+```
+
+- **Device bar:** pick the host, device, sample rate and buffer size. The "Fake" host is a 64-channel test device that needs no hardware.
+- **File menu:** a show config (`.osmt`: track names and channel numbers) is separate from the recording folder.
+  - Use case 1: open or create a show, then *New recording folder…*, arm, and record.
+  - Use case 2: *Open recording folder…* loads that recording and its show. Open another show afterwards to play into a console with different channel numbers.
+- **Show editor:** track count, names, channels, colors and format. *Paste names…* takes one name per line, e.g. copied from the console.
+- **Track lanes:** drag ☰ to reorder lanes. Click a header to select it; Shift-click selects a range and Ctrl/Cmd-click adds or removes a lane. Colors apply to the whole selection.
+- **Meter bridge view:** one meter per track, labeled with its name and channel. Meters show input levels, or playback levels while playing.
+- **Stop while recording:** hold the Stop button for 1 s, or double-click it.
+- **Hotkeys:**
+  - Space: play/pause
+  - S: splice
+  - M: marker
+  - Home: start
+  - PageUp / PageDown: previous / next marker
+  - L: loop the section between markers
+
+Settings (last device, recent files) live in the OS config folder under "Open Soundcheck MT". If the app quits while recording, it offers to recover the recording at the next start.
 
 ### Command-line tool
 
