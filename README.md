@@ -1,0 +1,77 @@
+# Open Soundcheck MT
+
+An open-source, cross-platform multitrack recorder and player for live sound, written in Rust.
+
+Open Soundcheck MT (`osmt`) records every console channel to its own WAV file during a show. The next day it plays those files back into the console, so you can do a virtual soundcheck without the band.
+
+> **Status:** early development (Milestone 1: scaffold). Nothing records yet. See [`SPEC.md`](SPEC.md) for the full specification and milestone plan.
+
+## Goals for v1
+
+- Record 64+ channels at 48 kHz / 24-bit for 3+ hours with zero dropped samples.
+- Play a recorded session back to the same device outputs, sample-aligned.
+- One-click workflow at FOH: open the app, pick the device, arm all, record.
+- Never lose audio already captured, even if the app or OS crashes.
+
+Recordings are plain mono BWF/RF64 WAV files, one per track per take. They open directly in Reaper, Pro Tools, Logic and other DAWs.
+
+## Platforms
+
+| OS | Audio hosts |
+| --- | --- |
+| macOS 12+ (Apple Silicon and Intel) | CoreAudio |
+| Windows 10/11 x64 | **ASIO (required, default)**, WASAPI fallback |
+| Linux x64 (Ubuntu 22.04+) | ALSA (JACK optional) |
+
+Dante Virtual Soundcard, MADI cards and console USB interfaces work as ordinary multichannel devices.
+
+## Workspace
+
+| Crate | Purpose |
+| --- | --- |
+| `crates/osmt-core` | Show config and session model, naming and take rules. No audio deps. |
+| `crates/osmt-wav` | WAV / BWF / RF64 writer and reader. No audio deps. |
+| `crates/osmt-engine` | Audio devices (cpal), ring buffers, disk threads, transport, fake test device. |
+| `crates/osmt-cli` | Headless binary `osmt-cli`: devices, meter, record, play. |
+| `crates/osmt-app` | Desktop GUI "Open Soundcheck MT" (eframe/egui). |
+
+## Building
+
+You need stable Rust 1.85 or newer (see [rustup.rs](https://rustup.rs)).
+
+```sh
+cargo build --workspace
+cargo test --workspace
+```
+
+### Linux
+
+```sh
+sudo apt-get install libasound2-dev libjack-jackd2-dev
+```
+
+### Windows (ASIO)
+
+Every Windows build includes ASIO. To build it you need:
+
+1. **LLVM/Clang** for bindgen. Install it from <https://github.com/llvm/llvm-project/releases> or with `winget install LLVM.LLVM`, then set `LIBCLANG_PATH`, e.g. `C:\Program Files\LLVM\bin`.
+2. **The Steinberg ASIO SDK.** Download it from <https://www.steinberg.net/asiosdk>, unzip it, and set `CPAL_ASIO_DIR` to the unzipped folder (the one containing `common\asio.h`). If `CPAL_ASIO_DIR` is not set, cpal's `asio-sys` build script tries to download the SDK itself.
+
+The ASIO SDK is not part of this repository. Windows releases include the ASIO SDK license notice. ASIO is a trademark of Steinberg Media Technologies GmbH.
+
+### Checks run in CI
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check licenses bans sources
+```
+
+## License
+
+Copyright © Crafted Audio and contributors.
+
+Open Soundcheck MT is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [`LICENSE`](LICENSE).
+
+The whole project is GPL-3.0-or-later. Every dependency must have a GPL-3.0-compatible license, which `cargo-deny` checks ([`deny.toml`](deny.toml)).
