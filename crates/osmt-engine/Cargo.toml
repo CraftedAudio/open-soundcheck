@@ -1,0 +1,35 @@
+[package]
+name = "osmt-engine"
+description = "Open Soundcheck MT: audio devices, ring buffers, disk writer/reader threads, transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Must never depend on egui (CLAUDE.md crate boundaries).
+[dependencies]
+osmt-core.workspace = true
+osmt-wav.workspace = true
+
+# ASIO is required on Windows (FR-01): every Windows build enables cpal's `asio`
+# feature. Needs LLVM/Clang (LIBCLANG_PATH) and the Steinberg ASIO SDK (CPAL_ASIO_DIR).
+[target.'cfg(windows)'.dependencies]
+cpal = { workspace = true, features = ["asio"] }
+
+[target.'cfg(not(windows))'.dependencies]
+cpal.workspace = true
+
+[features]
+default = []
+# Deterministic test audio backend that can run faster than real time.
+# Implemented in Milestone 4; on in tests.
+fake-device = []
+
+[dev-dependencies]
+osmt-engine = { path = ".", features = ["fake-device"] }
+
+[lints]
+workspace = true
