@@ -45,6 +45,9 @@ eframe = { version = "0.37.0", default-features = false, features = [
     "x11",
     "clipboard",
 ] }
+# Same egui as eframe's, only to add the monochrome emoji / icon fonts
+# (Noto Emoji OFL-1.1, emoji-icon-font MIT) used for transport symbols.
+egui = { version = "0.37.0", default-features = false, features = ["monochrome_emoji_fonts"] }
 # Native file dialogs; on Linux the desktop portal (no GTK needed).
 rfd = "0.18.0"
 # Per-user config directory for app settings.

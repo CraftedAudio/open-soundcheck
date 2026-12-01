@@ -1,0 +1,1284 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The app's model and its link to the engine. No drawing here, so it can
+//! be tested on the fake device.
+//!
+//! - One device is open for both directions (FR-02). Its input stream (via
+//!   a [`Recorder`]) stays open so the input meters always run (FR-11).
+//! - The show config being edited is separate from the recording folder's
+//!   session (FR-21). Opening a recording folder loads its show snapshot;
+//!   opening a show afterwards applies that show's names and channel
+//!   numbers (e.g. another console) to playback and later takes.
+//! - v0.1 records or plays, never both. A [`Player`] is opened on demand
+//!   and dropped when recording starts or routing changes.
+//! - Meters show the input while recording or idle, and each track's
+//!   playback level while playing (maintainer decision).
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use osmt_core::{
+    naming, rfc3339_utc, DeviceInfo, RecordingFolder, Session, ShowConfig, Take, Track,
+};
+use osmt_engine::{
+    AutoSplice, Device, InputConfig, MeterReader, MeterValue, OutputConfig, PeakLoader, Player,
+    PlayerEvent, PlayerOptions, Recorder, RecorderEvent, RecorderOptions, StopReason,
+};
+
+use crate::settings::Settings;
+use crate::waveforms::{MinMax, Waveforms};
+
+/// Errors shown to the user.
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    /// From the audio engine.
+    #[error(transparent)]
+    Engine(#[from] osmt_engine::EngineError),
+    /// From the show / session model.
+    #[error(transparent)]
+    Core(#[from] osmt_core::CoreError),
+    /// Anything else, as text.
+    #[error("{0}")]
+    Msg(String),
+}
+
+/// Result with [`AppError`].
+pub type AppResult<T> = std::result::Result<T, AppError>;
+
+fn msg<T>(s: impl Into<String>) -> AppResult<T> {
+    Err(AppError::Msg(s.into()))
+}
+
+/// Severity of a [`Message`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// Information.
+    Info,
+    /// Something to look at.
+    Warn,
+    /// Something failed.
+    Error,
+}
+
+/// A line for the status bar / log.
+#[derive(Debug, Clone)]
+pub struct Message {
+    /// Severity.
+    pub level: Level,
+    /// Text.
+    pub text: String,
+    /// When it happened.
+    pub at: Instant,
+}
+
+/// Free disk space and recording time left (FR-07).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiskStatus {
+    /// Free bytes.
+    pub free_bytes: u64,
+    /// Recording time left at the current track count.
+    pub seconds_left: f64,
+    /// Below the 30-minute warning (NFR-09).
+    pub low: bool,
+}
+
+/// What the meters show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeterSource {
+    /// Device inputs (recording, idle, line check).
+    Input,
+    /// Each track's playback level.
+    Playback,
+}
+
+/// What the transport is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Neither recording nor playing.
+    Idle,
+    /// Recording.
+    Recording,
+    /// Playing back.
+    Playing,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RecState {
+    start_frame: u64,
+    start_pos: u64,
+    started: Instant,
+}
+
+const MAX_MESSAGES: usize = 200;
+const DISK_CHECK: Duration = Duration::from_secs(2);
+const DISK_WARN_SECONDS: f64 = 30.0 * 60.0;
+
+/// App state plus the engine objects.
+pub struct Controller {
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    show: ShowConfig,
+    show_path: Option<PathBuf>,
+    show_dirty: bool,
+    device: Option<Device>,
+    recorder: Option<Recorder>,
+    input_meter: MeterReader,
+    folder: Option<RecordingFolder>,
+    session: Option<Session>,
+    rec: Option<RecState>,
+    player: Option<Player>,
+    player_key: Vec<(u32, u32)>,
+    play_meter: MeterReader,
+    play_take: Option<u32>,
+    playhead: u64,
+    loop_range: Option<(u64, u64)>,
+    waves: Waveforms,
+    peak_loader: Option<PeakLoader>,
+    messages: Vec<Message>,
+    disk: Option<DiskStatus>,
+    disk_checked: Option<Instant>,
+    dropout_frames: u64,
+    pending_recovery: Vec<PathBuf>,
+}
+
+impl std::fmt::Debug for Controller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Controller")
+            .field("show", &self.show.name)
+            .field("mode", &self.mode())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Controller {
+    /// Starts with a new 8-track show and the device from `settings`
+    /// (errors become messages). `settings_path` is where settings are
+    /// saved (`None` in tests).
+    pub fn new(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        let mut c = Self::empty(settings, settings_path);
+        let (host, dev) = (c.settings.host.clone(), c.settings.device.clone());
+        if let Err(e) = c.select_device(host.as_deref(), dev.as_deref()) {
+            c.error(format!("Audio device: {e}"));
+        }
+        c.pending_recovery = c
+            .settings
+            .recent_folders
+            .iter()
+            .filter(|p| RecordingFolder::open(p).is_ok_and(|f| osmt_engine::needs_recovery(&f)))
+            .cloned()
+            .collect();
+        c
+    }
+
+    /// Like [`new`](Self::new) but with a given device (tests, fake device).
+    pub fn with_device(settings: Settings, device: Device) -> AppResult<Self> {
+        let mut c = Self::empty(settings, None);
+        c.device = Some(device);
+        c.reopen_input()?;
+        Ok(c)
+    }
+
+    fn empty(settings: Settings, settings_path: Option<PathBuf>) -> Self {
+        // 8 is within MIN_TRACKS..=MAX_TRACKS, so `new` cannot fail.
+        #[allow(clippy::expect_used)]
+        let mut show = ShowConfig::new("Untitled show", 8).expect("8 tracks is a valid show");
+        if let Some(r) = settings.sample_rate {
+            show.sample_rate = r;
+        }
+        Controller {
+            settings,
+            settings_path,
+            show,
+            show_path: None,
+            show_dirty: false,
+            device: None,
+            recorder: None,
+            input_meter: MeterReader::new(0),
+            folder: None,
+            session: None,
+            rec: None,
+            player: None,
+            player_key: Vec::new(),
+            play_meter: MeterReader::new(0),
+            play_take: None,
+            playhead: 0,
+            loop_range: None,
+            waves: Waveforms::default(),
+            peak_loader: None,
+            messages: Vec::new(),
+            disk: None,
+            disk_checked: None,
+            dropout_frames: 0,
+            pending_recovery: Vec::new(),
+        }
+    }
+
+    // ------------------------------------------------------------ messages
+
+    fn push(&mut self, level: Level, text: String) {
+        match level {
+            Level::Info => tracing::info!("{text}"),
+            Level::Warn => tracing::warn!("{text}"),
+            Level::Error => tracing::error!("{text}"),
+        }
+        self.messages.push(Message {
+            level,
+            text,
+            at: Instant::now(),
+        });
+        if self.messages.len() > MAX_MESSAGES {
+            self.messages.remove(0);
+        }
+    }
+
+    /// Adds an info message.
+    pub fn info(&mut self, text: impl Into<String>) {
+        self.push(Level::Info, text.into());
+    }
+
+    /// Adds a warning.
+    pub fn warn(&mut self, text: impl Into<String>) {
+        self.push(Level::Warn, text.into());
+    }
+
+    /// Adds an error message.
+    pub fn error(&mut self, text: impl Into<String>) {
+        self.push(Level::Error, text.into());
+    }
+
+    /// All messages, oldest first.
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    // ------------------------------------------------------------ settings
+
+    /// App settings.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// Changes settings and saves them.
+    pub fn edit_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.settings);
+        self.save_settings();
+    }
+
+    /// Saves settings (errors become messages).
+    pub fn save_settings(&mut self) {
+        if let Some(p) = self.settings_path.clone() {
+            if let Err(e) = self.settings.save(&p) {
+                self.warn(format!("Could not save settings {}: {e}", p.display()));
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- device
+
+    /// The open device's description.
+    pub fn device_info(&self) -> Option<&osmt_engine::DeviceInfo> {
+        self.device.as_ref().map(|d| &d.info)
+    }
+
+    /// Input channel count of the open input stream.
+    pub fn input_channels(&self) -> Option<u32> {
+        self.recorder
+            .as_ref()
+            .map(|r| u32::from(r.input().channels()))
+    }
+
+    /// Output channel count of the device.
+    pub fn output_channels(&self) -> Option<u32> {
+        self.device
+            .as_ref()
+            .map(|d| u32::from(d.info.output_channels))
+    }
+
+    /// Channel count used for track availability (FR-22): the outputs while
+    /// a player is open, else the inputs. `None` without a device (offline
+    /// setup: every track counts as available).
+    pub fn device_channels(&self) -> Option<u32> {
+        if self.player.is_some() {
+            self.output_channels()
+        } else {
+            self.input_channels()
+        }
+    }
+
+    /// Whether a track can be recorded / played on the current device.
+    pub fn is_available(&self, t: &Track) -> bool {
+        self.device_channels().is_none_or(|n| t.is_available(n))
+    }
+
+    /// Input sample rate in use.
+    pub fn input_sample_rate(&self) -> Option<u32> {
+        self.recorder.as_ref().map(|r| r.input().sample_rate())
+    }
+
+    /// Opens a device (by host and name; `None` = defaults) for input and
+    /// output, and remembers the choice (FR-02).
+    pub fn select_device(&mut self, host: Option<&str>, name: Option<&str>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording before changing the device.");
+        }
+        self.player = None;
+        self.recorder = None;
+        self.device = None;
+        let dev = osmt_engine::open_device(host, name)?;
+        self.settings.host = Some(dev.info.host.clone());
+        self.settings.device = Some(dev.info.name.clone());
+        self.save_settings();
+        self.device = Some(dev);
+        self.reopen_input()
+    }
+
+    /// Changes the buffer size (`None` = the driver's) and reopens.
+    pub fn set_buffer_frames(&mut self, frames: Option<u32>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording before changing the buffer size.");
+        }
+        self.settings.buffer_frames = frames;
+        self.save_settings();
+        self.player = None;
+        self.reopen_input()
+    }
+
+    /// Reopens the input stream with the show's sample rate and the
+    /// current settings (not while recording).
+    pub fn reopen_input(&mut self) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Cannot reopen the input while recording.");
+        }
+        self.recorder = None;
+        let Some(dev) = &self.device else {
+            return Ok(());
+        };
+        let opts = RecorderOptions {
+            auto_splice: AutoSplice {
+                every_minutes: self.settings.auto_splice_minutes,
+                every_gb: self.settings.auto_splice_gb,
+            },
+            disk_warn_seconds: DISK_WARN_SECONDS,
+            ..RecorderOptions::default()
+        };
+        let rec = Recorder::open(
+            dev,
+            &InputConfig {
+                sample_rate: Some(self.show.sample_rate),
+                buffer_frames: self.settings.buffer_frames,
+            },
+            opts,
+        )?;
+        self.input_meter = MeterReader::new(usize::from(rec.input().channels()));
+        self.recorder = Some(rec);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------- show
+
+    /// The show config being edited.
+    pub fn show(&self) -> &ShowConfig {
+        &self.show
+    }
+
+    /// Where the show was loaded from / saved to.
+    pub fn show_path(&self) -> Option<&Path> {
+        self.show_path.as_deref()
+    }
+
+    /// Whether the show has unsaved changes.
+    pub fn show_dirty(&self) -> bool {
+        self.show_dirty
+    }
+
+    /// Edits the show. Routing changes (track IDs or channels) close the
+    /// player, which reopens with the new routing on the next play.
+    pub fn edit_show<R>(&mut self, f: impl FnOnce(&mut ShowConfig) -> R) -> R {
+        let rate = self.show.sample_rate;
+        let r = f(&mut self.show);
+        self.show_dirty = true;
+        if self.player.is_some() && self.player_key != routing_key(&self.show) {
+            self.close_player();
+        }
+        if self.show.sample_rate != rate && self.rec.is_none() {
+            if let Err(e) = self.reopen_input() {
+                self.error(format!("Input at {} Hz: {e}", self.show.sample_rate));
+            }
+        }
+        r
+    }
+
+    /// Mutes or unmutes a track (show state plus the playing player).
+    pub fn set_muted(&mut self, id: u32, muted: bool) {
+        let _ = self.show.set_muted(id, muted);
+        self.show_dirty = true;
+        if let Some(p) = &mut self.player {
+            let _ = p.set_mute(id, muted);
+        }
+    }
+
+    /// Solos or unsolos a track.
+    pub fn set_solo(&mut self, id: u32, solo: bool) {
+        let _ = self.show.set_solo(id, solo);
+        self.show_dirty = true;
+        if let Some(p) = &mut self.player {
+            let _ = p.set_solo(id, solo);
+        }
+    }
+
+    /// Arms or disarms a track (not while recording; unavailable tracks
+    /// cannot be armed, FR-22).
+    pub fn set_armed(&mut self, id: u32, armed: bool) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Arm tracks before recording; changes apply to the next record.");
+        }
+        let ch = self.input_channels();
+        self.show.set_armed(id, armed, ch)?;
+        self.show_dirty = true;
+        Ok(())
+    }
+
+    /// Arms every available track (FR-04).
+    pub fn arm_all(&mut self) {
+        if self.rec.is_none() {
+            let ch = self.input_channels();
+            self.show.arm_all(ch);
+            self.show_dirty = true;
+        }
+    }
+
+    /// Disarms every track (FR-04).
+    pub fn disarm_all(&mut self) {
+        if self.rec.is_none() {
+            self.show.disarm_all();
+            self.show_dirty = true;
+        }
+    }
+
+    /// Starts a new show with `tracks` tracks.
+    pub fn new_show(&mut self, tracks: usize) -> AppResult<()> {
+        let mut show = ShowConfig::new("Untitled show", tracks)?;
+        show.sample_rate = self.settings.sample_rate.unwrap_or(show.sample_rate);
+        self.replace_show(show, None)
+    }
+
+    /// Opens a show config (FR-21).
+    pub fn open_show(&mut self, path: &Path) -> AppResult<()> {
+        let show = ShowConfig::load(path)?;
+        self.replace_show(show, Some(path.to_path_buf()))?;
+        self.settings.add_recent_show(path);
+        self.save_settings();
+        Ok(())
+    }
+
+    fn replace_show(&mut self, show: ShowConfig, path: Option<PathBuf>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording before opening another show.");
+        }
+        let rate_changed = show.sample_rate != self.show.sample_rate;
+        self.show = show;
+        self.show_path = path;
+        self.show_dirty = false;
+        self.close_player();
+        if rate_changed {
+            self.reopen_input()?;
+        }
+        Ok(())
+    }
+
+    /// Saves the show to `path`, or to where it came from.
+    pub fn save_show(&mut self, path: Option<&Path>) -> AppResult<()> {
+        let Some(path) = path
+            .map(Path::to_path_buf)
+            .or_else(|| self.show_path.clone())
+        else {
+            return msg("Choose where to save the show.");
+        };
+        self.show.save(&path)?;
+        self.show_path = Some(path.clone());
+        self.show_dirty = false;
+        self.settings.add_recent_show(&path);
+        self.save_settings();
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- folders
+
+    /// The recording folder in use.
+    pub fn folder(&self) -> Option<&RecordingFolder> {
+        self.folder.as_ref()
+    }
+
+    /// The recording folder's session (with live takes while recording).
+    pub fn session(&self) -> Option<&Session> {
+        self.session.as_ref()
+    }
+
+    /// Uses a new, empty recording folder for the next recording (FR-21).
+    pub fn new_folder(&mut self, path: &Path) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording before changing the recording folder.");
+        }
+        if path.join(osmt_core::SESSION_FILE).exists() {
+            return msg(format!(
+                "{} already holds a recording. Use Open recording folder to continue it.",
+                path.display()
+            ));
+        }
+        let folder = RecordingFolder::create(path)?;
+        self.set_folder(folder, None);
+        self.settings.add_recent_folder(path);
+        self.save_settings();
+        Ok(())
+    }
+
+    /// Opens an existing recording folder: recovers it after a crash if
+    /// needed, loads its session and its show snapshot, and loads the
+    /// waveforms in the background.
+    pub fn open_folder(&mut self, path: &Path) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording before opening another folder.");
+        }
+        let folder = RecordingFolder::open(path)?;
+        if let Some(r) = osmt_engine::recover(&folder)? {
+            self.warn(format!(
+                "Recovered {} after an unexpected exit ({} take(s) fixed). The autosave was kept as {}.",
+                path.display(),
+                r.fixed_takes.len(),
+                r.autosave_moved_to.display()
+            ));
+        }
+        let session = folder.load_session()?;
+        self.pending_recovery.retain(|p| p != path);
+        self.replace_show(session.show.clone(), None)?;
+        self.set_folder(folder, Some(session));
+        self.settings.add_recent_folder(path);
+        self.save_settings();
+        Ok(())
+    }
+
+    fn set_folder(&mut self, folder: RecordingFolder, session: Option<Session>) {
+        self.close_player();
+        self.waves.clear();
+        self.peak_loader = None;
+        if let Some(s) = &session {
+            match PeakLoader::spawn(folder.clone(), s) {
+                Ok(l) => self.peak_loader = Some(l),
+                Err(e) => self.error(format!("Waveforms: {e}")),
+            }
+        }
+        self.folder = Some(folder);
+        self.session = session;
+        self.play_take = None;
+        self.playhead = 0;
+        self.loop_range = None;
+        self.disk_checked = None;
+        self.dropout_frames = 0;
+    }
+
+    /// Recording folders left by a crash (from the recent list).
+    pub fn pending_recovery(&self) -> &[PathBuf] {
+        &self.pending_recovery
+    }
+
+    /// Forgets the crash-recovery prompt (the folders are recovered when
+    /// next opened).
+    pub fn dismiss_recovery(&mut self) {
+        self.pending_recovery.clear();
+    }
+
+    // ----------------------------------------------------------- recording
+
+    /// What the transport is doing.
+    pub fn mode(&self) -> Mode {
+        if self.rec.is_some() {
+            Mode::Recording
+        } else if self.player.as_ref().is_some_and(Player::is_playing) {
+            Mode::Playing
+        } else {
+            Mode::Idle
+        }
+    }
+
+    /// Whether recording.
+    pub fn is_recording(&self) -> bool {
+        self.rec.is_some()
+    }
+
+    /// Starts recording every armed, available track into the recording
+    /// folder (FR-05). Continues the folder's session with new takes.
+    pub fn record(&mut self) -> AppResult<u32> {
+        if self.rec.is_some() {
+            return msg("Already recording.");
+        }
+        let Some(folder) = self.folder.clone() else {
+            return msg("Choose a recording folder first.");
+        };
+        let Some(rec) = &self.recorder else {
+            return msg("No input device is open.");
+        };
+        let channels = u32::from(rec.input().channels());
+        if self.show.recordable_tracks(channels).is_empty() {
+            return msg("Arm at least one available track.");
+        }
+        self.close_player();
+        let session = match &self.session {
+            Some(s) => {
+                let mut s = s.clone();
+                s.show = self.show.clone();
+                s
+            }
+            None => {
+                let info = self.device.as_ref().map(|d| DeviceInfo {
+                    host: d.info.host.clone(),
+                    name: d.info.name.clone(),
+                    channels,
+                });
+                Session::new(self.show.clone(), info)
+            }
+        };
+        let start_pos = session.timeline_length();
+        let Some(rec) = &self.recorder else {
+            return msg("No input device is open.");
+        };
+        let start_frame = rec.input().stats().frames();
+        let take = rec.record(folder, session.clone())?;
+        self.session = Some(session);
+        self.play_take = None;
+        self.loop_range = None;
+        self.dropout_frames = 0;
+        self.rec = Some(RecState {
+            start_frame,
+            start_pos,
+            started: Instant::now(),
+        });
+        self.info(format!("Recording take {}.", naming::take_label(take)));
+        Ok(take)
+    }
+
+    /// Splices: a gapless new take on every recording track (FR-23).
+    pub fn splice(&mut self) -> AppResult<()> {
+        match (&self.rec, &self.recorder) {
+            (Some(_), Some(r)) => Ok(r.splice()?),
+            _ => msg("Splice works while recording."),
+        }
+    }
+
+    /// Stops recording (the UI has already confirmed, FR-06).
+    pub fn stop_recording(&mut self) -> AppResult<()> {
+        let Some(r) = &self.recorder else {
+            return msg("Not recording.");
+        };
+        if self.rec.is_none() {
+            return msg("Not recording.");
+        }
+        let result = r.stop();
+        self.rec = None;
+        let session = result?;
+        self.playhead = 0;
+        self.session = Some(session);
+        self.info("Recording stopped.");
+        Ok(())
+    }
+
+    /// Adds a marker at the playhead (FR-10): at the exact frame while
+    /// recording, else at the playback position. Markers added after
+    /// recording go into `session.json` only (WAVs are never rewritten).
+    pub fn add_marker(&mut self) -> AppResult<()> {
+        let n = self.session.as_ref().map_or(0, |s| s.markers.len()) + 1;
+        let name = format!("Marker {n}");
+        if self.rec.is_some() {
+            if let Some(r) = &self.recorder {
+                r.add_marker(name)?;
+            }
+            return Ok(());
+        }
+        let pos = self.position();
+        let (Some(folder), Some(s)) = (&self.folder, &mut self.session) else {
+            return msg("Open a recording first.");
+        };
+        let Some(take) = s.take_at(pos).map(|t| (t.id, t.start_sample)) else {
+            return msg("The playhead is not on a take.");
+        };
+        s.add_marker(take.0, pos - take.1, &name)?;
+        folder.save_session(s)?;
+        Ok(())
+    }
+
+    /// Renames a take (FR-14); saved to `session.json`.
+    pub fn rename_take(&mut self, id: u32, name: &str) -> AppResult<()> {
+        self.edit_session(|s| s.rename_take(id, name).map_err(AppError::from))
+    }
+
+    /// Renames a marker (FR-10); `session.json` only.
+    pub fn rename_marker(&mut self, id: u32, name: &str) -> AppResult<()> {
+        self.edit_session(|s| {
+            if s.rename_marker(id, name) {
+                Ok(())
+            } else {
+                msg("No such marker.")
+            }
+        })
+    }
+
+    /// Deletes a marker (FR-10); `session.json` only.
+    pub fn delete_marker(&mut self, id: u32) -> AppResult<()> {
+        self.edit_session(|s| {
+            if s.delete_marker(id) {
+                Ok(())
+            } else {
+                msg("No such marker.")
+            }
+        })
+    }
+
+    fn edit_session(&mut self, f: impl FnOnce(&mut Session) -> AppResult<()>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Wait until recording stops.");
+        }
+        let (Some(folder), Some(s)) = (&self.folder, &mut self.session) else {
+            return msg("No recording is open.");
+        };
+        f(s)?;
+        folder.save_session(s)?;
+        Ok(())
+    }
+
+    /// Recording time so far.
+    pub fn record_elapsed(&self) -> Option<Duration> {
+        self.rec.map(|r| r.started.elapsed())
+    }
+
+    /// Frames replaced by silence because the disk fell behind (must stay 0).
+    pub fn dropout_frames(&self) -> u64 {
+        self.dropout_frames
+    }
+
+    /// Disk space and recording time left.
+    pub fn disk(&self) -> Option<DiskStatus> {
+        self.disk
+    }
+
+    // ------------------------------------------------------------ playback
+
+    /// Sample rate of the timeline (the recording's, else the show's).
+    pub fn timeline_rate(&self) -> u32 {
+        self.session
+            .as_ref()
+            .map_or(self.show.sample_rate, |s| s.show.sample_rate)
+    }
+
+    /// Timeline length, growing while recording.
+    pub fn timeline_length(&self) -> u64 {
+        match self.rec {
+            Some(_) => self.rec_position(),
+            None => self.session.as_ref().map_or(0, Session::timeline_length),
+        }
+    }
+
+    fn rec_position(&self) -> u64 {
+        match (&self.rec, &self.recorder) {
+            (Some(st), Some(r)) => {
+                st.start_pos + r.input().stats().frames().saturating_sub(st.start_frame)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The playhead: the record position while recording, else the
+    /// playback position.
+    pub fn position(&self) -> u64 {
+        if self.rec.is_some() {
+            self.rec_position()
+        } else if let Some(p) = &self.player {
+            p.position()
+        } else {
+            self.playhead
+        }
+    }
+
+    /// The range that plays: one take, or the whole timeline (FR-14).
+    pub fn play_range(&self) -> (u64, u64) {
+        let Some(s) = &self.session else {
+            return (0, 0);
+        };
+        self.play_take
+            .and_then(|t| s.take_range(t))
+            .unwrap_or((0, s.timeline_length()))
+    }
+
+    /// The take chosen for playback (`None` = all takes end to end).
+    pub fn play_take(&self) -> Option<u32> {
+        self.play_take
+    }
+
+    /// Chooses which take plays (FR-14).
+    pub fn set_play_take(&mut self, take: Option<u32>) {
+        if self.play_take != take {
+            self.play_take = take;
+            self.close_player();
+            self.loop_range = None;
+            self.playhead = self.play_range().0;
+        }
+    }
+
+    fn close_player(&mut self) {
+        if let Some(p) = self.player.take() {
+            self.playhead = p.position();
+        }
+        self.player_key.clear();
+    }
+
+    fn ensure_player(&mut self) -> AppResult<()> {
+        if self.player.is_some() {
+            return Ok(());
+        }
+        if self.rec.is_some() {
+            return msg("Stop recording to play back.");
+        }
+        let (Some(dev), Some(folder), Some(session)) = (&self.device, &self.folder, &self.session)
+        else {
+            return msg("Open a recording and a device to play back.");
+        };
+        if session.takes.is_empty() {
+            return msg("The recording has no takes yet.");
+        }
+        // Route by the show's current channel numbers (FR-21), at the
+        // recording's sample rate.
+        let mut s = session.clone();
+        s.show = self.show.clone();
+        s.show.sample_rate = session.show.sample_rate;
+        let range = self.play_take.and_then(|t| s.take_range(t));
+        let mut p = Player::open(
+            dev,
+            &OutputConfig {
+                sample_rate: None,
+                buffer_frames: self.settings.buffer_frames,
+            },
+            folder,
+            &s,
+            PlayerOptions {
+                range,
+                ..PlayerOptions::default()
+            },
+        )?;
+        if self.loop_range.is_some() {
+            p.set_loop(self.loop_range);
+        }
+        p.seek(self.playhead);
+        self.play_meter = MeterReader::new(p.routes().len());
+        self.player_key = routing_key(&self.show);
+        self.player = Some(p);
+        Ok(())
+    }
+
+    /// Starts playback from the playhead (FR-08).
+    pub fn play(&mut self) -> AppResult<()> {
+        self.ensure_player()?;
+        if let Some(p) = &self.player {
+            p.play();
+        }
+        Ok(())
+    }
+
+    /// Pauses playback.
+    pub fn pause(&mut self) {
+        if let Some(p) = &self.player {
+            p.pause();
+            self.playhead = p.position();
+        }
+    }
+
+    /// Play/pause (Space, FR-09).
+    pub fn toggle_play(&mut self) -> AppResult<()> {
+        if self.mode() == Mode::Playing {
+            self.pause();
+            Ok(())
+        } else {
+            self.play()
+        }
+    }
+
+    /// Moves the playhead (not while recording).
+    pub fn seek(&mut self, pos: u64) {
+        if self.rec.is_some() {
+            return;
+        }
+        let (a, b) = self.play_range();
+        self.playhead = pos.clamp(a, b);
+        if let Some(p) = &self.player {
+            p.seek(self.playhead);
+            self.playhead = p.position();
+        }
+    }
+
+    /// Back to the start of the range (FR-09).
+    pub fn return_to_start(&mut self) {
+        let a = self.play_range().0;
+        self.seek(a);
+    }
+
+    /// Jumps to the next marker (FR-09).
+    pub fn next_marker(&mut self) {
+        let pos = self.position();
+        if let Some(m) = self.session.as_ref().and_then(|s| s.next_marker(pos)) {
+            self.seek(m);
+        }
+    }
+
+    /// Jumps to the previous marker (half a second of grace, so repeated
+    /// presses keep going back while playing).
+    pub fn prev_marker(&mut self) {
+        let grace = u64::from(self.timeline_rate() / 2);
+        let pos = self.position().saturating_sub(grace);
+        let target = self.session.as_ref().and_then(|s| s.prev_marker(pos));
+        self.seek(target.unwrap_or(self.play_range().0));
+    }
+
+    /// The loop, if any.
+    pub fn loop_range(&self) -> Option<(u64, u64)> {
+        self.loop_range
+    }
+
+    /// Loops the section between the markers around the playhead, or stops
+    /// looping (FR-09).
+    pub fn toggle_loop_section(&mut self) {
+        if self.loop_range.is_some() {
+            self.set_loop(None);
+        } else if let Some(s) = &self.session {
+            let section = s.marker_section(self.position());
+            self.set_loop(Some(section));
+        }
+    }
+
+    /// Sets or clears the loop.
+    pub fn set_loop(&mut self, range: Option<(u64, u64)>) {
+        if self.rec.is_some() {
+            return;
+        }
+        self.loop_range = range.filter(|(a, b)| b > a);
+        if let Some(p) = &mut self.player {
+            p.set_loop(self.loop_range);
+            self.loop_range = p.loop_range();
+        }
+    }
+
+    /// Frames of silence played because the disk reader fell behind.
+    pub fn underrun_frames(&self) -> u64 {
+        self.player.as_ref().map_or(0, Player::underrun_frames)
+    }
+
+    // -------------------------------------------------------------- meters
+
+    /// What the meters currently show.
+    pub fn meter_source(&self) -> MeterSource {
+        if self.rec.is_none() && self.player.as_ref().is_some_and(Player::is_playing) {
+            MeterSource::Playback
+        } else {
+            MeterSource::Input
+        }
+    }
+
+    /// A track's meter: its playback level while playing, else its input
+    /// channel. `None` if the track has no signal path.
+    pub fn track_meter(&self, t: &Track) -> Option<MeterValue> {
+        match self.meter_source() {
+            MeterSource::Playback => {
+                let p = self.player.as_ref()?;
+                let i = p.routes().iter().position(|r| r.track_id == t.id)?;
+                self.play_meter.values().get(i).copied()
+            }
+            MeterSource::Input => {
+                let i = usize::try_from(t.channel).ok()?.checked_sub(1)?;
+                self.input_meter.values().get(i).copied()
+            }
+        }
+    }
+
+    /// Clears the clip indicators.
+    pub fn reset_clips(&mut self) {
+        if let Some(r) = &self.recorder {
+            r.input().meters().reset_clips();
+        }
+        if let Some(p) = &self.player {
+            p.meters().reset_clips();
+        }
+    }
+
+    // ----------------------------------------------------------- waveforms
+
+    /// Waveform peaks of every take and track.
+    pub fn waves(&self) -> &Waveforms {
+        &self.waves
+    }
+
+    /// Length of a take on the timeline (live for the recording take).
+    pub fn take_length(&self, t: &Take) -> u64 {
+        let live = self.rec.is_some()
+            && self
+                .session
+                .as_ref()
+                .and_then(|s| s.takes.last())
+                .is_some_and(|l| l.id == t.id);
+        if live {
+            self.rec_position().saturating_sub(t.start_sample)
+        } else {
+            t.length_samples
+        }
+    }
+
+    // ---------------------------------------------------------------- tick
+
+    /// Called every UI frame: drains engine events, updates meters and the
+    /// disk estimate.
+    pub fn tick(&mut self, now: Instant) {
+        self.drain_recorder();
+        self.drain_player();
+        self.drain_peaks();
+        if let Some(r) = &mut self.recorder {
+            r.input_mut().poll_errors();
+            self.input_meter.update(r.input().meters(), now);
+        }
+        if let Some(p) = &self.player {
+            self.play_meter.update(p.meters(), now);
+            if !p.is_playing() {
+                self.playhead = p.position();
+            }
+        }
+        self.check_disk(now);
+    }
+
+    fn drain_recorder(&mut self) {
+        let Some(r) = &self.recorder else { return };
+        let events: Vec<RecorderEvent> = r.events().try_iter().collect();
+        for e in events {
+            match e {
+                RecorderEvent::TakeStarted {
+                    take,
+                    start_sample,
+                    spliced,
+                } => {
+                    if let Some(s) = &mut self.session {
+                        if let Some(prev) = s.takes.last_mut() {
+                            if prev.start_sample < start_sample && prev.length_samples == 0 {
+                                prev.length_samples = start_sample - prev.start_sample;
+                            }
+                        }
+                        if s.take(take).is_none() {
+                            s.takes.push(Take {
+                                id: take,
+                                name: None,
+                                started_at: rfc3339_utc(std::time::SystemTime::now()),
+                                start_sample,
+                                length_samples: 0,
+                                folder: naming::take_folder_name(take),
+                                spliced,
+                                files: Vec::new(),
+                            });
+                        }
+                    }
+                    if spliced {
+                        self.info(format!("Spliced: take {}.", naming::take_label(take)));
+                    }
+                }
+                RecorderEvent::TakeFinished {
+                    take,
+                    length_samples,
+                } => {
+                    if let Some(t) = self
+                        .session
+                        .as_mut()
+                        .and_then(|s| s.takes.iter_mut().find(|t| t.id == take))
+                    {
+                        t.length_samples = length_samples;
+                    }
+                }
+                RecorderEvent::Peaks {
+                    take,
+                    track_id,
+                    first,
+                    peaks,
+                } => {
+                    let mm: Vec<MinMax> = peaks
+                        .iter()
+                        .map(|p| MinMax {
+                            min: p.min,
+                            max: p.max,
+                        })
+                        .collect();
+                    self.waves
+                        .append(take, track_id, usize::try_from(first).unwrap_or(0), &mm);
+                }
+                RecorderEvent::MarkerAdded(m) => {
+                    if let Some(s) = &mut self.session {
+                        s.markers.push(m);
+                    }
+                }
+                RecorderEvent::Dropout { frames } => {
+                    self.dropout_frames += frames;
+                    self.error(format!(
+                        "DROPOUT: {frames} frames replaced by silence (the disk fell behind)."
+                    ));
+                }
+                RecorderEvent::DiskSpace {
+                    free_bytes,
+                    seconds_left,
+                } => {
+                    self.disk = Some(DiskStatus {
+                        free_bytes,
+                        seconds_left,
+                        low: seconds_left < DISK_WARN_SECONDS,
+                    });
+                }
+                RecorderEvent::DiskLow { seconds_left } => {
+                    self.warn(format!(
+                        "Disk nearly full: {:.0} minutes of recording left.",
+                        seconds_left / 60.0
+                    ));
+                }
+                RecorderEvent::Stopped { session, reason } => {
+                    let was = self.rec.take().is_some();
+                    self.session = Some(*session);
+                    match reason {
+                        StopReason::User => {}
+                        StopReason::DiskFull => self.error(
+                            "Recording stopped: the disk is nearly full. All files were closed.",
+                        ),
+                        StopReason::Error => self
+                            .error("Recording stopped after a write error. All files were closed."),
+                    }
+                    if was {
+                        self.playhead = 0;
+                    }
+                }
+                RecorderEvent::Error(e) => self.error(e),
+            }
+        }
+    }
+
+    fn drain_player(&mut self) {
+        let Some(p) = &self.player else { return };
+        let events: Vec<PlayerEvent> = p.events().try_iter().collect();
+        for e in events {
+            match e {
+                PlayerEvent::Ended => {}
+                PlayerEvent::Error(m) => self.error(format!("Playback: {m}")),
+            }
+        }
+    }
+
+    fn drain_peaks(&mut self) {
+        let Some(l) = &self.peak_loader else { return };
+        let mut done = false;
+        let mut results = Vec::new();
+        loop {
+            match l.results().try_recv() {
+                Ok(r) => results.push(r),
+                Err(crossbeam_channel::TryRecvError::Empty) => break,
+                Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    done = true;
+                    break;
+                }
+            }
+        }
+        for r in results {
+            match r.peaks {
+                Ok(p) => {
+                    let mm: Vec<MinMax> = p
+                        .peaks
+                        .iter()
+                        .map(|p| MinMax {
+                            min: p.min,
+                            max: p.max,
+                        })
+                        .collect();
+                    self.waves.set_all(r.take, r.track_id, &mm);
+                }
+                Err(e) => self.warn(format!(
+                    "Waveform for take {} track {}: {e}",
+                    r.take, r.track_id
+                )),
+            }
+        }
+        if done {
+            self.peak_loader = None;
+        }
+    }
+
+    fn check_disk(&mut self, now: Instant) {
+        if self.rec.is_some() {
+            return; // the recorder reports it
+        }
+        if self
+            .disk_checked
+            .is_some_and(|t| now.saturating_duration_since(t) < DISK_CHECK)
+        {
+            return;
+        }
+        self.disk_checked = Some(now);
+        let Some(folder) = &self.folder else {
+            self.disk = None;
+            return;
+        };
+        let tracks = match self.input_channels() {
+            Some(ch) => self.show.recordable_tracks(ch).len(),
+            None => self.show.tracks().iter().filter(|t| t.armed).count(),
+        };
+        self.disk = osmt_engine::disk_time_left(
+            folder.root(),
+            tracks.max(1),
+            self.show.sample_rate,
+            self.show.sample_format,
+        )
+        .ok()
+        .map(|(free_bytes, seconds_left)| DiskStatus {
+            free_bytes,
+            seconds_left,
+            low: seconds_left < DISK_WARN_SECONDS,
+        });
+    }
+
+    // -------------------------------------------------------- test helpers
+
+    /// Steps a manually clocked fake input device (tests).
+    #[doc(hidden)]
+    pub fn step_input(&mut self, blocks: usize) -> AppResult<()> {
+        match &mut self.recorder {
+            Some(r) => Ok(r.input_mut().step(blocks)?),
+            None => msg("no input"),
+        }
+    }
+
+    /// Steps a manually clocked fake output device (tests); returns the
+    /// interleaved output.
+    #[doc(hidden)]
+    pub fn step_output(&mut self, blocks: usize) -> AppResult<Vec<f32>> {
+        match &mut self.player {
+            Some(p) => Ok(p.step(blocks)?),
+            None => msg("no player"),
+        }
+    }
+
+    /// Whether the player has buffered after the latest seek (tests).
+    #[doc(hidden)]
+    pub fn player_buffered(&self) -> Option<bool> {
+        self.player.as_ref().map(Player::is_buffered)
+    }
+
+    /// Stops recording and closes the streams (app exit).
+    pub fn shutdown(&mut self) {
+        if self.rec.is_some() {
+            if let Err(e) = self.stop_recording() {
+                self.error(format!("Stopping: {e}"));
+            }
+        }
+        self.player = None;
+        self.recorder = None;
+        self.save_settings();
+    }
+}
+
+/// Track IDs and channel numbers: what a player's routing depends on.
+fn routing_key(show: &ShowConfig) -> Vec<(u32, u32)> {
+    show.tracks().iter().map(|t| (t.id, t.channel)).collect()
+}

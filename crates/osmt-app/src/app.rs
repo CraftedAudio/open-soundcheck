@@ -1,0 +1,2018 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The egui front end (Milestone 7).
+//!
+//! Layout, top to bottom: menu, device bar, transport, then either the
+//! track lanes (FR-12) or the meter bridge (FR-11), with an optional takes
+//! and markers panel on the right and a status line at the bottom. The
+//! show editor and dialogs are windows.
+//!
+//! Hotkeys (when no text field has focus): Space play/pause, S splice,
+//! M marker, Home start, PageUp/PageDown previous/next marker, L loop.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Id, Key, Layout, Mesh,
+    Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder,
+};
+use osmt_core::{naming, SampleFormat, Track, MAX_TRACKS, MIN_TRACKS, PRESET_COLORS};
+use osmt_engine::{DeviceInfo, HostInfo, MeterValue, MIN_DB};
+
+use crate::controller::{Controller, Level, MeterSource, Mode};
+use crate::record_safe::StopGuard;
+use crate::selection::{Click, Selection};
+use crate::timeline::{self, format_position, TimelineView};
+use crate::DISPLAY_NAME;
+
+/// Lane height in points.
+pub const LANE_H: f32 = 58.0;
+/// Width of the lane headers.
+pub const HEADER_W: f32 = 330.0;
+const RULER_H: f32 = 24.0;
+const METER_FLOOR_DB: f32 = -60.0;
+const FRAME_INTERVAL: Duration = Duration::from_millis(30);
+const BUFFER_SIZES: [u32; 8] = [32, 64, 128, 256, 512, 1024, 2048, 4096];
+const RATES: [u32; 3] = [44_100, 48_000, 96_000];
+
+/// Which main view is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum View {
+    /// Track lanes with waveforms (FR-12).
+    Lanes,
+    /// Meter bridge for line checks (FR-11, use case 4).
+    MeterBridge,
+}
+
+/// Something to do once unsaved show changes are dealt with.
+#[derive(Debug, Clone, PartialEq)]
+enum Next {
+    NewShow,
+    OpenShow(PathBuf),
+    OpenFolder(PathBuf),
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Dialog {
+    Unsaved(Next),
+    QuitWhileRecording,
+    ReduceTracks(usize),
+    RemoveSelected,
+    Recovery,
+}
+
+#[derive(Debug, Default)]
+struct DeviceCache {
+    hosts: Vec<HostInfo>,
+    host: String,
+    devices: Vec<DeviceInfo>,
+    loaded: bool,
+}
+
+/// The app.
+pub struct OsmtApp {
+    /// State and engine link.
+    pub ctl: Controller,
+    /// Selected lanes.
+    pub selection: Selection,
+    /// Visible part of the timeline.
+    pub view: TimelineView,
+    /// Lanes or meter bridge.
+    pub main_view: View,
+    follow: bool,
+    stop_guard: StopGuard,
+    show_editor: bool,
+    side_panel: bool,
+    paste: Option<String>,
+    name_edits: HashMap<u32, String>,
+    take_edits: HashMap<u32, String>,
+    marker_edits: HashMap<u32, String>,
+    custom_color: [u8; 3],
+    devices: DeviceCache,
+    dialog: Option<Dialog>,
+    track_count: usize,
+    title: String,
+    allow_close: bool,
+    lanes_width: f32,
+}
+
+impl OsmtApp {
+    /// Wraps a controller.
+    pub fn new(ctl: Controller) -> Self {
+        let dialog = (!ctl.pending_recovery().is_empty()).then_some(Dialog::Recovery);
+        let track_count = ctl.show().track_count();
+        OsmtApp {
+            ctl,
+            selection: Selection::default(),
+            view: TimelineView::default(),
+            main_view: View::Lanes,
+            follow: true,
+            stop_guard: StopGuard::default(),
+            show_editor: false,
+            side_panel: true,
+            paste: None,
+            name_edits: HashMap::new(),
+            take_edits: HashMap::new(),
+            marker_edits: HashMap::new(),
+            custom_color: [0x3E, 0x63, 0xDD],
+            devices: DeviceCache::default(),
+            dialog,
+            track_count,
+            title: String::new(),
+            allow_close: false,
+            lanes_width: 800.0,
+        }
+    }
+
+    /// Draws one frame (also used by headless tests).
+    pub fn draw(&mut self, ui: &mut Ui) {
+        let now = Instant::now();
+        self.ctl.tick(now);
+        let ctx = ui.ctx().clone();
+        self.handle_close(&ctx);
+        self.hotkeys(&ctx);
+
+        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+        egui::Panel::top("device").show(ui, |ui| self.device_bar(ui));
+        egui::Panel::top("transport").show(ui, |ui| self.transport(ui, now));
+        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if self.side_panel {
+            egui::Panel::right("takes")
+                .resizable(true)
+                .default_size(300.0)
+                .show(ui, |ui| self.takes_panel(ui));
+        }
+        egui::CentralPanel::default().show(ui, |ui| match self.main_view {
+            View::Lanes => self.lanes(ui),
+            View::MeterBridge => self.meter_bridge(ui),
+        });
+
+        self.show_editor_window(&ctx);
+        self.paste_window(&ctx);
+        self.dialogs(&ctx, now);
+        self.update_title(&ctx);
+        ctx.request_repaint_after(FRAME_INTERVAL);
+    }
+
+    fn report(&mut self, r: Result<(), crate::controller::AppError>) {
+        if let Err(e) = r {
+            self.ctl.error(e.to_string());
+        }
+    }
+
+    // ------------------------------------------------------------- general
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let show = self.ctl.show();
+        let mut t = format!(
+            "{} - {}{}",
+            show.name,
+            DISPLAY_NAME,
+            if self.ctl.show_dirty() { " *" } else { "" }
+        );
+        if self.ctl.is_recording() {
+            t = format!("● REC  {t}");
+        }
+        if t != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(t.clone()));
+            self.title = t;
+        }
+    }
+
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.allow_close {
+            if self.allow_close {
+                self.ctl.shutdown();
+            }
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if self.ctl.is_recording() {
+            self.dialog = Some(Dialog::QuitWhileRecording);
+        } else if self.ctl.show_dirty() {
+            self.dialog = Some(Dialog::Unsaved(Next::Quit));
+        } else {
+            self.quit(ctx);
+        }
+    }
+
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.ctl.shutdown();
+        self.allow_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn hotkeys(&mut self, ctx: &egui::Context) {
+        if ctx.egui_wants_keyboard_input() || self.dialog.is_some() {
+            return;
+        }
+        let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
+        if pressed(Key::Space) && !self.ctl.is_recording() {
+            let r = self.ctl.toggle_play();
+            self.report(r);
+        }
+        if pressed(Key::S) && self.ctl.is_recording() {
+            let r = self.ctl.splice();
+            self.report(r);
+        }
+        if pressed(Key::M) {
+            let r = self.ctl.add_marker();
+            self.report(r);
+        }
+        if pressed(Key::Home) {
+            self.ctl.return_to_start();
+        }
+        if pressed(Key::PageUp) {
+            self.ctl.prev_marker();
+        }
+        if pressed(Key::PageDown) {
+            self.ctl.next_marker();
+        }
+        if pressed(Key::L) {
+            self.ctl.toggle_loop_section();
+        }
+    }
+
+    // ---------------------------------------------------------------- menu
+
+    fn menu_bar(&mut self, ui: &mut Ui) {
+        let recording = self.ctl.is_recording();
+        ui.horizontal(|ui| {
+            ui.menu_button("File", |ui| {
+                ui.add_enabled_ui(!recording, |ui| {
+                    if ui.button("New show").clicked() {
+                        self.then(Next::NewShow);
+                    }
+                    if ui.button("Open show…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Show config", &[osmt_core::SHOW_CONFIG_EXTENSION])
+                            .pick_file()
+                        {
+                            self.then(Next::OpenShow(p));
+                        }
+                    }
+                    ui.menu_button("Recent shows", |ui| {
+                        for p in self.ctl.settings().recent_shows.clone() {
+                            if ui.button(p.display().to_string()).clicked() {
+                                self.then(Next::OpenShow(p));
+                            }
+                        }
+                    });
+                });
+                if ui.button("Save show").clicked() {
+                    self.save_show(false);
+                }
+                if ui.button("Save show as…").clicked() {
+                    self.save_show(true);
+                }
+                ui.separator();
+                ui.add_enabled_ui(!recording, |ui| {
+                    if ui.button("New recording folder…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            let r = self.ctl.new_folder(&p);
+                            self.report(r);
+                        }
+                    }
+                    if ui.button("Open recording folder…").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                            self.then(Next::OpenFolder(p));
+                        }
+                    }
+                    ui.menu_button("Recent recording folders", |ui| {
+                        for p in self.ctl.settings().recent_folders.clone() {
+                            if ui.button(p.display().to_string()).clicked() {
+                                self.then(Next::OpenFolder(p));
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("View", |ui| {
+                ui.radio_value(&mut self.main_view, View::Lanes, "Track lanes");
+                ui.radio_value(&mut self.main_view, View::MeterBridge, "Meter bridge");
+                ui.separator();
+                ui.checkbox(&mut self.show_editor, "Show editor");
+                ui.checkbox(&mut self.side_panel, "Takes and markers");
+                ui.checkbox(&mut self.follow, "Follow playhead");
+            });
+            ui.menu_button("Options", |ui| self.options_menu(ui));
+            ui.separator();
+            ui.selectable_value(&mut self.main_view, View::Lanes, "Lanes");
+            ui.selectable_value(&mut self.main_view, View::MeterBridge, "Meter bridge");
+            ui.toggle_value(&mut self.show_editor, "Show editor");
+        });
+    }
+
+    fn options_menu(&mut self, ui: &mut Ui) {
+        ui.label("Auto-splice (FR-23), applied when not recording:");
+        let mut minutes = self.ctl.settings().auto_splice_minutes;
+        let mut gb = self.ctl.settings().auto_splice_gb;
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let mut on = minutes.is_some();
+            changed |= ui.checkbox(&mut on, "Every").changed();
+            let mut v = minutes.unwrap_or(30.0);
+            changed |= ui
+                .add_enabled(on, egui::DragValue::new(&mut v).range(1.0..=600.0))
+                .changed();
+            ui.label("minutes");
+            minutes = on.then_some(v);
+        });
+        ui.horizontal(|ui| {
+            let mut on = gb.is_some();
+            changed |= ui.checkbox(&mut on, "When files reach").changed();
+            let mut v = gb.unwrap_or(2.0);
+            changed |= ui
+                .add_enabled(on, egui::DragValue::new(&mut v).range(0.1..=1000.0))
+                .changed();
+            ui.label("GB");
+            gb = on.then_some(v);
+        });
+        if changed && !self.ctl.is_recording() {
+            self.ctl.edit_settings(|s| {
+                s.auto_splice_minutes = minutes;
+                s.auto_splice_gb = gb;
+            });
+            let r = self.ctl.reopen_input();
+            self.report(r);
+        }
+    }
+
+    fn then(&mut self, next: Next) {
+        let needs_save = self.ctl.show_dirty()
+            && matches!(
+                next,
+                Next::NewShow | Next::OpenShow(_) | Next::OpenFolder(_)
+            );
+        if needs_save {
+            self.dialog = Some(Dialog::Unsaved(next));
+        } else {
+            self.run(next);
+        }
+    }
+
+    fn run(&mut self, next: Next) {
+        let r = match next {
+            Next::NewShow => self.ctl.new_show(8),
+            Next::OpenShow(p) => self.ctl.open_show(&p),
+            Next::OpenFolder(p) => self.ctl.open_folder(&p),
+            Next::Quit => return,
+        };
+        self.after_show_change();
+        self.report(r);
+    }
+
+    fn after_show_change(&mut self) {
+        self.track_count = self.ctl.show().track_count();
+        self.name_edits.clear();
+        self.take_edits.clear();
+        self.marker_edits.clear();
+        let lanes = self.ctl.show().lane_ids();
+        self.selection.retain(&lanes);
+        let len = self.ctl.timeline_length();
+        if len > 0 {
+            self.view.fit(len, self.lanes_width);
+        }
+    }
+
+    fn save_show(&mut self, ask: bool) -> bool {
+        let path = if ask || self.ctl.show_path().is_none() {
+            rfd::FileDialog::new()
+                .add_filter("Show config", &[osmt_core::SHOW_CONFIG_EXTENSION])
+                .set_file_name(format!(
+                    "{}.{}",
+                    naming::sanitize(&self.ctl.show().name),
+                    osmt_core::SHOW_CONFIG_EXTENSION
+                ))
+                .save_file()
+        } else {
+            None
+        };
+        if (ask || self.ctl.show_path().is_none()) && path.is_none() {
+            return false;
+        }
+        let r = self.ctl.save_show(path.as_deref());
+        let ok = r.is_ok();
+        self.report(r);
+        ok
+    }
+
+    // -------------------------------------------------------------- device
+
+    fn device_bar(&mut self, ui: &mut Ui) {
+        let recording = self.ctl.is_recording();
+        if !self.devices.loaded {
+            self.refresh_devices(None);
+        }
+        ui.add_enabled_ui(!recording, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Host");
+                let mut host = self.devices.host.clone();
+                egui::ComboBox::from_id_salt("host")
+                    .selected_text(host.clone())
+                    .show_ui(ui, |ui| {
+                        for h in &self.devices.hosts {
+                            let label = if h.is_default {
+                                format!("{} (default)", h.name)
+                            } else {
+                                h.name.clone()
+                            };
+                            ui.selectable_value(&mut host, h.name.clone(), label);
+                        }
+                    });
+                if host != self.devices.host {
+                    self.refresh_devices(Some(host));
+                }
+
+                ui.label("Device");
+                let current = self.ctl.device_info().map(|d| d.name.clone());
+                let mut pick: Option<String> = None;
+                egui::ComboBox::from_id_salt("device")
+                    .width(260.0)
+                    .selected_text(current.clone().unwrap_or_else(|| "(none)".into()))
+                    .show_ui(ui, |ui| {
+                        for d in &self.devices.devices {
+                            let label = format!(
+                                "{}  ({} in / {} out)",
+                                d.name, d.input_channels, d.output_channels
+                            );
+                            if ui
+                                .selectable_label(current.as_deref() == Some(&d.name), label)
+                                .clicked()
+                            {
+                                pick = Some(d.name.clone());
+                            }
+                        }
+                    });
+                if let Some(name) = pick {
+                    let host = self.devices.host.clone();
+                    let r = self.ctl.select_device(Some(&host), Some(&name));
+                    self.report(r);
+                }
+                if ui
+                    .button("Rescan")
+                    .on_hover_text("Rescan devices")
+                    .clicked()
+                {
+                    let host = self.devices.host.clone();
+                    self.refresh_devices(Some(host));
+                }
+
+                ui.label("Rate");
+                let mut rate = self.ctl.show().sample_rate;
+                egui::ComboBox::from_id_salt("rate")
+                    .selected_text(format!("{rate} Hz"))
+                    .show_ui(ui, |ui| {
+                        for r in RATES {
+                            ui.selectable_value(&mut rate, r, format!("{r} Hz"));
+                        }
+                    });
+                if rate != self.ctl.show().sample_rate {
+                    self.ctl.edit_show(|s| s.sample_rate = rate);
+                    self.ctl.edit_settings(|s| s.sample_rate = Some(rate));
+                }
+
+                ui.label("Buffer");
+                let mut buf = self.ctl.settings().buffer_frames;
+                egui::ComboBox::from_id_salt("buffer")
+                    .selected_text(buf.map_or("Driver".into(), |b| b.to_string()))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut buf, None, "Driver");
+                        for b in BUFFER_SIZES {
+                            ui.selectable_value(&mut buf, Some(b), b.to_string());
+                        }
+                    });
+                if buf != self.ctl.settings().buffer_frames {
+                    let r = self.ctl.set_buffer_frames(buf);
+                    self.report(r);
+                }
+
+                ui.separator();
+                match (self.ctl.device_info(), self.ctl.input_channels()) {
+                    (Some(d), Some(inputs)) => {
+                        let rate = self.ctl.input_sample_rate().unwrap_or_default();
+                        let show = self.ctl.show();
+                        let avail = show.available_count(inputs);
+                        let text = format!(
+                            "{} in / {} out at {rate} Hz. {avail} of {} tracks available",
+                            inputs,
+                            d.output_channels,
+                            show.track_count()
+                        );
+                        if avail < show.track_count() {
+                            ui.colored_label(Color32::from_rgb(230, 160, 40), text);
+                        } else {
+                            ui.label(text);
+                        }
+                    }
+                    _ => {
+                        ui.colored_label(Color32::from_rgb(230, 160, 40), "No input open");
+                    }
+                }
+            });
+        });
+    }
+
+    fn refresh_devices(&mut self, host: Option<String>) {
+        self.devices.hosts = osmt_engine::list_hosts();
+        let host = host
+            .or_else(|| self.ctl.device_info().map(|d| d.host.clone()))
+            .unwrap_or_else(osmt_engine::default_host_name);
+        self.devices.devices = match osmt_engine::list_devices(&host) {
+            Ok(d) => d,
+            Err(e) => {
+                self.ctl.warn(format!("Listing {host} devices: {e}"));
+                Vec::new()
+            }
+        };
+        self.devices.host = host;
+        self.devices.loaded = true;
+    }
+
+    // ----------------------------------------------------------- transport
+
+    fn transport(&mut self, ui: &mut Ui, now: Instant) {
+        let mode = self.ctl.mode();
+        let recording = mode == Mode::Recording;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = vec2(10.0, 6.0);
+            let rec_fill = if recording {
+                Color32::from_rgb(200, 30, 30)
+            } else {
+                Color32::from_rgb(90, 20, 20)
+            };
+            let rec = ui.add_enabled(
+                !recording,
+                Button::new(RichText::new("⏺ Record").strong()).fill(rec_fill),
+            );
+            if rec.clicked() {
+                let r = self.ctl.record().map(|_| ());
+                self.report(r);
+                self.stop_guard.reset();
+            }
+
+            if recording {
+                // Record-safe stop (FR-06).
+                let stop = ui
+                    .add(Button::new("⏹ Stop").sense(Sense::click_and_drag()))
+                    .on_hover_text("Hold for 1 second or double-click to stop recording");
+                let p = self.stop_guard.progress(now);
+                if p > 0.0 {
+                    let mut r = stop.rect;
+                    r.set_width(r.width() * p);
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::same(3),
+                        Color32::from_rgba_unmultiplied(255, 80, 80, 90),
+                    );
+                }
+                if self.stop_guard.update(
+                    stop.is_pointer_button_down_on(),
+                    stop.double_clicked(),
+                    now,
+                ) {
+                    let r = self.ctl.stop_recording();
+                    self.report(r);
+                    self.stop_guard.reset();
+                }
+                if ui
+                    .add(Button::new("✂ Splice"))
+                    .on_hover_text("New take on every track, gapless (S)")
+                    .clicked()
+                {
+                    let r = self.ctl.splice();
+                    self.report(r);
+                }
+            } else if ui
+                .add_enabled(mode == Mode::Playing, Button::new("⏹ Stop"))
+                .clicked()
+            {
+                self.ctl.pause();
+            }
+            if ui
+                .button("⚑ Marker")
+                .on_hover_text("Add a marker at the playhead (M)")
+                .clicked()
+            {
+                let r = self.ctl.add_marker();
+                self.report(r);
+            }
+
+            ui.separator();
+            ui.add_enabled_ui(!recording, |ui| {
+                if ui
+                    .button("⏮")
+                    .on_hover_text("Return to start (Home)")
+                    .clicked()
+                {
+                    self.ctl.return_to_start();
+                }
+                if ui
+                    .button("⏪")
+                    .on_hover_text("Previous marker (PageUp)")
+                    .clicked()
+                {
+                    self.ctl.prev_marker();
+                }
+                let play_label = if mode == Mode::Playing {
+                    "⏸ Pause"
+                } else {
+                    "⏵ Play"
+                };
+                if ui
+                    .add(Button::new(RichText::new(play_label).strong()))
+                    .on_hover_text("Play / pause (Space)")
+                    .clicked()
+                {
+                    let r = self.ctl.toggle_play();
+                    self.report(r);
+                }
+                if ui
+                    .button("⏩")
+                    .on_hover_text("Next marker (PageDown)")
+                    .clicked()
+                {
+                    self.ctl.next_marker();
+                }
+                let looping = self.ctl.loop_range().is_some();
+                if ui
+                    .selectable_label(looping, "🔁 Loop")
+                    .on_hover_text("Loop the section between the markers around the playhead (L)")
+                    .clicked()
+                {
+                    self.ctl.toggle_loop_section();
+                }
+            });
+
+            ui.separator();
+            let rate = self.ctl.timeline_rate();
+            let pos = self.ctl.position();
+            let time = format_position(pos, rate);
+            let color = if recording {
+                Color32::from_rgb(255, 90, 90)
+            } else {
+                ui.visuals().strong_text_color()
+            };
+            ui.label(RichText::new(time).monospace().size(22.0).color(color));
+            if let Some(take) = self.ctl.session().and_then(|s| {
+                if recording {
+                    s.takes.last()
+                } else {
+                    s.take_at(pos.min(s.timeline_length().saturating_sub(1)))
+                }
+            }) {
+                ui.label(
+                    RichText::new(format!("take {}", naming::take_label(take.id))).monospace(),
+                );
+            }
+            if let Some(e) = self.ctl.record_elapsed() {
+                ui.label(
+                    RichText::new(format!(
+                        "REC {}",
+                        timeline::format_secs(e.as_secs_f64(), false)
+                    ))
+                    .color(Color32::from_rgb(255, 90, 90))
+                    .strong(),
+                );
+            }
+
+            ui.separator();
+            if let Some(d) = self.ctl.disk() {
+                let text = format!(
+                    "Disk: {} left ({:.1} GB)",
+                    timeline::format_secs(d.seconds_left, false),
+                    d.free_bytes as f64 / 1e9
+                );
+                if d.low {
+                    ui.colored_label(Color32::from_rgb(240, 140, 40), text);
+                } else {
+                    ui.label(text);
+                }
+            }
+            let drops = self.ctl.dropout_frames();
+            let drop_text = format!("Dropouts: {drops}");
+            if drops > 0 {
+                ui.label(
+                    RichText::new(drop_text)
+                        .color(Color32::WHITE)
+                        .background_color(Color32::from_rgb(200, 30, 30))
+                        .strong(),
+                );
+            } else {
+                ui.label(drop_text);
+            }
+            let under = self.ctl.underrun_frames();
+            if under > 0 {
+                ui.colored_label(
+                    Color32::from_rgb(240, 140, 40),
+                    format!("Underruns: {under}"),
+                );
+            }
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            match self.ctl.folder() {
+                Some(f) => ui.label(format!("Recording folder: {}", f.root().display())),
+                None => ui.colored_label(
+                    Color32::from_rgb(230, 160, 40),
+                    "No recording folder: File > New recording folder…",
+                ),
+            };
+            ui.separator();
+            if let Some(m) = self.ctl.messages().last() {
+                let color = match m.level {
+                    Level::Info => ui.visuals().text_color(),
+                    Level::Warn => Color32::from_rgb(240, 160, 40),
+                    Level::Error => Color32::from_rgb(255, 90, 90),
+                };
+                ui.colored_label(color, &m.text);
+            }
+        });
+    }
+
+    // ----------------------------------------------------------- the lanes
+
+    fn lanes(&mut self, ui: &mut Ui) {
+        let recording = self.ctl.is_recording();
+        let tracks: Vec<Track> = self.ctl.show().lanes().into_iter().cloned().collect();
+        let lane_ids: Vec<u32> = tracks.iter().map(|t| t.id).collect();
+        self.selection.retain(&lane_ids);
+
+        // Toolbar.
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(!recording, |ui| {
+                if ui.button("Arm all").clicked() {
+                    self.ctl.arm_all();
+                }
+                if ui.button("Disarm all").clicked() {
+                    self.ctl.disarm_all();
+                }
+            });
+            ui.separator();
+            let n = self.selection.len();
+            ui.label(format!("{n} selected"));
+            let ids = self.selection.ids();
+            ui.add_enabled_ui(n > 0, |ui| {
+                let r = ui.button("Color…");
+                self.color_popup(&r, &ids);
+            });
+            if ui.button("Select all").clicked() {
+                self.selection.select_all(&lane_ids);
+            }
+            if ui
+                .add_enabled(
+                    !self.ctl.show().has_default_lane_order(),
+                    Button::new("Reset lane order"),
+                )
+                .on_hover_text("Lanes back in track-number order (FR-26)")
+                .clicked()
+            {
+                self.ctl.edit_show(|s| s.reset_lane_order());
+            }
+            ui.separator();
+            if ui
+                .button("−")
+                .on_hover_text("Zoom out (Ctrl+wheel)")
+                .clicked()
+            {
+                self.view.zoom_at(0.5, self.lanes_width / 2.0);
+            }
+            if ui
+                .button("+")
+                .on_hover_text("Zoom in (Ctrl+wheel)")
+                .clicked()
+            {
+                self.view.zoom_at(2.0, self.lanes_width / 2.0);
+            }
+            if ui.button("Fit").clicked() {
+                self.view
+                    .fit(self.ctl.timeline_length().max(1), self.lanes_width);
+            }
+            ui.checkbox(&mut self.follow, "Follow");
+            ui.separator();
+            let dups = self.ctl.show().duplicate_channels();
+            if !dups.is_empty() {
+                let chans: Vec<String> = dups.keys().map(u32::to_string).collect();
+                ui.colored_label(
+                    Color32::from_rgb(240, 160, 40),
+                    format!("⚠ Shared channels: {}", chans.join(", ")),
+                );
+            }
+            let src = match self.ctl.meter_source() {
+                MeterSource::Input => "Meters: input",
+                MeterSource::Playback => "Meters: playback",
+            };
+            ui.label(src);
+            if ui.button("Reset clips").clicked() {
+                self.ctl.reset_clips();
+            }
+        });
+
+        let full = ui.available_rect_before_wrap();
+        self.lanes_width = (full.width() - HEADER_W - 14.0).max(50.0);
+        let width = self.lanes_width;
+        let rate = self.ctl.timeline_rate();
+        let length = self.ctl.timeline_length();
+
+        // Follow the playhead while recording / playing.
+        if self.follow && matches!(self.ctl.mode(), Mode::Recording | Mode::Playing) {
+            self.view.follow(self.ctl.position(), width);
+        }
+
+        // Ruler.
+        let (ruler, ruler_resp) =
+            ui.allocate_exact_size(vec2(full.width(), RULER_H), Sense::click_and_drag());
+        let wave_left = ruler.min.x + HEADER_W;
+        self.draw_ruler(ui, ruler, wave_left, width, rate);
+        if !recording && (ruler_resp.clicked() || ruler_resp.dragged()) {
+            if let Some(p) = ruler_resp.interact_pointer_pos() {
+                if p.x >= wave_left {
+                    self.ctl.seek(self.view.sample_at(p.x - wave_left));
+                }
+            }
+        }
+
+        // Wheel: Ctrl = zoom, horizontal / Shift = scroll.
+        let lanes_rect = Rect::from_min_max(pos2(wave_left, ruler.min.y), full.max);
+        let (zoom, scroll, hovered) = ui.input(|i| {
+            (
+                i.zoom_delta(),
+                i.smooth_scroll_delta,
+                i.pointer
+                    .hover_pos()
+                    .is_some_and(|p| lanes_rect.contains(p)),
+            )
+        });
+        if hovered {
+            if zoom != 1.0 {
+                let ax = ui
+                    .input(|i| i.pointer.hover_pos())
+                    .map_or(width / 2.0, |p| p.x - wave_left);
+                self.view.zoom_at(f64::from(zoom), ax);
+            }
+            if scroll.x != 0.0 {
+                self.view.scroll_px(-scroll.x);
+            }
+        }
+        self.view.clamp(length, width);
+
+        // Lanes, only the visible rows are built.
+        let takes = self.take_spans();
+        let markers = self
+            .ctl
+            .session()
+            .map(|s| s.marker_positions())
+            .unwrap_or_default();
+        let pos = self.ctl.position();
+        let loop_range = self.ctl.loop_range();
+        let scroll_h = (ui.available_height() - 14.0).max(LANE_H);
+        ScrollArea::vertical()
+            .id_salt("lanes")
+            .max_height(scroll_h)
+            .auto_shrink(false)
+            .show_rows(ui, LANE_H, tracks.len(), |ui, range| {
+                for i in range {
+                    let ctx = LaneCtx {
+                        lane_ids: &lane_ids,
+                        next: lane_ids.get(i + 1).copied(),
+                        takes: &takes,
+                        markers: &markers,
+                        pos,
+                        loop_range,
+                        recording,
+                    };
+                    self.lane_row(ui, &tracks[i], &ctx);
+                }
+            });
+
+        // Horizontal scroll bar.
+        let (bar, bar_resp) = ui.allocate_exact_size(vec2(full.width(), 12.0), Sense::drag());
+        let bar = Rect::from_min_max(pos2(wave_left, bar.min.y + 2.0), bar.max);
+        let total = (length as f64).max(self.view.samples_per_px * f64::from(width));
+        let (a, b) = self.view.visible(width);
+        let x0 = bar.min.x + (a / total) as f32 * bar.width();
+        let x1 = bar.min.x + ((b / total) as f32 * bar.width()).min(bar.width());
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(3), ui.visuals().extreme_bg_color);
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(x0, bar.min.y), pos2(x1.max(x0 + 8.0), bar.max.y)),
+            CornerRadius::same(3),
+            ui.visuals().widgets.inactive.bg_fill,
+        );
+        if bar_resp.dragged() {
+            let dx = bar_resp.drag_delta().x;
+            self.view.start =
+                (self.view.start + f64::from(dx) / f64::from(bar.width()) * total).max(0.0);
+        }
+    }
+
+    /// (take id, timeline start, current length) of every take.
+    fn take_spans(&self) -> Vec<(u32, u64, u64)> {
+        self.ctl
+            .session()
+            .map(|s| {
+                s.takes
+                    .iter()
+                    .map(|t| (t.id, t.start_sample, self.ctl.take_length(t)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn draw_ruler(&self, ui: &Ui, ruler: Rect, wave_left: f32, width: f32, rate: u32) {
+        let p = ui.painter_at(ruler);
+        let v = ui.visuals();
+        p.rect_filled(ruler, CornerRadius::ZERO, v.faint_bg_color);
+        let font = FontId::proportional(11.0);
+        for t in timeline::ticks(&self.view, width, rate, 70.0) {
+            let x = wave_left + self.view.x_of(t.sample as f64);
+            p.vline(
+                x,
+                ruler.max.y - 8.0..=ruler.max.y,
+                Stroke::new(1.0, v.weak_text_color()),
+            );
+            p.text(
+                pos2(x + 3.0, ruler.min.y + 2.0),
+                Align2::LEFT_TOP,
+                t.label,
+                font.clone(),
+                v.text_color(),
+            );
+        }
+        if let Some(s) = self.ctl.session() {
+            for m in &s.markers {
+                if let Some(mp) = s.marker_timeline_position(m) {
+                    let x = wave_left + self.view.x_of(mp as f64);
+                    if x >= wave_left && x <= ruler.max.x {
+                        let flag = Rect::from_min_size(pos2(x, ruler.min.y), vec2(8.0, 10.0));
+                        p.rect_filled(flag, CornerRadius::ZERO, Color32::from_rgb(240, 200, 60));
+                        p.text(
+                            pos2(x + 10.0, ruler.min.y + 11.0),
+                            Align2::LEFT_TOP,
+                            &m.name,
+                            FontId::proportional(10.0),
+                            Color32::from_rgb(240, 200, 60),
+                        );
+                    }
+                }
+            }
+        }
+        p.text(
+            pos2(ruler.min.x + 6.0, ruler.center().y),
+            Align2::LEFT_CENTER,
+            format!(
+                "{} tracks · {}",
+                self.ctl.show().track_count(),
+                format_position(self.ctl.timeline_length(), rate)
+            ),
+            font,
+            v.weak_text_color(),
+        );
+        let x = wave_left + self.view.x_of(self.ctl.position() as f64);
+        if x >= wave_left {
+            p.vline(
+                x,
+                ruler.y_range(),
+                Stroke::new(2.0, playhead_color(&self.ctl)),
+            );
+        }
+    }
+
+    fn lane_row(&mut self, ui: &mut Ui, t: &Track, lc: &LaneCtx<'_>) {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), LANE_H), Sense::hover());
+        let header = Rect::from_min_size(rect.min, vec2(HEADER_W, LANE_H));
+        let wave = Rect::from_min_max(pos2(rect.min.x + HEADER_W, rect.min.y), rect.max);
+        let available = self.ctl.is_available(t);
+        let selected = self.selection.contains(t.id);
+        let color = t.color.as_deref().and_then(parse_color);
+
+        // Drop target for lane reordering (FR-26).
+        let drop = ui.interact(rect, Id::unique(("lane-drop", t.id)), Sense::hover());
+        // Background click selects (FR-25).
+        let bg = ui.interact(header, Id::unique(("lane-bg", t.id)), Sense::click());
+        if bg.clicked() {
+            let m = ui.input(|i| i.modifiers);
+            self.selection
+                .click(t.id, Click::from_modifiers(&m), lc.lane_ids);
+        }
+
+        let v = ui.visuals().clone();
+        let painter = ui.painter().clone();
+        let bg_color = if selected {
+            v.selection.bg_fill.gamma_multiply(0.5)
+        } else {
+            v.faint_bg_color
+        };
+        painter.rect_filled(header, CornerRadius::ZERO, bg_color);
+        if let Some(c) = color {
+            painter.rect_filled(
+                Rect::from_min_size(header.min, vec2(6.0, LANE_H)),
+                CornerRadius::ZERO,
+                c,
+            );
+        }
+        painter.hline(
+            rect.x_range(),
+            rect.max.y - 0.5,
+            Stroke::new(1.0, v.widgets.noninteractive.bg_stroke.color),
+        );
+
+        // Header widgets.
+        let inner = Rect::from_min_max(header.min + vec2(10.0, 3.0), header.max - vec2(6.0, 10.0));
+        let mut hui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::top_down(Align::Min))
+                .id_salt(("lane-header", t.id)),
+        );
+        hui.spacing_mut().item_spacing = vec2(4.0, 3.0);
+        hui.spacing_mut().button_padding = vec2(4.0, 1.0);
+        let number = self.ctl.show().position(t.id).map_or(0, |p| p + 1);
+        hui.horizontal(|ui| {
+            ui.dnd_drag_source(Id::unique(("lane-drag", t.id)), t.id, |ui| {
+                ui.label(RichText::new("☰").weak())
+                    .on_hover_text("Drag to reorder lanes");
+            });
+            ui.label(RichText::new(format!("{number:>3}")).monospace().strong());
+            self.name_field(ui, t, 150.0);
+            if !available {
+                ui.label(
+                    RichText::new("N/A")
+                        .small()
+                        .color(Color32::BLACK)
+                        .background_color(Color32::from_rgb(230, 160, 40)),
+                )
+                .on_hover_text(format!(
+                    "Unavailable: channel {} is above the device's {} channels (FR-22)",
+                    t.channel,
+                    self.ctl.device_channels().unwrap_or(0)
+                ));
+            }
+        });
+        hui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let mut ch = t.channel;
+            let r = ui.add_enabled(
+                !lc.recording,
+                egui::DragValue::new(&mut ch)
+                    .range(1..=1024)
+                    .prefix("ch ")
+                    .speed(0.1),
+            );
+            if r.changed() {
+                let _ = self.ctl.edit_show(|s| s.set_channel(t.id, ch));
+            }
+            let arm = ui.add_enabled(
+                available && !lc.recording,
+                Button::new(RichText::new("R").strong())
+                    .selected(t.armed)
+                    .fill(if t.armed {
+                        Color32::from_rgb(190, 30, 30)
+                    } else {
+                        v.widgets.inactive.weak_bg_fill
+                    }),
+            );
+            if arm.on_hover_text("Record arm").clicked() {
+                let r = self.ctl.set_armed(t.id, !t.armed);
+                self.report(r);
+            }
+            let mute = ui.add(Button::new("M").selected(t.muted).fill(if t.muted {
+                Color32::from_rgb(200, 140, 30)
+            } else {
+                v.widgets.inactive.weak_bg_fill
+            }));
+            if mute.on_hover_text("Mute (playback)").clicked() {
+                self.ctl.set_muted(t.id, !t.muted);
+            }
+            let solo = ui.add(Button::new("S").selected(t.solo).fill(if t.solo {
+                Color32::from_rgb(40, 150, 60)
+            } else {
+                v.widgets.inactive.weak_bg_fill
+            }));
+            if solo.on_hover_text("Solo (playback)").clicked() {
+                self.ctl.set_solo(t.id, !t.solo);
+            }
+            let swatch = ui
+                .add(
+                    Button::new("  ")
+                        .fill(color.unwrap_or(v.widgets.inactive.weak_bg_fill))
+                        .min_size(vec2(22.0, 16.0)),
+                )
+                .on_hover_text("Track color (applies to all selected lanes)");
+            let targets = if selected {
+                self.selection.ids()
+            } else {
+                vec![t.id]
+            };
+            self.color_popup(&swatch, &targets);
+        });
+
+        // Meter strip along the bottom of the header.
+        let meter = Rect::from_min_max(
+            pos2(header.min.x + 10.0, header.max.y - 8.0),
+            pos2(header.max.x - 6.0, header.max.y - 3.0),
+        );
+        draw_meter(
+            &painter,
+            meter,
+            if available {
+                self.ctl.track_meter(t)
+            } else {
+                None
+            },
+            false,
+            &v,
+        );
+
+        // Waveform area.
+        self.draw_wave(ui, wave, t, color, available, lc);
+
+        // Drop indicator / drop.
+        if let Some(dragged) = drop.dnd_hover_payload::<u32>() {
+            let lower = ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|p| p.y > rect.center().y);
+            let y = if lower { rect.max.y } else { rect.min.y };
+            if *dragged != t.id {
+                painter.hline(
+                    rect.x_range(),
+                    y,
+                    Stroke::new(3.0, v.selection.stroke.color),
+                );
+            }
+        }
+        if let Some(dragged) = drop.dnd_release_payload::<u32>() {
+            let lower = ui
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|p| p.y > rect.center().y);
+            let group = if self.selection.contains(*dragged) {
+                self.selection.in_lane_order(lc.lane_ids)
+            } else {
+                vec![*dragged]
+            };
+            let before = if lower { lc.next } else { Some(t.id) };
+            let r = self.ctl.edit_show(|s| s.move_lanes(&group, before));
+            self.report(r.map_err(Into::into));
+        }
+    }
+
+    /// A track-name text field; commits on Enter / focus loss (FR-18).
+    fn name_field(&mut self, ui: &mut Ui, t: &Track, width: f32) {
+        let recording = self.ctl.is_recording();
+        let buf = self
+            .name_edits
+            .entry(t.id)
+            .or_insert_with(|| t.name.clone());
+        let r = ui.add_enabled(
+            !recording,
+            egui::TextEdit::singleline(buf).desired_width(width),
+        );
+        if r.lost_focus() {
+            let name = buf.clone();
+            let res = self.ctl.edit_show(|s| s.rename(t.id, &name));
+            self.report(res.map_err(Into::into));
+            self.name_edits.remove(&t.id);
+        } else if !r.has_focus() && *buf != t.name {
+            // Changed elsewhere (paste list, show editor): follow it.
+            *buf = t.name.clone();
+        }
+    }
+
+    fn draw_wave(
+        &self,
+        ui: &mut Ui,
+        wave: Rect,
+        t: &Track,
+        color: Option<Color32>,
+        available: bool,
+        lc: &LaneCtx<'_>,
+    ) {
+        let resp = ui.interact(wave, Id::unique(("lane-wave", t.id)), Sense::click());
+        if !lc.recording && resp.clicked() {
+            if let Some(p) = resp.interact_pointer_pos() {
+                // Seeking needs &mut; handled by the caller pattern below.
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(
+                        Id::unique("seek-request"),
+                        self.view.sample_at(p.x - wave.min.x),
+                    )
+                });
+            }
+        }
+        let p = ui.painter_at(wave);
+        let v = ui.visuals();
+        p.rect_filled(wave, CornerRadius::ZERO, v.extreme_bg_color);
+        let width = wave.width();
+
+        // Loop region.
+        if let Some((a, b)) = lc.loop_range {
+            let xa = wave.min.x + self.view.x_of(a as f64).max(0.0);
+            let xb = wave.min.x + self.view.x_of(b as f64).min(width);
+            if xb > xa {
+                p.rect_filled(
+                    Rect::from_min_max(pos2(xa, wave.min.y), pos2(xb, wave.max.y)),
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(60, 120, 220, 30),
+                );
+            }
+        }
+
+        // Waveform, one column per pixel, per take (FR-12).
+        let base = color.unwrap_or(Color32::from_rgb(110, 160, 200));
+        let wave_color = if available {
+            base
+        } else {
+            base.gamma_multiply(0.3)
+        };
+        let mid = wave.center().y;
+        let half = wave.height() * 0.45;
+        let mut mesh = Mesh::default();
+        for &(take, start, len) in lc.takes {
+            let Some(peaks) = self.ctl.waves().get(take, t.id) else {
+                continue;
+            };
+            let xa = self.view.x_of(start as f64).max(0.0);
+            let xb = self.view.x_of((start + len) as f64).min(width);
+            if xb <= xa {
+                continue;
+            }
+            let mut x = xa.floor();
+            while x < xb {
+                let s0 = self.view.sample_at(x).max(start);
+                let s1 = self.view.sample_at(x + 1.0).min(start + len);
+                if s1 > s0 {
+                    if let Some(mm) = peaks.query(s0 - start, s1 - start) {
+                        let top = mid - f32::from(mm.max) / 32767.0 * half;
+                        let bot = (mid - f32::from(mm.min) / 32767.0 * half).max(top + 1.0);
+                        mesh.add_colored_rect(
+                            Rect::from_min_max(
+                                pos2(wave.min.x + x, top),
+                                pos2(wave.min.x + x + 1.0, bot),
+                            ),
+                            wave_color,
+                        );
+                    }
+                }
+                x += 1.0;
+            }
+            // Take boundary.
+            let bx = wave.min.x + self.view.x_of(start as f64);
+            if bx >= wave.min.x {
+                p.vline(bx, wave.y_range(), Stroke::new(1.0, Color32::from_gray(90)));
+            }
+        }
+        p.add(mesh);
+        p.hline(
+            wave.x_range(),
+            mid,
+            Stroke::new(1.0, Color32::from_gray(50)),
+        );
+
+        for &m in lc.markers {
+            let x = wave.min.x + self.view.x_of(m as f64);
+            if x >= wave.min.x && x <= wave.max.x {
+                p.vline(
+                    x,
+                    wave.y_range(),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(240, 200, 60, 140)),
+                );
+            }
+        }
+        let x = wave.min.x + self.view.x_of(lc.pos as f64);
+        if x >= wave.min.x && x <= wave.max.x {
+            p.vline(
+                x,
+                wave.y_range(),
+                Stroke::new(1.5, playhead_color(&self.ctl)),
+            );
+        }
+        if !available {
+            p.text(
+                wave.left_center() + vec2(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                format!(
+                    "Unavailable: channel {} > {} device channels",
+                    t.channel,
+                    self.ctl.device_channels().unwrap_or(0)
+                ),
+                FontId::proportional(12.0),
+                Color32::from_rgb(230, 160, 40),
+            );
+        }
+    }
+
+    fn color_popup(&mut self, button: &egui::Response, ids: &[u32]) {
+        let mut apply: Option<Option<String>> = None;
+        let custom = &mut self.custom_color;
+        Popup::from_toggle_button_response(button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.label(format!("Color for {} track(s)", ids.len()));
+                egui::Grid::new("swatches")
+                    .spacing(vec2(4.0, 4.0))
+                    .show(ui, |ui| {
+                        for (i, c) in PRESET_COLORS.iter().enumerate() {
+                            let col = parse_color(c).unwrap_or(Color32::GRAY);
+                            if ui
+                                .add(Button::new("").fill(col).min_size(vec2(26.0, 20.0)))
+                                .on_hover_text(*c)
+                                .clicked()
+                            {
+                                apply = Some(Some((*c).to_owned()));
+                            }
+                            if i % 8 == 7 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    egui::color_picker::color_edit_button_srgb(ui, custom);
+                    if ui.button("Use custom").clicked() {
+                        apply = Some(Some(format!(
+                            "#{:02X}{:02X}{:02X}",
+                            custom[0], custom[1], custom[2]
+                        )));
+                    }
+                    if ui.button("No color").clicked() {
+                        apply = Some(None);
+                    }
+                });
+            });
+        if let Some(c) = apply {
+            let ids = ids.to_vec();
+            let r = self.ctl.edit_show(|s| s.set_color(&ids, c.as_deref()));
+            self.report(r.map_err(Into::into));
+        }
+    }
+
+    // --------------------------------------------------------- meter bridge
+
+    fn meter_bridge(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let src = match self.ctl.meter_source() {
+                MeterSource::Input => "Showing input levels",
+                MeterSource::Playback => "Showing playback levels",
+            };
+            ui.label(src);
+            if ui.button("Reset clips").clicked() {
+                self.ctl.reset_clips();
+            }
+        });
+        let tracks: Vec<Track> = self.ctl.show().lanes().into_iter().cloned().collect();
+        let v = ui.visuals().clone();
+        ScrollArea::vertical()
+            .id_salt("bridge")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 8.0);
+                    for t in &tracks {
+                        let (rect, _) = ui.allocate_exact_size(vec2(58.0, 250.0), Sense::hover());
+                        let p = ui.painter_at(rect);
+                        let available = self.ctl.is_available(t);
+                        let color = t.color.as_deref().and_then(parse_color);
+                        p.rect_filled(rect, CornerRadius::same(3), v.faint_bg_color);
+                        if let Some(c) = color {
+                            p.rect_filled(
+                                Rect::from_min_size(rect.min, vec2(rect.width(), 5.0)),
+                                CornerRadius::ZERO,
+                                c,
+                            );
+                        }
+                        let text_color = if available {
+                            v.strong_text_color()
+                        } else {
+                            v.weak_text_color()
+                        };
+                        let name: String = t.name.chars().take(9).collect();
+                        p.text(
+                            pos2(rect.center().x, rect.min.y + 8.0),
+                            Align2::CENTER_TOP,
+                            name,
+                            FontId::proportional(11.0),
+                            text_color,
+                        );
+                        p.text(
+                            pos2(rect.center().x, rect.min.y + 22.0),
+                            Align2::CENTER_TOP,
+                            format!("ch {}", t.channel),
+                            FontId::monospace(11.0),
+                            if available {
+                                v.text_color()
+                            } else {
+                                Color32::from_rgb(230, 160, 40)
+                            },
+                        );
+                        let m = Rect::from_min_max(
+                            pos2(rect.center().x - 7.0, rect.min.y + 40.0),
+                            pos2(rect.center().x + 7.0, rect.max.y - 22.0),
+                        );
+                        let value = available.then(|| self.ctl.track_meter(t)).flatten();
+                        draw_meter(&p, m, value, true, &v);
+                        let label = if !available {
+                            "N/A".to_owned()
+                        } else {
+                            value.map_or("-".into(), |x| {
+                                if x.hold_db <= METER_FLOOR_DB {
+                                    "-inf".into()
+                                } else {
+                                    format!("{:.0}", x.hold_db)
+                                }
+                            })
+                        };
+                        p.text(
+                            pos2(rect.center().x, rect.max.y - 4.0),
+                            Align2::CENTER_BOTTOM,
+                            label,
+                            FontId::monospace(11.0),
+                            text_color,
+                        );
+                        ui.interact(rect, Id::unique(("bridge", t.id)), Sense::hover())
+                            .on_hover_text(format!(
+                                "{} · channel {}{}",
+                                t.name,
+                                t.channel,
+                                if available { "" } else { " · unavailable" }
+                            ));
+                    }
+                });
+            });
+    }
+
+    // ------------------------------------------------- takes and markers
+
+    fn takes_panel(&mut self, ui: &mut Ui) {
+        let recording = self.ctl.is_recording();
+        let Some(session) = self.ctl.session().cloned() else {
+            ui.heading("Takes");
+            ui.label("No recording open.");
+            return;
+        };
+        let rate = session.show.sample_rate;
+        ScrollArea::vertical().id_salt("takes").show(ui, |ui| {
+            ui.heading("Takes");
+            ui.add_enabled_ui(!recording, |ui| {
+                let mut pick = self.ctl.play_take();
+                ui.radio_value(&mut pick, None, "All takes, end to end");
+                for t in &session.takes {
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut pick, Some(t.id), naming::take_label(t.id));
+                        ui.label(
+                            RichText::new(timeline::format_secs(
+                                self.ctl.take_length(t) as f64 / f64::from(rate),
+                                false,
+                            ))
+                            .monospace(),
+                        );
+                        let buf = self
+                            .take_edits
+                            .entry(t.id)
+                            .or_insert_with(|| t.name.clone().unwrap_or_default());
+                        let r = ui.add(
+                            egui::TextEdit::singleline(buf)
+                                .hint_text("name")
+                                .desired_width(120.0),
+                        );
+                        if r.lost_focus() && Some(buf.as_str()) != t.name.as_deref() {
+                            let name = buf.clone();
+                            let res = self.ctl.rename_take(t.id, &name);
+                            self.report(res);
+                        }
+                    });
+                }
+                if pick != self.ctl.play_take() {
+                    self.ctl.set_play_take(pick);
+                }
+            });
+            ui.separator();
+            ui.heading("Markers");
+            if session.markers.is_empty() {
+                ui.label("None yet. Press M to add one at the playhead.");
+            }
+            let mut delete = None;
+            for m in &session.markers {
+                let pos = session.marker_timeline_position(m).unwrap_or(0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(RichText::new(format_position(pos, rate)).monospace())
+                        .on_hover_text("Go to marker")
+                        .clicked()
+                    {
+                        self.ctl.seek(pos);
+                    }
+                    ui.add_enabled_ui(!recording, |ui| {
+                        let buf = self
+                            .marker_edits
+                            .entry(m.id)
+                            .or_insert_with(|| m.name.clone());
+                        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(120.0));
+                        if r.lost_focus() && *buf != m.name {
+                            let name = buf.clone();
+                            let res = self.ctl.rename_marker(m.id, &name);
+                            self.report(res);
+                        }
+                        if ui.button("✖").on_hover_text("Delete marker").clicked() {
+                            delete = Some(m.id);
+                        }
+                    });
+                });
+            }
+            if let Some(id) = delete {
+                let r = self.ctl.delete_marker(id);
+                self.marker_edits.remove(&id);
+                self.report(r);
+            }
+        });
+    }
+
+    // ---------------------------------------------------------- show editor
+
+    fn show_editor_window(&mut self, ctx: &egui::Context) {
+        if !self.show_editor {
+            return;
+        }
+        let mut open = true;
+        let recording = self.ctl.is_recording();
+        egui::Window::new("Show editor")
+            .open(&mut open)
+            .default_size([620.0, 560.0])
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!recording, |ui| self.show_editor_body(ui));
+                if recording {
+                    ui.label("Names, channels and track count are locked while recording.");
+                }
+            });
+        self.show_editor = open;
+    }
+
+    fn show_editor_body(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Show name");
+            let mut name = self.ctl.show().name.clone();
+            if ui.text_edit_singleline(&mut name).changed() {
+                self.ctl.edit_show(|s| s.name = name);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Tracks");
+            ui.add(egui::DragValue::new(&mut self.track_count).range(MIN_TRACKS..=MAX_TRACKS));
+            let current = self.ctl.show().track_count();
+            if ui
+                .add_enabled(self.track_count != current, Button::new("Apply"))
+                .clicked()
+            {
+                if self.track_count < current {
+                    self.dialog = Some(Dialog::ReduceTracks(self.track_count));
+                } else {
+                    let n = self.track_count;
+                    let r = self.ctl.edit_show(|s| s.set_track_count(n));
+                    self.report(r.map_err(Into::into));
+                }
+            }
+            ui.separator();
+            ui.label("Format");
+            let mut fmt = self.ctl.show().sample_format;
+            egui::ComboBox::from_id_salt("format")
+                .selected_text(match fmt {
+                    SampleFormat::Pcm24 => "24-bit PCM",
+                    SampleFormat::F32 => "32-bit float",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut fmt, SampleFormat::Pcm24, "24-bit PCM");
+                    ui.selectable_value(&mut fmt, SampleFormat::F32, "32-bit float");
+                });
+            if fmt != self.ctl.show().sample_format {
+                self.ctl.edit_show(|s| s.sample_format = fmt);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Paste names…").clicked() {
+                self.paste = Some(String::new());
+            }
+            if ui.button("Arm all").clicked() {
+                self.ctl.arm_all();
+            }
+            if ui.button("Disarm all").clicked() {
+                self.ctl.disarm_all();
+            }
+            let n = self.selection.len();
+            if ui
+                .add_enabled(
+                    n > 0 && n < self.ctl.show().track_count(),
+                    Button::new(format!("Remove {n} selected")),
+                )
+                .clicked()
+            {
+                self.dialog = Some(Dialog::RemoveSelected);
+            }
+        });
+        ui.separator();
+
+        let tracks: Vec<Track> = self.ctl.show().tracks().to_vec();
+        let dups = self.ctl.show().duplicate_channels();
+        let lane_ids = self.ctl.show().lane_ids();
+        ScrollArea::vertical()
+            .id_salt("show-tracks")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Grid::new("show-grid")
+                    .striped(true)
+                    .num_columns(5)
+                    .show(ui, |ui| {
+                        ui.strong("#");
+                        ui.strong("Name");
+                        ui.strong("Channel");
+                        ui.strong("Color");
+                        ui.strong("");
+                        ui.end_row();
+                        for (i, t) in tracks.iter().enumerate() {
+                            let sel = self.selection.contains(t.id);
+                            if ui.selectable_label(sel, format!("{}", i + 1)).clicked() {
+                                let m = ui.input(|i| i.modifiers);
+                                self.selection
+                                    .click(t.id, Click::from_modifiers(&m), &lane_ids);
+                            }
+                            self.name_field(ui, t, 200.0);
+                            let mut ch = t.channel;
+                            if ui
+                                .add(egui::DragValue::new(&mut ch).range(1..=1024).speed(0.1))
+                                .changed()
+                            {
+                                let _ = self.ctl.edit_show(|s| s.set_channel(t.id, ch));
+                            }
+                            let swatch = ui.add(
+                                Button::new("  ")
+                                    .fill(
+                                        t.color
+                                            .as_deref()
+                                            .and_then(parse_color)
+                                            .unwrap_or(ui.visuals().widgets.inactive.weak_bg_fill),
+                                    )
+                                    .min_size(vec2(22.0, 16.0)),
+                            );
+                            let targets = if sel {
+                                self.selection.ids()
+                            } else {
+                                vec![t.id]
+                            };
+                            self.color_popup(&swatch, &targets);
+                            let mut notes = Vec::new();
+                            if let Some(others) = dups.get(&t.channel) {
+                                let names: Vec<String> = others
+                                    .iter()
+                                    .filter(|&&o| o != t.id)
+                                    .filter_map(|&o| {
+                                        self.ctl.show().track(o).map(|x| x.name.clone())
+                                    })
+                                    .collect();
+                                notes.push(format!(
+                                    "⚠ shares ch {} with {}",
+                                    t.channel,
+                                    names.join(", ")
+                                ));
+                            }
+                            if !self.ctl.is_available(t) {
+                                notes.push("unavailable on this device".into());
+                            }
+                            ui.colored_label(Color32::from_rgb(240, 160, 40), notes.join(" · "));
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+
+    fn paste_window(&mut self, ctx: &egui::Context) {
+        let Some(mut text) = self.paste.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut done = false;
+        egui::Window::new("Paste track names")
+            .open(&mut open)
+            .default_size([360.0, 420.0])
+            .show(ctx, |ui| {
+                ui.label("One name per line, in track order (e.g. the console's channel list). Empty lines keep the current name.");
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .desired_rows(16)
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.button("Rename tracks").clicked() {
+                    let n = self.ctl.edit_show(|s| s.rename_from_list(&text));
+                    self.ctl.info(format!("Renamed {n} tracks."));
+                    self.name_edits.clear();
+                    done = true;
+                }
+            });
+        if open && !done {
+            self.paste = Some(text);
+        }
+    }
+
+    // -------------------------------------------------------------- dialogs
+
+    fn dialogs(&mut self, ctx: &egui::Context, now: Instant) {
+        // Seek requests from lane clicks.
+        if let Some(pos) = ctx.data_mut(|d| d.remove_temp::<u64>(Id::unique("seek-request"))) {
+            self.ctl.seek(pos);
+        }
+        let Some(dialog) = self.dialog.clone() else {
+            return;
+        };
+        let mut close = false;
+        egui::Modal::new(Id::unique("dialog")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            match &dialog {
+                Dialog::Unsaved(next) => {
+                    ui.heading("Unsaved show changes");
+                    ui.label(format!(
+                        "Save the changes to \"{}\" first?",
+                        self.ctl.show().name
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() && self.save_show(false) {
+                            close = true;
+                            self.finish(next.clone(), ui.ctx());
+                        }
+                        if ui.button("Don't save").clicked() {
+                            close = true;
+                            self.finish(next.clone(), ui.ctx());
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::QuitWhileRecording => {
+                    ui.heading("Recording in progress");
+                    ui.label("Quitting stops the recording. Hold the button for 1 second (or double-click) to stop and quit.");
+                    ui.horizontal(|ui| {
+                        let b = ui.add(
+                            Button::new("⏹ Stop recording and quit").sense(Sense::click_and_drag()),
+                        );
+                        let p = self.stop_guard.progress(now);
+                        if p > 0.0 {
+                            let mut r = b.rect;
+                            r.set_width(r.width() * p);
+                            ui.painter().rect_filled(
+                                r,
+                                CornerRadius::same(3),
+                                Color32::from_rgba_unmultiplied(255, 80, 80, 90),
+                            );
+                        }
+                        if self
+                            .stop_guard
+                            .update(b.is_pointer_button_down_on(), b.double_clicked(), now)
+                        {
+                            close = true;
+                            let r = self.ctl.stop_recording();
+                            self.report(r);
+                            self.stop_guard.reset();
+                            if self.ctl.show_dirty() {
+                                self.dialog = Some(Dialog::Unsaved(Next::Quit));
+                            } else {
+                                self.quit(ui.ctx());
+                            }
+                        }
+                        if ui.button("Keep recording").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::ReduceTracks(n) => {
+                    let current = self.ctl.show().track_count();
+                    ui.heading("Remove tracks?");
+                    ui.label(format!(
+                        "This removes the last {} track(s) from the show (numbers {}–{}). Recordings are not touched.",
+                        current - n,
+                        n + 1,
+                        current
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove").clicked() {
+                            let n = *n;
+                            let r = self.ctl.edit_show(|s| s.set_track_count(n));
+                            self.report(r.map_err(Into::into));
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.track_count = current;
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::RemoveSelected => {
+                    let ids = self.selection.ids();
+                    ui.heading("Remove selected tracks?");
+                    ui.label(format!(
+                        "This removes {} track(s) from the show. Recordings are not touched.",
+                        ids.len()
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Remove").clicked() {
+                            let r = self.ctl.edit_show(|s| s.remove_tracks(&ids));
+                            self.report(r.map(|_| ()).map_err(Into::into));
+                            self.selection.clear();
+                            self.track_count = self.ctl.show().track_count();
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::Recovery => {
+                    ui.heading("Recover recordings?");
+                    ui.label("The app was closed while recording to:");
+                    let mut open = None;
+                    for p in self.ctl.pending_recovery() {
+                        ui.horizontal(|ui| {
+                            ui.monospace(p.display().to_string());
+                            if ui.button("Recover and open").clicked() {
+                                open = Some(p.clone());
+                            }
+                        });
+                    }
+                    ui.label("Recovery rebuilds session.json from the audio files; nothing is deleted.");
+                    if let Some(p) = open {
+                        let r = self.ctl.open_folder(&p);
+                        self.after_show_change();
+                        self.report(r);
+                    }
+                    if self.ctl.pending_recovery().is_empty() {
+                        close = true;
+                    }
+                    if ui.button("Later").clicked() {
+                        self.ctl.dismiss_recovery();
+                        close = true;
+                    }
+                }
+            }
+        });
+        if close && self.dialog.as_ref() == Some(&dialog) {
+            self.dialog = None;
+        }
+    }
+
+    fn finish(&mut self, next: Next, ctx: &egui::Context) {
+        if next == Next::Quit {
+            self.quit(ctx);
+        } else {
+            self.run(next);
+        }
+    }
+}
+
+impl eframe::App for OsmtApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+struct LaneCtx<'a> {
+    lane_ids: &'a [u32],
+    next: Option<u32>,
+    takes: &'a [(u32, u64, u64)],
+    markers: &'a [u64],
+    pos: u64,
+    loop_range: Option<(u64, u64)>,
+    recording: bool,
+}
+
+fn playhead_color(ctl: &Controller) -> Color32 {
+    if ctl.is_recording() {
+        Color32::from_rgb(255, 70, 70)
+    } else {
+        Color32::from_rgb(240, 240, 240)
+    }
+}
+
+/// Every non-ASCII character the UI draws; all must be in the bundled
+/// fonts (checked by a test), or egui shows a placeholder box. (The
+/// window title is drawn by the OS and may use others.)
+pub const UI_SYMBOLS: &str = "…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁";
+
+/// `"#RRGGBB"` → color.
+pub fn parse_color(s: &str) -> Option<Color32> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(hex, 16).ok()?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// Fraction 0..1 of a meter for a dBFS value.
+pub fn meter_fraction(db: f32) -> f32 {
+    ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
+}
+
+/// Draws a peak meter with hold and clip (FR-11).
+fn draw_meter(
+    p: &egui::Painter,
+    rect: Rect,
+    v: Option<MeterValue>,
+    vertical: bool,
+    visuals: &egui::Visuals,
+) {
+    p.rect_filled(rect, CornerRadius::ZERO, visuals.extreme_bg_color);
+    let Some(v) = v else {
+        p.rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::from_gray(60)),
+            StrokeKind::Inside,
+        );
+        return;
+    };
+    let clip_len = 4.0;
+    let (len, bar) = if vertical {
+        (
+            rect.height() - clip_len - 1.0,
+            Rect::from_min_max(pos2(rect.min.x, rect.min.y + clip_len + 1.0), rect.max),
+        )
+    } else {
+        (
+            rect.width() - clip_len - 1.0,
+            Rect::from_min_max(rect.min, pos2(rect.max.x - clip_len - 1.0, rect.max.y)),
+        )
+    };
+    let seg = |from_db: f32, to_db: f32, color: Color32| {
+        let level = meter_fraction(v.level_db.max(MIN_DB));
+        let a = meter_fraction(from_db);
+        let b = meter_fraction(to_db).min(level);
+        if b <= a {
+            return;
+        }
+        let r = if vertical {
+            Rect::from_min_max(
+                pos2(bar.min.x, bar.max.y - b * len),
+                pos2(bar.max.x, bar.max.y - a * len),
+            )
+        } else {
+            Rect::from_min_max(
+                pos2(bar.min.x + a * len, bar.min.y),
+                pos2(bar.min.x + b * len, bar.max.y),
+            )
+        };
+        p.rect_filled(r, CornerRadius::ZERO, color);
+    };
+    seg(METER_FLOOR_DB, -18.0, Color32::from_rgb(60, 190, 90));
+    seg(-18.0, -6.0, Color32::from_rgb(220, 200, 50));
+    seg(-6.0, 0.0, Color32::from_rgb(240, 80, 60));
+    let h = meter_fraction(v.hold_db);
+    if h > 0.0 {
+        let c = Stroke::new(1.5, Color32::from_gray(230));
+        if vertical {
+            p.hline(bar.x_range(), bar.max.y - h * len, c);
+        } else {
+            p.vline(bar.min.x + h * len, bar.y_range(), c);
+        }
+    }
+    let clip = if vertical {
+        Rect::from_min_size(rect.min, vec2(rect.width(), clip_len))
+    } else {
+        Rect::from_min_max(pos2(rect.max.x - clip_len, rect.min.y), rect.max)
+    };
+    p.rect_filled(
+        clip,
+        CornerRadius::ZERO,
+        if v.clip {
+            Color32::from_rgb(255, 30, 30)
+        } else {
+            Color32::from_gray(50)
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_and_meter_scale() {
+        assert_eq!(
+            parse_color("#E5484D"),
+            Some(Color32::from_rgb(0xE5, 0x48, 0x4D))
+        );
+        assert_eq!(parse_color("E5484D"), None);
+        assert_eq!(parse_color("#12345"), None);
+        for c in PRESET_COLORS {
+            assert!(parse_color(c).is_some(), "{c}");
+        }
+        assert_eq!(meter_fraction(0.0), 1.0);
+        assert_eq!(meter_fraction(-60.0), 0.0);
+        assert_eq!(meter_fraction(-120.0), 0.0);
+        assert_eq!(meter_fraction(-30.0), 0.5);
+    }
+}

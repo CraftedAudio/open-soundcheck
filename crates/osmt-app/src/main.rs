@@ -1,31 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! "Open Soundcheck MT" desktop app.
-//!
-//! Placeholder until the eframe/egui GUI arrives in Milestone 7.
+
+use osmt_app::settings::Settings;
+use osmt_app::{Controller, OsmtApp, DISPLAY_NAME};
 
 // Debug builds: abort if the audio callback allocates (NFR-01).
 #[cfg(debug_assertions)]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
-/// Display name shown in the window title and About box.
-const DISPLAY_NAME: &str = "Open Soundcheck MT";
+fn main() -> eframe::Result {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
 
-fn main() {
-    let hosts: Vec<String> = osmt_engine::list_hosts()
-        .into_iter()
-        .map(|h| {
-            if h.is_default {
-                format!("{} (default)", h.name)
-            } else {
-                h.name
-            }
-        })
-        .collect();
-    println!(
-        "{DISPLAY_NAME} {}: GUI not implemented yet (Milestone 7). Audio hosts: {}",
-        env!("CARGO_PKG_VERSION"),
-        hosts.join(", ")
-    );
+    let path = Settings::default_path();
+    let settings = path.as_deref().map(Settings::load).unwrap_or_default();
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_title(DISPLAY_NAME)
+            .with_inner_size([1400.0, 860.0])
+            .with_min_inner_size([900.0, 500.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        DISPLAY_NAME,
+        options,
+        Box::new(move |_cc| {
+            let ctl = Controller::new(settings, path);
+            Ok(Box::new(OsmtApp::new(ctl)))
+        }),
+    )
 }

@@ -9,17 +9,35 @@ repository.workspace = true
 authors.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
 [[bin]]
 name = "osmt-app"
 path = "src/main.rs"
 
-# eframe/egui are added in Milestone 7 (see docs/decisions.md).
+# Talks to the engine only through its public API (CLAUDE.md).
 [dependencies]
-osmt-engine.workspace = true
+# The fake device is enabled so the "Fake" host works without hardware.
+osmt-engine = { workspace = true, features = ["fake-device"] }
+osmt-core.workspace = true
 assert_no_alloc.workspace = true
+eframe.workspace = true
+egui.workspace = true
+rfd.workspace = true
+directories.workspace = true
+serde.workspace = true
+crossbeam-channel.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+osmt-wav.workspace = true
 
 [features]
-# Pass through: `cargo build -p osmt-app --features asio` (temporarily opt-in).
+# Pass through: `cargo build -p osmt-app --features asio` (opt-in until M8).
 asio = ["osmt-engine/asio"]
 
 [lints]
