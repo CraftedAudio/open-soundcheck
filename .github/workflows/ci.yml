@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: CI
 
+# Manual only (docs/decisions.md, 2026-11-30): run from the Actions tab
+# ("Run workflow") or with `gh workflow run ci.yml --ref <branch>`.
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
