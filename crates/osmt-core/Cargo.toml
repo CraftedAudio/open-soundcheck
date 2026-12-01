@@ -1,0 +1,16 @@
+[package]
+name = "osmt-core"
+description = "Open Soundcheck MT: show config and session model, naming and take rules (no audio deps)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Must never depend on cpal, egui or any audio/GUI crate (CLAUDE.md crate boundaries).
+[dependencies]
+
+[lints]
+workspace = true

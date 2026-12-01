@@ -1,0 +1,155 @@
+# CLAUDE.md — Open Soundcheck MT
+
+Instructions for Claude Code working in this repository. Read this file and `SPEC.md` before every task.
+
+## What we are building
+
+**Open Soundcheck MT** (short name `osmt`) is an open-source, cross-platform multitrack recorder and player for live sound, written in Rust. It records every console channel to its own WAV file during a show and plays them back to the console for a virtual soundcheck. Think Waves Tracks Live, open source.
+
+- Repo: `CraftedAudio/open-soundcheck`
+- License: GPL-3.0-or-later, whole project
+- Platforms: macOS 12+ (Apple Silicon + Intel), Windows 10/11 x64 (ASIO required), Linux x64
+
+`SPEC.md` is the source of truth. Requirements have stable IDs (`FR-xx`, `NFR-xx`). If this file and `SPEC.md` disagree, or the spec is ambiguous, **stop and ask** rather than guess.
+
+## How to work
+
+1. Work on **one milestone at a time** (list below). Do not start the next milestone until the human says so.
+2. At the start of a milestone, post a short plan: files you will create or change, public types/functions, tests you will write. Wait for a go-ahead if the plan changes anything in `SPEC.md`.
+3. Implement in small commits. Every commit message references requirement IDs, e.g. `osmt-wav: RF64 switch at 4 GB (NFR-05)`.
+4. Before saying a task is done, all of these must pass:
+   - `cargo fmt --all -- --check`
+   - `cargo clippy --workspace --all-targets -- -D warnings`
+   - `cargo test --workspace`
+5. Never edit `SPEC.md` on your own. If you find a gap or contradiction, propose the change and wait. Record decisions the human makes in `docs/decisions.md` (date, decision, reason).
+6. You cannot test with real audio hardware. Use the fake device (see Testing) for everything automated, and list any hardware checks the human must run at the end of each milestone.
+
+## Workspace layout and crate boundaries
+
+```
+open-soundcheck/
+  Cargo.toml            # [workspace]
+  CLAUDE.md
+  SPEC.md
+  LICENSE               # GPL-3.0-or-later
+  README.md
+  docs/decisions.md
+  crates/
+    osmt-core/          # show config + session model, serde, naming/take rules. No audio deps.
+    osmt-wav/           # WAV / BWF / RF64 writer + reader. No audio deps.
+    osmt-engine/        # cpal devices, ring buffers, writer/reader threads, transport, fake device
+    osmt-cli/           # headless binary: devices, meter, record, play
+    osmt-app/           # eframe/egui GUI binary "Open Soundcheck MT"
+  .github/workflows/ci.yml
+```
+
+- `osmt-core` and `osmt-wav` must **not** depend on `cpal`, `egui` or any audio/GUI crate.
+- `osmt-engine` must not depend on `egui`.
+- `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
+
+## Non-negotiable rules
+
+Breaking any of these is a bug, even if tests pass.
+
+### Real-time safety (NFR-01)
+- The audio callback never allocates, locks a mutex, does file/network I/O, logs, or blocks.
+- It only copies samples to/from `rtrb` ring buffers and reads/writes atomics.
+- Enable `assert_no_alloc` around the callback in debug builds and tests.
+- Ring buffers hold at least 2 s of audio (NFR-03). Overruns/underruns increment a dropout counter; they are logged from a non-RT thread.
+
+### Never lose or overwrite audio
+- The app **never opens an existing WAV for writing** and never deletes or truncates a recording.
+- Stopping, splicing or crashing must leave every file playable. Rewrite WAV headers with correct sizes every 5 s (NFR-04); autosave session metadata every 10 s while recording.
+- Switch to RF64 automatically past 4 GB; reserve a `JUNK` chunk at file creation (NFR-05).
+- Low disk: warn at 30 min remaining; stop cleanly before the disk is full (NFR-09).
+
+### Tracks and channel mapping (FR-03, FR-18–FR-22)
+- A show has N tracks (1–256), set by the user, independent of the connected device.
+- Each track has a stable `id`, a `name` and a 1-based `channel` number. The channel number maps the track to that device input for recording and the same-numbered output for playback.
+- New tracks get default names `Track-01`, `Track-02`… (three digits if the show has more than 99 tracks) and the next free channel number. Every track always has a name; clearing a name restores its default.
+- Raising the track count adds only the missing tracks; existing names and channels never change.
+- Two tracks on the same channel: allowed, but show a warning.
+- If a track's channel is higher than the device's channel count, the track is **unavailable**: it cannot be armed and is not recorded or played back. Its `channel` value is left unchanged in the config (FR-22).
+
+### Show config vs recording folder (FR-21)
+- The **show config** (`.osmt`, JSON, `"format": "osmt-show"`) holds the track count, names and channel numbers. It is reusable: open it, pick a new recording folder, record.
+- A **recording folder** holds `session.json` (`"format": "osmt-session"`, with a full snapshot of the show config used), `Audio/T###/` take folders, `Exports/` and `Recovery/`.
+- Playback maps files to tracks by `track_id`, then routes to each track's **current** channel number.
+- Both files carry a required `version`. Refuse unknown newer versions; migrate older ones.
+
+### Takes, splice and file names (FR-05, FR-14, FR-23)
+- Every record start and every **Splice** creates a new take. Take numbers are three digits, start at `001` per recording folder, only go up, and are never reused.
+- The take number belongs to the **whole recording**, not to a track. Every track armed for a take uses that take's number and start sample, including tracks that never recorded before. Example: Kick and Snare record takes 001 and 002; then Vocal and Bass are armed; all four record take 003.
+- File name: `<track name>_<take>.wav`, e.g. `Vocal Mic_003.wav`, inside `Audio/T003/`.
+  - Replace characters illegal on any OS (`/ \ : * ? " < > |`) with `-`; trim leading/trailing spaces and dots.
+  - Duplicate track names get a suffix before the take number: `Vocal_001.wav`, `Vocal 2_001.wav`.
+  - Before creating a take's files, check none exist; if any do, move to the next take number until all files are new.
+  - Write the track name and take number into the BWF `bext` description.
+- Splice is gapless: the split happens at one exact sample on all tracks, no samples are lost, and the transport keeps running. Pre-open the next take's files so the split never stalls the writer. Splice is not behind the record-safe confirm. Each take stores `start_sample` relative to the first take.
+- Optional auto-splice every N minutes or N GB (off by default).
+
+### Audio file format
+- Mono, one file per track per take. 24-bit PCM (default) or 32-bit float.
+- BWF `bext` chunk with time reference in samples so DAWs line files up.
+- Markers in `cue ` + `LIST/adtl` chunks and in `session.json`.
+
+### ASIO (FR-01)
+- ASIO is **required** on Windows. Every Windows build enables cpal's `asio` feature. ASIO is the default host when an ASIO driver is installed; WASAPI is a fallback.
+- One ASIO driver is used for both inputs and outputs. Respect the driver's buffer size and sample rate.
+- Build needs LLVM/Clang (`LIBCLANG_PATH`) and the Steinberg ASIO SDK (`CPAL_ASIO_DIR`, or the asio-sys build script downloads it).
+- Windows CI must fail if the ASIO host is missing from the build.
+
+### License
+- Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- `cargo-deny` must confirm every dependency's license is GPL-3.0-compatible. Ask before adding a dependency with an unusual license.
+
+## Coding standards
+
+- Stable Rust, edition 2021. No `unsafe` outside the engine's audio boundary, and every `unsafe` block gets a `// SAFETY:` comment.
+- Libraries use `thiserror` error types; binaries may use `anyhow`. No `unwrap()`/`expect()` outside tests and `main` setup, except on invariants with a comment explaining why they hold.
+- Logging with `tracing`, never from the audio callback.
+- Paths: use `std::path` / `directories`; never hard-code separators or user paths.
+- Keep public APIs small and documented (`///` on every public item).
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only. Ask before adding others.
+
+## Testing
+
+- **Fake device.** `osmt-engine` provides a test audio backend (behind a `fake-device` cargo feature, on in tests) that generates deterministic multichannel signals (e.g. channel N carries a sample counter or a sine at N × 100 Hz) and can run faster than real time. Use it to test record, splice, playback and channel mapping without hardware.
+- `osmt-wav` output must round-trip sample-exact through `hound`.
+- Required test cases, at minimum:
+  - Header rewrite: a writer killed mid-write leaves a file readable up to the last header update.
+  - RF64: a >4 GB file (sparse or mocked writer) produces a valid `ds64`.
+  - Splice: 10 splices under load lose zero samples; concatenating the takes reproduces the source signal exactly.
+  - Take numbering: the Kick/Snare → Vocal/Bass example above; never overwrite an existing file; never reuse a take number.
+  - FR-22: tracks above the device channel count are unavailable and skipped, and their `channel` is unchanged after save/load.
+  - Show config and session JSON round-trip, including the examples in `SPEC.md`.
+  - File-name sanitizing and duplicate-name suffixes.
+
+## Milestones (build in this order)
+
+Each milestone ends when its "Done when" passes. Stop and report after each one.
+
+1. **Scaffold.** Workspace, five crates, LICENSE, README, `docs/decisions.md`, CI on macOS/Windows (with ASIO)/Linux, placeholder tests.
+   *Done when:* CI is green on all three OSes.
+2. **osmt-wav.** Mono WAV writer/reader (pcm24, f32), BWF `bext`, reserved `JUNK`, periodic header rewrite, RF64 switch, cue markers.
+   *Done when:* the osmt-wav tests above pass.
+3. **osmt-core.** Show config and session types, JSON v1 with versioning, track count/default names/channel rules (FR-18–FR-22), take numbering, file naming and sanitizing, folder creation.
+   *Done when:* the model tests above pass.
+4. **Engine: devices + meters.** List hosts and devices (ASIO default on Windows), open input, peak meters via atomics, fake device. `osmt-cli devices`, `osmt-cli meter`.
+   *Done when:* meters work on the fake device; human confirms meters on real hardware, including an ASIO driver on Windows.
+5. **Engine: record + splice.** Capture ring → disk writer → one file per armed track per take; dropout counter; gapless splice; auto-splice. `osmt-cli record --show show.osmt --out <folder>`.
+   *Done when:* splice and take tests pass on the fake device; human confirms 64 ch × 48 kHz × 30 min with 0 dropouts and 10 splices on real hardware.
+6. **Engine: playback.** Disk reader → playback ring → outputs by current channel number; seek, loop, mute/solo. `osmt-cli play`.
+   *Done when:* fake-device loopback shows no channel offset and correct remapping; human confirms on hardware.
+7. **GUI v0.1.** Device picker (ASIO control-panel button on Windows), show config editor (track count, names, channel numbers, paste names list), unavailable-track display, meter bridge, transport, record-safe stop, Splice button, markers, takes list, disk time remaining, new/open/save, autosave, crash recovery.
+   *Done when:* SPEC use cases 1, 2 and 4 work end to end without the CLI.
+8. **Release v0.1.** macOS build, Windows zip with the ASIO SDK license notice, Linux AppImage, via GitHub Releases. Signing is done by the human.
+
+v0.2 (not before v0.1 ships): waveform timeline (FR-12), timeline selection with loop (FR-24), export selection to stems (FR-16).
+
+## Ask the human before
+
+- Changing `SPEC.md`, the file formats, file naming or take-numbering rules.
+- Adding a dependency not listed above.
+- Anything involving signing certificates, secrets or publishing releases.
+- Starting the next milestone.

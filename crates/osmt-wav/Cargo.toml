@@ -1,0 +1,16 @@
+[package]
+name = "osmt-wav"
+description = "Open Soundcheck MT: WAV / BWF / RF64 writer and reader (no audio deps)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Must never depend on cpal, egui or any audio/GUI crate (CLAUDE.md crate boundaries).
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+# Local ASIO SDK download (never commit the SDK)
+/asiosdk*/
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

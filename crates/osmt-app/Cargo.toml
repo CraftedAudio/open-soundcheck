@@ -1,0 +1,21 @@
+[package]
+name = "osmt-app"
+description = "Open Soundcheck MT: desktop GUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "osmt-app"
+path = "src/main.rs"
+
+# eframe/egui are added in Milestone 7 (see docs/decisions.md).
+[dependencies]
+osmt-engine.workspace = true
+
+[lints]
+workspace = true
