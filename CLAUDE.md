@@ -70,6 +70,12 @@ Breaking any of these is a bug, even if tests pass.
 - Raising the track count adds only the missing tracks; existing names and channels never change.
 - Two tracks on the same channel: allowed, but show a warning.
 - If a track's channel is higher than the device's channel count, the track is **unavailable**: it cannot be armed and is not recorded or played back. Its `channel` value is left unchanged in the config (FR-22).
+- A track's **number** is its position in the show's `tracks` list. **Lane order** (FR-26) is a separate, optional `lane_order` list of track IDs: reordering lanes never changes track numbers, IDs, names, channels or file names.
+- Tracks may have an optional `"#RRGGBB"` color (FR-25), set for one or a selected group (16 presets + custom).
+
+### Waveforms (FR-12, NFR-10)
+- Peaks are computed on the disk-writer thread (recording) or a background thread (playback), **never in the audio callback**.
+- Peak files in `Peaks/T###/<wav name>.peaks` are a cache: never the only copy of anything, rebuilt from the WAV when missing, outdated, partial or invalid.
 
 ### Show config vs recording folder (FR-21)
 - The **show config** (`.osmt`, JSON, `"format": "osmt-show"`) holds the track count, names and channel numbers. It is reusable: open it, pick a new recording folder, record.
@@ -124,6 +130,8 @@ Breaking any of these is a bug, even if tests pass.
   - FR-22: tracks above the device channel count are unavailable and skipped, and their `channel` is unchanged after save/load.
   - Show config and session JSON round-trip, including the examples in `SPEC.md`.
   - File-name sanitizing and duplicate-name suffixes.
+  - Peaks: peaks streamed while recording equal peaks rebuilt from the finished WAV; a partial or corrupt peak file is detected and rebuilt.
+  - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
 
 ## Milestones (build in this order)
 
@@ -137,15 +145,15 @@ Each milestone ends when its "Done when" passes. Stop and report after each one.
    *Done when:* the model tests above pass.
 4. **Engine: devices + meters.** List hosts and devices (ASIO default on Windows), open input, peak meters via atomics, fake device. `osmt-cli devices`, `osmt-cli meter`.
    *Done when:* meters work on the fake device; human confirms meters on real hardware, including an ASIO driver on Windows.
-5. **Engine: record + splice.** Capture ring → disk writer → one file per armed track per take; dropout counter; gapless splice; auto-splice. `osmt-cli record --show show.osmt --out <folder>`.
-   *Done when:* splice and take tests pass on the fake device; human confirms 64 ch × 48 kHz × 30 min with 0 dropouts and 10 splices on real hardware.
-6. **Engine: playback.** Disk reader → playback ring → outputs by current channel number; seek, loop, mute/solo. `osmt-cli play`.
+5. **Engine: record + splice.** Capture ring → disk writer → one file per armed track per take; dropout counter; gapless splice; auto-splice; waveform peaks from the writer as engine events plus peak-cache files. `osmt-cli record --show show.osmt --out <folder>`.
+   *Done when:* splice, take and peak tests pass on the fake device; human confirms 64 ch × 48 kHz × 30 min with 0 dropouts and 10 splices on real hardware.
+6. **Engine: playback.** Disk reader → playback ring → outputs by current channel number; seek, loop, mute/solo; load peak files, rebuild missing/invalid ones in the background. `osmt-cli play`.
    *Done when:* fake-device loopback shows no channel offset and correct remapping; human confirms on hardware.
-7. **GUI v0.1.** Device picker (ASIO control-panel button on Windows), show config editor (track count, names, channel numbers, paste names list), unavailable-track display, meter bridge, transport, record-safe stop, Splice button, markers, takes list, disk time remaining, new/open/save, autosave, crash recovery.
+7. **GUI v0.1.** Device picker (ASIO control-panel button on Windows), show config editor (track count, names, channel numbers, paste names list), **track lanes** with live waveforms, lane headers (number, name, channel, arm, mute, solo, color, meter), multi-select, track colors, lane reordering, unavailable-track display, meter bridge labeled with track name and channel number, transport, record-safe stop, Splice button, markers, takes list, disk time remaining, new/open/save, autosave, crash recovery.
    *Done when:* SPEC use cases 1, 2 and 4 work end to end without the CLI.
 8. **Release v0.1.** macOS build, Windows zip with the ASIO SDK license notice, Linux AppImage, via GitHub Releases. Signing is done by the human.
 
-v0.2 (not before v0.1 ships): waveform timeline (FR-12), timeline selection with loop (FR-24), export selection to stems (FR-16).
+v0.2 (not before v0.1 ships): timeline selection with loop (FR-24), export selection to stems (FR-16). (Waveform track lanes, FR-12, moved into v0.1.)
 
 ## Ask the human before
 

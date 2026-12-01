@@ -47,13 +47,15 @@ IDs are stable so issues, commits and tests can reference them. MVP = must ship 
 | --- | --- | --- | --- |
 | FR-01 | Device | List audio devices from the host API (CoreAudio on macOS, ASIO and WASAPI on Windows, ALSA and JACK on Linux). ASIO is required on Windows: every Windows build includes it, ASIO is the default host whenever an ASIO driver is installed, and WASAPI is only a fallback. Works with ASIO drivers such as Dante Virtual Soundcard, RME, Focusrite and console USB drivers; uses one ASIO driver for both inputs and outputs; respects the driver's buffer size and sample rate; offers a button to open the driver's control panel (may need a small addition to cpal's asio-sys). Show channel counts and supported sample rates. | MVP |
 | FR-02 | Device | Select one device for both input and output; choose sample rate (44.1/48/96 kHz) and buffer size. Remember the last choice. | MVP |
-| FR-03 | Tracks | Session has N mono tracks (FR-19). Each track: stable ID, name, channel number (FR-20), armed, muted, solo. | MVP |
+| FR-03 | Tracks | Session has N mono tracks (FR-19). Each track: stable ID, name, channel number (FR-20), armed, muted, solo, optional color (FR-25). | MVP |
 | FR-04 | Tracks | Bulk actions: arm all, disarm all, rename from a pasted list (one name per line, for copying the console's channel list). | MVP |
 | FR-18 | Tracks | Pre-name tracks before recording (e.g. Kick, Snare, Vocal 1). Track count and names can be set up offline with no audio device connected, then mapped to inputs when the device is present. Names are used for WAV file names and shown on meters and the timeline. Every track always has a name: new tracks start as Track-01, Track-02 and so on (FR-19), and clearing a name restores its default. Renaming after recording renames the session entry only, not the files. | MVP |
 | FR-19 | Tracks | When first setting up a show, the user enters the total number of tracks (1 to 256), independent of the connected device. Any track not already in the config is created automatically, named Track-NN by its position (Track-01, Track-02; three digits when the show has more than 99 tracks) and given the next free channel number. Raising the total later adds only the missing tracks; existing tracks keep their names and channel numbers. Tracks can be removed from the end or by selection. | MVP |
 | FR-20 | Routing | Each track has a user-editable channel number (1-based, like console channel numbers) that maps it to that device input for recording and the same-numbered device output for playback. New tracks get numbers in order (track 1 = ch 1, track 2 = ch 2). Changing a number remaps the track, e.g. Kick moves from ch 1 to ch 17 on a different console. Two tracks on the same channel show a warning. | MVP |
 | FR-21 | Show config | Track count, names and channel numbers are saved in a reusable show config file (.osmt), separate from the recordings. Workflow: open the config, choose a new recording folder, record. On a different console, only the channel numbers are edited; names and track order stay. Each recording folder stores a snapshot of the config used to make it. | MVP |
 | FR-22 | Routing | Device mismatch: if a track's channel number is higher than the device's channel count, the track is shown as unavailable, cannot be armed, and is not recorded or played back. Its channel number stays unchanged in the config, so the track works again on a device with enough channels. The UI shows a count, e.g. 64 of 72 tracks available. | MVP |
+| FR-25 | Tracks | Track color. Select one or more tracks (click, Shift-click for a range, Ctrl/Cmd-click to add) and set their color in one action: 16 preset swatches plus a custom color picker, or "no color". The color shows on the track's lane header, waveform and meter-bridge label. Saved in the show config as an optional `"#RRGGBB"`. | MVP |
+| FR-26 | Tracks | Lane order. Drag lane headers (one or a selected group) to reorder lanes, e.g. to group similar instruments whose inputs are far apart. Lane order is a view setting only: it never changes a track's number (its position in the show's track list, which sets default names and file-name suffix order), ID, name, channel or files. Saved in the show config as an optional `lane_order` list of track IDs; a reset restores track-number order. New tracks are appended at the end of the lane order. | MVP |
 | FR-05 | Record | Record all armed tracks simultaneously to one mono WAV per track, named after the track plus a take number (e.g. Kick In\_001.wav; see Data formats), sample-aligned, 24-bit PCM or 32-bit float. | MVP |
 | FR-06 | Record | Record-safe: once recording, stopping requires a confirm (hold or double-click) so a stray click cannot end a show. | MVP |
 | FR-07 | Record | Show elapsed time, remaining disk time at the current channel count, and a dropout counter (must stay 0). | MVP |
@@ -61,8 +63,8 @@ IDs are stable so issues, commits and tests can reference them. MVP = must ship 
 | FR-08 | Playback | Play back all tracks from the playhead to their assigned outputs, sample-aligned. Mute/solo per track. | MVP |
 | FR-09 | Playback | Transport: play, stop, return to start, jump to previous/next marker, loop between two markers or over a timeline selection (FR-24). Space bar toggles play. | MVP |
 | FR-10 | Markers | Add a marker at the playhead during record or playback (hotkey M). Rename and delete markers. Markers saved in the session and in each WAV's cue chunk. | MVP |
-| FR-11 | Monitoring | Input meter per track (peak with hold, clip indicator) visible at all times, recording or not. | MVP |
-| FR-12 | Timeline | Read-only timeline: track lanes with waveform overviews, marker ruler, draggable playhead. No editing. | v0.2 |
+| FR-11 | Monitoring | Input meter per track (peak with hold, clip indicator) visible at all times, recording or not: in each lane header (FR-12) and in a meter bridge view for line checks (use case 4). Each meter-bridge meter is labeled with the track name and its channel number, for troubleshooting; unavailable tracks (FR-22) are shown as such. | MVP |
+| FR-12 | Timeline | Track lanes. Each track is one horizontal lane, like a DAW. On the left, a fixed header shows the track number, name, channel, availability (FR-22), rec-arm, mute, solo, color (FR-25) and an input meter. On the right, the lane shows the track's waveform on a shared timeline, with a marker ruler and a draggable playhead. While recording, waveforms draw live as audio arrives. In playback, the active take's waveforms are shown, and spliced takes line up end to end. Zoom and scroll horizontally; scroll vertically for many tracks; lanes follow the lane order (FR-26). No editing. Waveforms come from the peak cache (see Data formats). | MVP |
 | FR-24 | Timeline | Selection: drag across the timeline ruler to highlight a time range covering all tracks; edges can be dragged, snap to markers (toggle), or set at the playhead with hotkeys I (in) and O (out). Double-click between two markers selects that section (e.g. one song). The selection can span splice boundaries, since takes line up end to end (FR-23). Actions on a selection: loop playback (L) and export (FR-16). | v0.2 |
 | FR-13 | Session | New, open, save, save-as. Autosave session metadata every 10 s while recording. Recent show configs and recording folders lists. | MVP |
 | FR-14 | Session | Multiple takes per session: each record pass and each splice (FR-23) becomes a new take with its own folder and uniquely numbered files; earlier takes are never overwritten or deleted by the app; every track recording in a take shares that take's number and start sample, including newly armed tracks; user picks which take plays back, and can rename a take (e.g. after the song). | MVP |
@@ -85,6 +87,7 @@ Reliability beats features: a recorder that drops one buffer during a show has f
 | NFR-07 | **Latency.** Playback output is sample-aligned across all channels. Round-trip latency is whatever the device buffer gives; the app adds none. |
 | NFR-08 | **Startup.** App launches and shows meters in under 2 s. No network access required. |
 | NFR-09 | **Disk safety.** Warn at 30 min remaining, stop cleanly (closing all files) when disk is nearly full rather than corrupting files. |
+| NFR-10 | **Waveforms never affect recording.** Waveform peaks are computed on the disk-writer thread (recording) or a background thread (playback), never in the audio callback. The UI stays at 30 fps or more with 64 tracks recording. |
 
 ## Architecture
 
@@ -95,9 +98,9 @@ Four threads, connected only by lock-free ring buffers and atomics on the real-t
 **Threads**
 
 1. **Audio callback** (owned by cpal). Input: copy the interleaved block into the capture ring, update per-channel peak atomics. Output: pull the interleaved block from the playback ring, apply mute/solo gains read from atomics, write zeros on underrun and count it.
-2. **Disk writer.** Pops from the capture ring, de-interleaves, converts to the file sample format, appends to one buffered file per armed track. Rewrites headers every 5 s. Writes marker cue chunks on stop.
+2. **Disk writer.** Pops from the capture ring, de-interleaves, converts to the file sample format, appends to one buffered file per armed track. Rewrites headers every 5 s. Writes marker cue chunks on stop. Also computes waveform peaks for each track, sends them to the UI for live drawing, and appends them to the peak cache (NFR-10).
 3. **Disk reader.** For playback, reads ahead from each track's file, interleaves into the playback ring, keeps the ring at least 2 s full. Handles seek and loop by flushing and refilling.
-4. **UI / controller.** egui app. Sends commands (Arm, Record, Stop, Seek, AddMarker) to the engine over a channel; reads meters, transport position and counters from atomics at 30 fps.
+4. **UI / controller.** egui app. Sends commands (Arm, Record, Stop, Seek, AddMarker) to the engine over a channel; reads meters, transport position and counters from atomics at 30 fps, and new waveform peaks from the engine's event channel. Peak files for playback are loaded, or rebuilt if missing, on a background thread.
 
 Dante, MADI and AVB need no special code: Dante Virtual Soundcard, a MADI card or the console's USB interface appears to the OS as an ordinary multichannel device, which cpal opens.
 
@@ -148,6 +151,9 @@ Recordings/
       Song 1/                  # FR-16 export of a timeline selection
         Kick In_Song 1.wav
         Vocal Mic_Song 1.wav
+    Peaks/                     # waveform peak cache (FR-12); safe to delete, rebuilt from the WAVs
+      T001/
+        Kick In_001.peaks
     Recovery/
       session.autosave.json    # written every 10 s while recording
 ```
@@ -190,6 +196,13 @@ Recordings/
 ```
 
 The track count is the length of `tracks`. If the device has 32 channels, Vocal 1 (channel 33) is unavailable and skipped (FR-22), but its `channel` stays 33 in the file.
+
+Optional fields (omitted when unset, so files without them stay valid v1):
+
+- Per track, `"color": "#E5484D"` (FR-25). Missing means no color.
+- At top level, `"lane_order": [4, 1, 2, 3]`: the track IDs in lane display order (FR-26). Missing means track-number order. IDs not listed (e.g. new tracks) are shown at the end in track order; IDs of removed tracks are ignored. The order of `tracks` itself is the track numbering and is never changed by reordering lanes.
+
+**Waveform peak cache (`Peaks/`)**. One `.peaks` file per WAV, at `Peaks/T###/<wav name>.peaks`, holding min/max peaks at a few zoom levels (e.g. one min/max pair per 1,024 and per 16,384 samples, 16-bit each; about 0.7 MB per track-hour at 48 kHz). The format is private to osmt and starts with a magic string and a version. The cache is never the only copy of anything: a missing, outdated, partial (e.g. after a crash) or invalid peak file is rebuilt from its WAV in the background, and the app may delete it at any time. Peak files are written while recording (FR-12, NFR-10) and are not part of the audio a DAW needs (use case 3).
 
 **Recording session (`session.json`, v1)**
 
@@ -261,17 +274,17 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
    - Done when: round-trip tests for the example show config and session JSON in this spec, plus tests for the FR-22 device-mismatch rules and for shared take numbers when tracks are armed between takes.
 4. **Engine: devices + meters.** List devices/hosts, open an input stream, peak meters via atomics. `osmt-cli devices` and `osmt-cli meter`.
    - Done when: meters move with real input, including through an ASIO driver on Windows; `assert_no_alloc` is active in the callback in debug builds.
-5. **Engine: record.** Capture ring → disk writer thread → one file per armed track. Dropout counter. `osmt-cli record --channels 64 --out ./test`.
-   - Done when: 64 ch × 48 kHz for 30 min on a laptop SSD with 0 dropouts, including 10 splices with no samples lost at any boundary; files line up sample-exact in a DAW.
-6. **Engine: playback.** Disk reader thread → playback ring → output stream. Seek, loop, mute/solo. `osmt-cli play`.
+5. **Engine: record.** Capture ring → disk writer thread → one file per armed track. Dropout counter. Waveform peaks computed by the writer, sent as engine events and written to the peak cache (FR-12, NFR-10). `osmt-cli record --channels 64 --out ./test`.
+   - Done when: 64 ch × 48 kHz for 30 min on a laptop SSD with 0 dropouts, including 10 splices with no samples lost at any boundary; files line up sample-exact in a DAW; peak files match peaks rebuilt from the WAVs.
+6. **Engine: playback.** Disk reader thread → playback ring → output stream. Seek, loop, mute/solo. Load peak files, rebuilding missing or invalid ones in the background. `osmt-cli play`.
    - Done when: a recorded session plays back to the matching outputs; a loopback test (output wired to input) shows no channel offset.
-7. **GUI v0.1.** eframe app: device picker, track list with names/arm/mute/solo, meter bridge, transport, record-safe stop, markers, disk time remaining, session new/open/save, autosave and crash recovery.
+7. **GUI v0.1.** eframe app: device picker, track lanes with live waveforms (FR-12), lane headers with number/name/channel/arm/mute/solo/color/meter, multi-select, track colors (FR-25), lane reordering (FR-26), meter bridge labeled with track name and channel (FR-11), transport, record-safe stop, markers, disk time remaining, session new/open/save, autosave and crash recovery.
    - Done when: the use cases 1, 2 and 4 work end to end without the CLI.
 8. **Release v0.1.** Signed/notarized macOS build, Windows zip, Linux AppImage via GitHub Releases. First real-show test.
 
 ## Roadmap and open questions
 
-**After v0.1:** waveform timeline (FR-12), simultaneous record + playback, timeline selection with loop and export (FR-24, FR-16), OSC and phone remote (FR-17), redundant recording to a second drive, per-track playback gain trims, console channel-name import (e.g. from Yamaha, DiGiCo, Allen & Heath show files).
+**After v0.1:** simultaneous record + playback, timeline selection with loop and export (FR-24, FR-16), OSC and phone remote (FR-17), redundant recording to a second drive, per-track playback gain trims, console channel-name import (e.g. from Yamaha, DiGiCo, Allen & Heath show files).
 
 **Open questions**
 
