@@ -371,6 +371,12 @@ impl Player {
             == self.shared.request_seq.load(Ordering::Acquire)
     }
 
+    /// Playback level meters, one per entry of [`routes`](Self::routes)
+    /// (same order), measured after mute/solo (FR-11).
+    pub fn meters(&self) -> &Arc<crate::meters::Meters> {
+        &self.shared.meters
+    }
+
     /// Frames of silence played because the reader fell behind (must stay 0).
     pub fn underrun_frames(&self) -> u64 {
         self.shared.underrun_frames.load(Ordering::Relaxed)

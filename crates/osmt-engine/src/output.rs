@@ -23,6 +23,7 @@ use cpal::{FromSample, SizedSample};
 use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::input::InputConfig;
+use crate::meters::Meters;
 
 /// Output stream settings (same fields as [`InputConfig`]).
 pub type OutputConfig = InputConfig;
@@ -60,6 +61,8 @@ pub(crate) struct PlaybackShared {
     pub buffered_seq: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub underruns: AtomicU64,
+    /// Playback level per track lane, after mute/solo (FR-11).
+    pub meters: Arc<Meters>,
     pub frames: AtomicU64,
     pub errors: AtomicU64,
 }
@@ -80,6 +83,7 @@ impl PlaybackShared {
             buffered_seq: AtomicU64::new(u64::MAX),
             underrun_frames: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            meters: Arc::new(Meters::new(tracks)),
             frames: AtomicU64::new(0),
             errors: AtomicU64::new(0),
         }
@@ -263,6 +267,7 @@ impl OutputProcessor {
                 let start = self.last_gain[t];
                 let step = (target - start) / n as f32;
                 let ch = self.route[t];
+                let mut peak = 0.0f32;
                 for f in 0..k {
                     let idx = f * tracks + t;
                     let s = if idx < a.len() {
@@ -271,8 +276,11 @@ impl OutputProcessor {
                         b[idx - a.len()]
                     };
                     let g = start + step * (i + f + 1) as f32;
-                    self.mix[(i + f) * oc + ch] += s * g;
+                    let v = s * g;
+                    peak = peak.max(v.abs());
+                    self.mix[(i + f) * oc + ch] += v;
                 }
+                self.shared.meters.record(t, peak);
             }
             chunk.commit_all();
             self.consumed += k as u64;

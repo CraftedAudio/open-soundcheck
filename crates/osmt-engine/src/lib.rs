@@ -14,6 +14,9 @@
 //! - [`load_peaks`] / [`PeakLoader`]: waveform peaks from the cache, rebuilt
 //!   from the WAV when missing or stale (FR-12, NFR-10).
 //!
+//! - [`recover`]: rebuild a session after a crash; [`disk_time_left`]
+//!   (FR-07, FR-13, NFR-04).
+//!
 //! Front ends use only this public API.
 
 mod capture;
@@ -27,6 +30,7 @@ mod output;
 mod peaks;
 mod player;
 mod recorder;
+mod recovery;
 
 #[cfg(all(windows, feature = "asio"))]
 pub use device::asio_has_drivers;
@@ -49,6 +53,7 @@ pub use recorder::{
     AutoSplice, FreeSpaceFn, Recorder, RecorderEvent, RecorderOptions, StopReason,
     DEFAULT_RING_SECONDS,
 };
+pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};
 
 // Unit tests run the callback under assert_no_alloc; this makes any
 // allocation inside it abort the test binary.

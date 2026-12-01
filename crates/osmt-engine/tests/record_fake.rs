@@ -562,3 +562,57 @@ fn dropping_the_recorder_finishes_the_recording() {
     assert_counter(&read_track(&folder, &s.takes[0], 2), 2, 0);
     assert_eq!(names(&folder.audio_dir()), ["T001"]);
 }
+
+#[test]
+fn recover_after_a_crash_fixes_take_lengths_from_the_wavs() {
+    let dir = TestDir::new("recover");
+    let folder = folder(&dir);
+    let mut rec = open(&manual(2), RecorderOptions::default());
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    rec.input_mut().step(10).unwrap();
+    rec.splice().unwrap();
+    rec.input_mut().step(5).unwrap();
+    rec.add_marker("late").unwrap();
+    rec.input_mut().step(1).unwrap();
+    let full = rec.stop().unwrap();
+    drop(rec);
+    assert!(!needs_recovery(&folder));
+    assert_eq!(recover(&folder).unwrap().map(|r| r.session), None);
+
+    // A crash: session.json was saved at the splice (take 2 empty); the
+    // last autosave lacks take 2 and has a stale take 1 length.
+    let mut at_splice = full.clone();
+    at_splice.takes[1].length_samples = 0;
+    at_splice.markers.clear();
+    folder.save_session(&at_splice).unwrap();
+    let mut auto = full.clone();
+    auto.takes.truncate(1);
+    auto.takes[0].length_samples = 100;
+    folder.save_autosave(&auto).unwrap();
+    assert!(needs_recovery(&folder));
+
+    let r = recover(&folder).unwrap().unwrap();
+    assert_eq!(r.session.takes, full.takes);
+    assert_eq!(r.fixed_takes, vec![(1, 100, 640), (2, 0, 6 * 64)]);
+    assert_eq!(folder.load_session().unwrap(), r.session);
+    assert!(!needs_recovery(&folder), "autosave moved");
+    assert!(r.autosave_moved_to.is_file());
+    // Nothing to do a second time; the WAVs were never touched.
+    assert!(recover(&folder).unwrap().is_none());
+    assert_counter(&read_track(&folder, &r.session.takes[1], 2), 2, 640);
+}
+
+#[test]
+fn disk_time_left_measures_an_existing_ancestor() {
+    let dir = TestDir::new("disk");
+    let (free, secs) = disk_time_left(
+        &dir.0.join("not/yet"),
+        2,
+        48_000,
+        osmt_core::SampleFormat::Pcm24,
+    )
+    .unwrap();
+    assert!(free > 0);
+    assert!((secs - free as f64 / (48_000.0 * 3.0 * 2.0)).abs() < 1e-6);
+}

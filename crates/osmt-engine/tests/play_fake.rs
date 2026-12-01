@@ -332,6 +332,30 @@ fn mute_and_solo_ramp_within_one_block() {
     assert!(p.set_mute(99, true).is_err());
 }
 
+#[test]
+fn playback_meters_follow_each_track_after_mute() {
+    let dir = TestDir::new("meters");
+    let (folder, s) = record(&dir, 3, 100, 0);
+    let mut p = open_player(3, &folder, &s, PlayerOptions::default());
+    wait_buffered(&p);
+    p.set_mute(2, true).unwrap();
+    p.play();
+    p.step(1).unwrap(); // the mute ramp
+    let m = p.meters().clone();
+    assert_eq!(m.channels(), 3);
+    for i in 0..3 {
+        m.take_peak(i);
+    }
+    let out = p.step(4).unwrap();
+    for (i, ch) in [(0usize, 1usize), (2, 3)] {
+        let want = channel(&out, 3, ch)
+            .iter()
+            .fold(0.0f32, |a, v| a.max(v.abs()));
+        assert_eq!(m.take_peak(i), want, "track lane {i}");
+    }
+    assert_eq!(m.take_peak(1), 0.0, "muted track reads silence");
+}
+
 // ---------------------------------------------------------- takes / ranges
 
 #[test]
