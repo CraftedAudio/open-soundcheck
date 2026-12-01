@@ -7,6 +7,7 @@
 //!   session.json
 //!   Audio/T001/<track>_001.wav …
 //!   Exports/
+//!   Peaks/T001/<track>_001.peaks …   (waveform cache, FR-12)
 //!   Recovery/session.autosave.json
 //! ```
 
@@ -23,6 +24,8 @@ pub const SESSION_FILE: &str = "session.json";
 pub const AUDIO_DIR: &str = "Audio";
 /// Exports folder name.
 pub const EXPORTS_DIR: &str = "Exports";
+/// Waveform peak cache folder name (FR-12).
+pub const PEAKS_DIR: &str = "Peaks";
 /// Recovery folder name.
 pub const RECOVERY_DIR: &str = "Recovery";
 /// Autosave file name inside the recovery folder.
@@ -88,7 +91,12 @@ impl RecordingFolder {
     }
 
     fn ensure_layout(&self) -> Result<()> {
-        for dir in [self.audio_dir(), self.exports_dir(), self.recovery_dir()] {
+        for dir in [
+            self.audio_dir(),
+            self.exports_dir(),
+            self.peaks_dir(),
+            self.recovery_dir(),
+        ] {
             std::fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         }
         Ok(())
@@ -117,6 +125,22 @@ impl RecordingFolder {
     /// `Exports/`.
     pub fn exports_dir(&self) -> PathBuf {
         self.root.join(EXPORTS_DIR)
+    }
+
+    /// `Peaks/`.
+    pub fn peaks_dir(&self) -> PathBuf {
+        self.root.join(PEAKS_DIR)
+    }
+
+    /// `Peaks/T###/` for a take number.
+    pub fn take_peaks_dir(&self, take: u32) -> PathBuf {
+        self.peaks_dir().join(take_folder_name(take))
+    }
+
+    /// Peak cache file for one of a take's WAV files:
+    /// `Peaks/T###/<wav file name>.peaks`.
+    pub fn peaks_path(&self, take: u32, wav_file: &str) -> PathBuf {
+        self.take_peaks_dir(take).join(format!("{wav_file}.peaks"))
     }
 
     /// `Recovery/`.

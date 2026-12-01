@@ -88,6 +88,7 @@ impl Default for WriterOptions {
 #[derive(Debug, Clone, Copy)]
 struct Layout {
     fact_value_pos: Option<u64>,
+    bext_body_pos: u64,
     data_size_pos: u64,
     data_start: u64,
 }
@@ -207,6 +208,23 @@ impl<W: WavSink> WavWriter<W> {
         if self.last_update.elapsed() >= self.opts.header_interval {
             self.update_header()?;
         }
+        Ok(())
+    }
+
+    /// Rewrites the `bext` chunk in place, e.g. to set the time reference and
+    /// origination time of a file that was pre-opened before its start was
+    /// known (gapless splice, FR-23). The chunk has a fixed size, so no audio
+    /// moves.
+    pub fn update_bext(&mut self, bext: &Bext) -> Result<()> {
+        let out = self
+            .out
+            .as_mut()
+            .ok_or(WavError::Malformed("writer is finished"))?;
+        out.flush()?;
+        let end = self.layout.data_start + self.data_bytes;
+        let sink = out.get_mut();
+        put(sink, self.layout.bext_body_pos, &bext.to_bytes())?;
+        sink.seek(SeekFrom::Start(end))?;
         Ok(())
     }
 
@@ -418,6 +436,7 @@ fn build_header(spec: WavSpec, bext: &Bext) -> Result<(Vec<u8>, Layout)> {
 
     h.extend_from_slice(b"bext");
     h.extend_from_slice(&(BEXT_SIZE as u32).to_le_bytes());
+    let bext_body_pos = h.len() as u64;
     h.extend_from_slice(&bext.to_bytes());
 
     h.extend_from_slice(b"data");
@@ -432,6 +451,7 @@ fn build_header(spec: WavSpec, bext: &Bext) -> Result<(Vec<u8>, Layout)> {
         h,
         Layout {
             fact_value_pos,
+            bext_body_pos,
             data_size_pos,
             data_start,
         },

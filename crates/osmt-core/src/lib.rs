@@ -23,8 +23,8 @@ mod show;
 
 pub use error::{CoreError, Result};
 pub use folder::{
-    RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR, RECOVERY_DIR,
-    SESSION_FILE,
+    RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR, PEAKS_DIR,
+    RECOVERY_DIR, SESSION_FILE,
 };
 pub use session::{
     rfc3339_utc, DeviceInfo, Marker, PlaybackFile, Session, Take, TakeFile, SESSION_FORMAT,

@@ -10,6 +10,7 @@
 //!   (NFR-04).
 //! - Markers in `cue ` + `LIST/adtl` chunks (FR-10).
 //! - [`WavWriter::create_new`] never opens an existing file.
+//! - [`peaks`]: the waveform peak cache (`.peaks` files, FR-12).
 //!
 //! This crate has no audio-device or GUI dependencies.
 
@@ -17,6 +18,7 @@ mod bext;
 mod error;
 mod format;
 mod markers;
+pub mod peaks;
 mod reader;
 mod writer;
 

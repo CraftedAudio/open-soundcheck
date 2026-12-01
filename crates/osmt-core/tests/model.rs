@@ -282,7 +282,7 @@ fn recording_folder_layout() {
     let dir = TestDir::new("layout");
     let root = dir.path().join("2026-12-05_Seattle");
     let folder = RecordingFolder::create(&root).unwrap();
-    for sub in ["Audio", "Exports", "Recovery"] {
+    for sub in ["Audio", "Exports", "Peaks", "Recovery"] {
         assert!(root.join(sub).is_dir(), "{sub}");
     }
     let session = Session::new(ShowConfig::from_json(SPEC_SHOW).unwrap(), None);

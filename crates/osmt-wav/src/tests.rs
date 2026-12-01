@@ -500,3 +500,23 @@ fn rf64_switch_past_4_gib_writes_valid_ds64() {
     assert_eq!(r.read_f32(&mut buf).unwrap(), tail.len());
     assert_eq!(&buf[..tail.len()], &tail[..]);
 }
+
+#[test]
+fn bext_can_be_rewritten_in_place_after_writing() {
+    let dir = TestDir::new("bextupdate");
+    let path = dir.file("pre.wav");
+    let signal = pcm24_signal(3001);
+    let mut w = WavWriter::create_new(&path, spec(SampleFormat::Pcm24), &Bext::default(), manual())
+        .unwrap();
+    w.write_samples(&signal[..1000]).unwrap();
+    let mut b = bext();
+    b.time_reference = 987_654_321;
+    w.update_bext(&b).unwrap();
+    w.write_samples(&signal[1000..]).unwrap();
+    w.finish().unwrap();
+    let (info, got) = read_all(&path);
+    assert_eq!(info.bext, Some(b));
+    assert_eq!(got, signal);
+    let mut h = hound::WavReader::open(&path).unwrap();
+    assert_eq!(h.samples::<i32>().count(), 3001);
+}
