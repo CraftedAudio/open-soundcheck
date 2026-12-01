@@ -80,6 +80,15 @@ cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/2026-12-05
 
 While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes.
 
+Play a recording folder back to the outputs (virtual soundcheck):
+
+```sh
+cargo run -p osmt-cli -- play --folder ./Recordings/test --host fake
+cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --show OtherConsole.osmt --take 3 --loop 1:00-2:30
+```
+
+Each track plays on its current channel number; `--show` takes names and channels from another show file (same track IDs), for playing into a different console. While playing: Enter or `p` play/pause, `0` start, `n`/`b` next/previous marker, `l` loop between the markers around the playhead, `l 1:00-2:30`, `l off`, `seek 1:23`, `mute 3`, `solo 3`, `q` quit.
+
 ### Checks run in CI
 
 ```sh
