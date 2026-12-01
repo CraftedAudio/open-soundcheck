@@ -47,7 +47,8 @@ pub enum FakeSpeed {
     RealTime,
     /// This many times faster than real time.
     Factor(f64),
-    /// As fast as the consumer keeps up.
+    /// As fast as the consumer keeps up: when recording, it waits for space
+    /// in the capture ring instead of dropping audio.
     Unthrottled,
     /// No thread: blocks are produced only by [`crate::InputStream::step`].
     Manual,
@@ -137,6 +138,11 @@ impl FakeSource {
         self.frame
     }
 
+    /// Frames per generated block.
+    pub fn block_frames(&self) -> usize {
+        self.buf.len() / self.channels
+    }
+
     /// Generates the next block (interleaved, `buffer_frames` frames).
     pub fn next_block(&mut self) -> &[f32] {
         let ch = self.channels;
@@ -190,7 +196,14 @@ impl FakeThread {
             .name("osmt-fake-device".into())
             .spawn(move || {
                 let start = Instant::now();
+                let block = source.block_frames();
                 while !thread_stop.load(Ordering::Relaxed) {
+                    if factor.is_none() && !processor.can_accept(block) {
+                        // Unthrottled: wait for the consumer (backpressure),
+                        // so fast tests never produce dropouts.
+                        std::thread::sleep(Duration::from_micros(200));
+                        continue;
+                    }
                     processor.process(source.next_block(), |s| s);
                     match factor {
                         Some(f) => {

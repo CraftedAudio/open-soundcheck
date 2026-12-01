@@ -13,6 +13,7 @@ use std::sync::Arc;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 
+use crate::capture::{capture_ring, CaptureConsumer, CaptureProducer, Pushed};
 use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::meters::Meters;
@@ -33,12 +34,14 @@ pub struct StreamStats {
     frames: AtomicU64,
     callbacks: AtomicU64,
     errors: AtomicU64,
+    dropped_frames: AtomicU64,
+    dropouts: AtomicU64,
 }
 
 impl StreamStats {
     /// Frames processed so far.
     pub fn frames(&self) -> u64 {
-        self.frames.load(Ordering::Relaxed)
+        self.frames.load(Ordering::Acquire)
     }
 
     /// Callbacks so far.
@@ -50,6 +53,16 @@ impl StreamStats {
     pub fn errors(&self) -> u64 {
         self.errors.load(Ordering::Relaxed)
     }
+
+    /// Frames lost because the capture ring was full (NFR-03). Must stay 0.
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_frames.load(Ordering::Relaxed)
+    }
+
+    /// Number of dropout events (blocks that did not fit the capture ring).
+    pub fn dropouts(&self) -> u64 {
+        self.dropouts.load(Ordering::Relaxed)
+    }
 }
 
 /// Real-time input processing shared by cpal streams and the fake device.
@@ -59,16 +72,37 @@ pub(crate) struct InputProcessor {
     stats: Arc<StreamStats>,
     channels: usize,
     block_peaks: Box<[f32]>,
+    capture: Option<CaptureProducer>,
+    device_frame: u64,
+}
+
+impl std::fmt::Debug for CaptureProducer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CaptureProducer")
+    }
 }
 
 impl InputProcessor {
-    pub(crate) fn new(channels: usize, meters: Arc<Meters>, stats: Arc<StreamStats>) -> Self {
+    pub(crate) fn new(
+        channels: usize,
+        meters: Arc<Meters>,
+        stats: Arc<StreamStats>,
+        capture: Option<CaptureProducer>,
+    ) -> Self {
         InputProcessor {
             meters,
             stats,
             channels: channels.max(1),
             block_peaks: vec![0.0; channels.max(1)].into_boxed_slice(),
+            capture,
+            device_frame: 0,
         }
+    }
+
+    /// Whether a block of `frames` frames fits the capture ring now (always
+    /// true without capture). Used by the fake device's unthrottled mode.
+    pub(crate) fn can_accept(&self, frames: usize) -> bool {
+        self.capture.as_ref().is_none_or(|c| c.can_accept(frames))
     }
 
     /// Processes one interleaved block. Real-time safe.
@@ -92,7 +126,19 @@ impl InputProcessor {
         for (ch, &p) in self.block_peaks.iter().enumerate() {
             self.meters.record(ch, p);
         }
-        self.stats.frames.fetch_add(frames, Ordering::Relaxed);
+        if let Some(capture) = &mut self.capture {
+            let pushed = capture.push(data, frames as usize, self.device_frame, to_f32);
+            if pushed == Pushed::Dropped {
+                self.stats
+                    .dropped_frames
+                    .fetch_add(frames, Ordering::Relaxed);
+                self.stats.dropouts.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.device_frame += frames;
+        // Published last: once a reader sees `frames` = F, every frame before F
+        // is in the capture ring or recorded as dropped.
+        self.stats.frames.fetch_add(frames, Ordering::Release);
         self.stats.callbacks.fetch_add(1, Ordering::Relaxed);
     }
 }
@@ -207,16 +253,64 @@ const PREFERRED_FORMATS: [cpal::SampleFormat; 5] = [
     cpal::SampleFormat::F64,
 ];
 
-/// Opens and starts an input stream on all of `device`'s input channels.
+/// Opens and starts an input stream on all of `device`'s input channels
+/// (meters only, no capture ring).
 pub fn open_input(device: &Device, config: &InputConfig) -> Result<InputStream> {
+    open_stream(device, config, None).map(|(s, _)| s)
+}
+
+/// Opens an input stream that also feeds a capture ring of `ring_seconds`.
+pub(crate) fn open_capture(
+    device: &Device,
+    config: &InputConfig,
+    ring_seconds: f64,
+) -> Result<(InputStream, CaptureConsumer)> {
+    let (s, c) = open_stream(device, config, Some(ring_seconds))?;
+    let c = c.ok_or_else(|| EngineError::Backend("capture ring missing".into()))?;
+    Ok((s, c))
+}
+
+fn open_stream(
+    device: &Device,
+    config: &InputConfig,
+    ring_seconds: Option<f64>,
+) -> Result<(InputStream, Option<CaptureConsumer>)> {
     match &device.inner {
-        DeviceInner::Cpal(dev) => open_cpal(dev, config),
+        DeviceInner::Cpal(dev) => open_cpal(dev, config, ring_seconds),
         #[cfg(feature = "fake-device")]
-        DeviceInner::Fake(fake) => open_fake(fake, config),
+        DeviceInner::Fake(fake) => open_fake(fake, config, ring_seconds),
     }
 }
 
-fn open_cpal(dev: &cpal::Device, config: &InputConfig) -> Result<InputStream> {
+/// The processor's shared state and optional capture ring for a new stream.
+type ProcessorParts = (
+    InputProcessor,
+    Arc<Meters>,
+    Arc<StreamStats>,
+    Option<CaptureConsumer>,
+);
+
+/// Builds the processor (and capture ring, if wanted) for a stream.
+fn make_processor(channels: usize, sample_rate: u32, ring_seconds: Option<f64>) -> ProcessorParts {
+    let meters = Arc::new(Meters::new(channels));
+    let stats = Arc::new(StreamStats::default());
+    let (producer, consumer) = match ring_seconds {
+        Some(secs) => {
+            let frames = (f64::from(sample_rate) * secs).ceil().max(1.0) as usize;
+            let (p, c) = capture_ring(channels, frames);
+            (Some(p), Some(c))
+        }
+        None => (None, None),
+    };
+    let processor = InputProcessor::new(channels, meters.clone(), stats.clone(), producer);
+    (processor, meters, stats, consumer)
+}
+
+fn open_cpal(
+    dev: &cpal::Device,
+    config: &InputConfig,
+    ring_seconds: Option<f64>,
+) -> Result<(InputStream, Option<CaptureConsumer>)> {
     let ranges: Vec<cpal::SupportedStreamConfigRange> = dev.supported_input_configs()?.collect();
     let channels = ranges
         .iter()
@@ -257,9 +351,8 @@ fn open_cpal(dev: &cpal::Device, config: &InputConfig) -> Result<InputStream> {
         sample_rate: rate,
         buffer_size,
     };
-    let meters = Arc::new(Meters::new(usize::from(channels)));
-    let stats = Arc::new(StreamStats::default());
-    let processor = InputProcessor::new(usize::from(channels), meters.clone(), stats.clone());
+    let (processor, meters, stats, consumer) =
+        make_processor(usize::from(channels), rate, ring_seconds);
     let format = range.sample_format();
     let stream = match format {
         cpal::SampleFormat::F32 => build::<f32>(dev, stream_config, processor, &stats),
@@ -272,16 +365,19 @@ fn open_cpal(dev: &cpal::Device, config: &InputConfig) -> Result<InputStream> {
         ))),
     }?;
     stream.play()?;
-    Ok(InputStream {
-        meters,
-        stats,
-        channels,
-        sample_rate: rate,
-        buffer_frames: config.buffer_frames,
-        sample_format: format.to_string(),
-        errors_logged: 0,
-        kind: StreamKind::Cpal(stream),
-    })
+    Ok((
+        InputStream {
+            meters,
+            stats,
+            channels,
+            sample_rate: rate,
+            buffer_frames: config.buffer_frames,
+            sample_format: format.to_string(),
+            errors_logged: 0,
+            kind: StreamKind::Cpal(stream),
+        },
+        consumer,
+    ))
 }
 
 fn build<T>(
@@ -309,7 +405,11 @@ where
 }
 
 #[cfg(feature = "fake-device")]
-fn open_fake(fake: &crate::fake::FakeConfig, config: &InputConfig) -> Result<InputStream> {
+fn open_fake(
+    fake: &crate::fake::FakeConfig,
+    config: &InputConfig,
+    ring_seconds: Option<f64>,
+) -> Result<(InputStream, Option<CaptureConsumer>)> {
     use crate::fake::{FakeSource, FakeSpeed, FakeThread};
     let mut cfg = fake.clone();
     if let Some(r) = config.sample_rate {
@@ -324,9 +424,8 @@ fn open_fake(fake: &crate::fake::FakeConfig, config: &InputConfig) -> Result<Inp
         ));
     }
     let channels = usize::from(cfg.channels);
-    let meters = Arc::new(Meters::new(channels));
-    let stats = Arc::new(StreamStats::default());
-    let processor = InputProcessor::new(channels, meters.clone(), stats.clone());
+    let (processor, meters, stats, consumer) =
+        make_processor(channels, cfg.sample_rate, ring_seconds);
     let kind = if cfg.speed == FakeSpeed::Manual {
         StreamKind::FakeManual(Box::new((FakeSource::new(&cfg), processor)))
     } else {
@@ -335,16 +434,19 @@ fn open_fake(fake: &crate::fake::FakeConfig, config: &InputConfig) -> Result<Inp
                 .map_err(|e| EngineError::Backend(format!("fake device thread: {e}")))?,
         )
     };
-    Ok(InputStream {
-        meters,
-        stats,
-        channels: cfg.channels,
-        sample_rate: cfg.sample_rate,
-        buffer_frames: Some(cfg.buffer_frames),
-        sample_format: "f32".into(),
-        errors_logged: 0,
-        kind,
-    })
+    Ok((
+        InputStream {
+            meters,
+            stats,
+            channels: cfg.channels,
+            sample_rate: cfg.sample_rate,
+            buffer_frames: Some(cfg.buffer_frames),
+            sample_format: "f32".into(),
+            errors_logged: 0,
+            kind,
+        },
+        consumer,
+    ))
 }
 
 #[cfg(test)]
@@ -355,7 +457,7 @@ mod tests {
     fn processor(ch: usize) -> (InputProcessor, Arc<Meters>, Arc<StreamStats>) {
         let m = Arc::new(Meters::new(ch));
         let s = Arc::new(StreamStats::default());
-        (InputProcessor::new(ch, m.clone(), s.clone()), m, s)
+        (InputProcessor::new(ch, m.clone(), s.clone(), None), m, s)
     }
 
     #[test]

@@ -16,6 +16,9 @@ osmt-wav.workspace = true
 
 cpal.workspace = true
 assert_no_alloc.workspace = true
+rtrb.workspace = true
+crossbeam-channel.workspace = true
+fs4.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

@@ -1,0 +1,564 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Milestone 5 acceptance tests on the fake device: takes and gapless
+//! splices (FR-14, FR-23), exact markers (FR-10), FR-22, waveform peaks
+//! (FR-12), dropouts (NFR-03), disk guard (NFR-09), autosave (FR-13).
+
+// Test-only crate: helpers may unwrap (CLAUDE.md allows it in tests).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use osmt_core::{RecordingFolder, Session, ShowConfig, Take};
+use osmt_engine::*;
+use osmt_wav::peaks::{peaks_from_wav, read_peaks, Peak};
+use osmt_wav::WavReader;
+
+// Any allocation inside the audio callback aborts this test binary.
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+const B: u32 = 64; // frames per fake block
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "osmt-rec-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TestDir(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A show whose tracks are named T1… on the given channels, all armed.
+fn show(channels: &[u32]) -> ShowConfig {
+    let mut s = ShowConfig::new("test", channels.len()).unwrap();
+    for (i, &ch) in channels.iter().enumerate() {
+        let id = i as u32 + 1;
+        s.rename(id, &format!("T{id}")).unwrap();
+        s.set_channel(id, ch).unwrap();
+    }
+    s.arm_all(None);
+    s
+}
+
+fn fake(channels: u16, signal: FakeSignal, speed: FakeSpeed) -> Device {
+    Device::fake(FakeConfig {
+        channels,
+        buffer_frames: B,
+        signal,
+        speed,
+        ..FakeConfig::default()
+    })
+}
+
+fn manual(channels: u16) -> Device {
+    fake(channels, FakeSignal::Counter, FakeSpeed::Manual)
+}
+
+fn open(dev: &Device, opts: RecorderOptions) -> Recorder {
+    Recorder::open(dev, &InputConfig::default(), opts).unwrap()
+}
+
+fn folder(dir: &TestDir) -> RecordingFolder {
+    RecordingFolder::create(dir.0.join("rec")).unwrap()
+}
+
+/// Reads one track's samples of a take.
+fn read_track(folder: &RecordingFolder, take: &Take, track_id: u32) -> Vec<f32> {
+    let f = take.files.iter().find(|f| f.track_id == track_id).unwrap();
+    let path = folder.root().join(&take.folder).join(&f.file);
+    let mut r = WavReader::open(&path).unwrap();
+    let mut out = vec![0.0; r.info().num_samples as usize];
+    assert_eq!(r.read_f32(&mut out).unwrap(), out.len());
+    out
+}
+
+/// Asserts that `samples` are the Counter signal of `channel` starting at
+/// device frame `first`.
+fn assert_counter(samples: &[f32], channel: u16, first: u64) {
+    for (i, &s) in samples.iter().enumerate() {
+        let frame = first + i as u64;
+        assert_eq!(
+            decode_counter(s),
+            Some((channel, (frame % 32_768) as u32)),
+            "channel {channel}, sample {i} (device frame {frame})"
+        );
+    }
+}
+
+fn wait_event(
+    rec: &Recorder,
+    timeout: Duration,
+    pred: impl Fn(&RecorderEvent) -> bool,
+) -> RecorderEvent {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rec.events().recv_timeout(left) {
+            Ok(e) if pred(&e) => return e,
+            Ok(_) => {}
+            Err(_) => panic!("timed out waiting for an event"),
+        }
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+// ------------------------------------------------------------------- takes
+
+#[test]
+fn record_and_splice_on_exact_frames() {
+    let dir = TestDir::new("exact");
+    let folder = folder(&dir);
+    let mut rec = open(&manual(4), RecorderOptions::default());
+    rec.input_mut().step(10).unwrap(); // 640 frames of monitoring, not recorded
+    let session = Session::new(show(&[1, 2, 3, 4]), None);
+    assert_eq!(rec.record(folder.clone(), session).unwrap(), 1);
+    rec.input_mut().step(100).unwrap();
+    rec.splice().unwrap();
+    rec.input_mut().step(50).unwrap();
+    let s = rec.stop().unwrap();
+
+    assert_eq!(s.takes.len(), 2);
+    let (t1, t2) = (&s.takes[0], &s.takes[1]);
+    assert_eq!(
+        (t1.id, t1.start_sample, t1.length_samples, t1.spliced),
+        (1, 0, 6400, false)
+    );
+    assert_eq!(
+        (t2.id, t2.start_sample, t2.length_samples, t2.spliced),
+        (2, 6400, 3200, true)
+    );
+    for ch in 1..=4u16 {
+        let id = u32::from(ch);
+        assert_counter(&read_track(&folder, t1, id), ch, 640);
+        assert_counter(&read_track(&folder, t2, id), ch, 640 + 6400);
+    }
+    // The second take's bext carries its real start (pre-opened, then updated).
+    let f = &t2.files[0];
+    let info = WavReader::open(folder.root().join(&t2.folder).join(&f.file))
+        .unwrap()
+        .info()
+        .clone();
+    let bext = info.bext.unwrap();
+    assert_eq!(bext.time_reference, 6400);
+    assert_eq!(bext.description, "T1 - take 002");
+    assert_eq!(rec.input().stats().dropped_frames(), 0);
+}
+
+#[test]
+fn ten_splices_under_load_lose_zero_samples() {
+    let dir = TestDir::new("load");
+    let folder = folder(&dir);
+    let channels: Vec<u32> = (1..=64).collect();
+    let dev = fake(64, FakeSignal::Counter, FakeSpeed::Unthrottled);
+    let rec = open(&dev, RecorderOptions::default());
+    rec.record(folder.clone(), Session::new(show(&channels), None))
+        .unwrap();
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(25));
+        rec.splice().unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(25));
+    let s = rec.stop().unwrap();
+
+    assert_eq!(s.takes.len(), 11);
+    assert_eq!(rec.input().stats().dropped_frames(), 0);
+    let total: u64 = s.takes.iter().map(|t| t.length_samples).sum();
+    assert!(total > 10_000, "only {total} frames recorded");
+    // Takes line up end to end.
+    for w in s.takes.windows(2) {
+        assert_eq!(w[1].start_sample, w[0].start_sample + w[0].length_samples);
+        assert!(w[1].spliced);
+    }
+    // Concatenating each track's takes reproduces the source exactly.
+    for ch in [1u16, 2, 33, 63, 64] {
+        let all: Vec<f32> = s
+            .takes
+            .iter()
+            .flat_map(|t| read_track(&folder, t, u32::from(ch)))
+            .collect();
+        assert_eq!(all.len() as u64, total);
+        let (_, first) = decode_counter(all[0]).unwrap();
+        assert_counter(&all, ch, u64::from(first));
+    }
+}
+
+#[test]
+fn takes_shared_by_newly_armed_tracks() {
+    // SPEC: Kick and Snare record 001 and 002; then Vocal and Bass are armed;
+    // all four record 003.
+    let dir = TestDir::new("shared");
+    let folder = folder(&dir);
+    let mut rec = open(&manual(4), RecorderOptions::default());
+    let mut sh = show(&[1, 2, 3, 4]);
+    sh.rename_from_list("Kick\nSnare\nVocal\nBass");
+    sh.disarm_all();
+    sh.set_armed(1, true, Some(4)).unwrap();
+    sh.set_armed(2, true, Some(4)).unwrap();
+
+    rec.record(folder.clone(), Session::new(sh, None)).unwrap();
+    rec.input_mut().step(5).unwrap();
+    rec.splice().unwrap();
+    rec.input_mut().step(5).unwrap();
+    let mut s = rec.stop().unwrap();
+    assert_eq!(
+        s.takes.iter().map(|t| t.files.len()).collect::<Vec<_>>(),
+        [2, 2]
+    );
+
+    s.show.arm_all(Some(4));
+    rec.input_mut().step(3).unwrap();
+    assert_eq!(rec.record(folder.clone(), s).unwrap(), 3);
+    rec.input_mut().step(5).unwrap();
+    let s = rec.stop().unwrap();
+    let t3 = s.take(3).unwrap();
+    let mut files: Vec<&str> = t3.files.iter().map(|f| f.file.as_str()).collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "Bass_003.wav",
+            "Kick_003.wav",
+            "Snare_003.wav",
+            "Vocal_003.wav"
+        ]
+    );
+    // Stop + record continues the timeline end to end.
+    assert_eq!(t3.start_sample, 640);
+    assert_eq!(names(&folder.audio_dir()), ["T001", "T002", "T003"]);
+}
+
+#[test]
+fn fr22_tracks_above_device_channels_are_skipped() {
+    let dir = TestDir::new("fr22");
+    let folder = folder(&dir);
+    let mut rec = open(&manual(32), RecorderOptions::default());
+    rec.record(folder.clone(), Session::new(show(&[1, 2, 33]), None))
+        .unwrap();
+    rec.input_mut().step(4).unwrap();
+    let s = rec.stop().unwrap();
+    let ids: Vec<u32> = s.takes[0].files.iter().map(|f| f.track_id).collect();
+    assert_eq!(ids, [1, 2]);
+    assert_eq!(s.show.track(3).unwrap().channel, 33);
+    assert_counter(&read_track(&folder, &s.takes[0], 2), 2, 0);
+}
+
+#[test]
+fn nothing_to_record_and_stop_when_idle_are_errors() {
+    let dir = TestDir::new("errors");
+    let folder = folder(&dir);
+    let rec = open(&manual(2), RecorderOptions::default());
+    let mut sh = show(&[1, 2]);
+    sh.disarm_all();
+    assert!(matches!(
+        rec.record(folder.clone(), Session::new(sh, None)),
+        Err(EngineError::NothingToRecord)
+    ));
+    assert!(matches!(rec.stop(), Err(EngineError::NotRecording)));
+    assert!(names(&folder.audio_dir()).is_empty(), "no take was claimed");
+}
+
+// ----------------------------------------------------------------- markers
+
+#[test]
+fn markers_land_on_exact_frames_across_a_splice() {
+    let dir = TestDir::new("markers");
+    let folder = folder(&dir);
+    let mut rec = open(&manual(2), RecorderOptions::default());
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    rec.input_mut().step(10).unwrap();
+    rec.add_marker("Song 1").unwrap(); // frame 640, take 1
+    rec.input_mut().step(10).unwrap();
+    rec.splice().unwrap(); // frame 1280
+    rec.input_mut().step(5).unwrap();
+    rec.add_marker("Song 2").unwrap(); // frame 1600 = take 2 + 320
+    rec.input_mut().step(5).unwrap();
+    let s = rec.stop().unwrap();
+
+    let m: Vec<(u32, u64, &str)> = s
+        .markers
+        .iter()
+        .map(|m| (m.take, m.position_samples, m.name.as_str()))
+        .collect();
+    assert_eq!(m, [(1, 640, "Song 1"), (2, 320, "Song 2")]);
+    assert_eq!(s.marker_timeline_position(&s.markers[1]), Some(1600));
+    // Also in each take's WAV cue chunk.
+    for (take, pos, name) in [(&s.takes[0], 640, "Song 1"), (&s.takes[1], 320, "Song 2")] {
+        for f in &take.files {
+            let info = WavReader::open(folder.root().join(&take.folder).join(&f.file))
+                .unwrap()
+                .info()
+                .clone();
+            assert_eq!(info.markers.len(), 1);
+            assert_eq!(
+                (info.markers[0].position, info.markers[0].label.as_str()),
+                (pos, name)
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------- auto-splice
+
+#[test]
+fn auto_splice_every_n_minutes() {
+    let dir = TestDir::new("auto");
+    let folder = folder(&dir);
+    let opts = RecorderOptions {
+        auto_splice: AutoSplice {
+            every_minutes: Some(0.01), // 0.6 s = 28 800 frames at 48 kHz
+            every_gb: None,
+        },
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&manual(2), opts);
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    rec.input_mut().step(1000).unwrap(); // 64 000 frames
+    let s = rec.stop().unwrap();
+    let lens: Vec<u64> = s.takes.iter().map(|t| t.length_samples).collect();
+    assert_eq!(lens, [28_800, 28_800, 6_400]);
+    assert_counter(&read_track(&folder, &s.takes[1], 1), 1, 28_800);
+}
+
+#[test]
+fn auto_splice_by_file_size() {
+    let dir = TestDir::new("autogb");
+    let folder = folder(&dir);
+    let opts = RecorderOptions {
+        auto_splice: AutoSplice {
+            every_minutes: None,
+            every_gb: Some(30_000.0 / 1e9), // 30 kB of pcm24 = 10 000 samples
+        },
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&manual(1), opts);
+    rec.record(folder.clone(), Session::new(show(&[1]), None))
+        .unwrap();
+    rec.input_mut().step(500).unwrap(); // 32 000 frames
+    let s = rec.stop().unwrap();
+    let lens: Vec<u64> = s.takes.iter().map(|t| t.length_samples).collect();
+    assert_eq!(lens, [10_000, 10_000, 10_000, 2_000]);
+}
+
+// -------------------------------------------------------------------- peaks
+
+#[test]
+fn streamed_peaks_equal_peaks_rebuilt_from_the_wavs() {
+    let dir = TestDir::new("peaks");
+    let folder = folder(&dir);
+    let dev = fake(2, FakeSignal::Sine { amplitude: 0.8 }, FakeSpeed::Manual);
+    let mut rec = open(&dev, RecorderOptions::default());
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    rec.input_mut().step(150).unwrap(); // 9600 frames
+    rec.splice().unwrap();
+    rec.input_mut().step(33).unwrap(); // 2112 frames: partial last peak
+    let s = rec.stop().unwrap();
+
+    let mut streamed: std::collections::HashMap<(u32, u32), Vec<Peak>> = Default::default();
+    for e in rec.events().try_iter() {
+        if let RecorderEvent::Peaks {
+            take,
+            track_id,
+            first,
+            peaks,
+        } = e
+        {
+            let v = streamed.entry((take, track_id)).or_default();
+            assert_eq!(v.len() as u64, first, "peak events arrive in order");
+            v.extend(peaks);
+        }
+    }
+    for take in &s.takes {
+        for f in &take.files {
+            let wav = folder.root().join(&take.folder).join(&f.file);
+            let rebuilt = peaks_from_wav(&wav).unwrap();
+            let cached =
+                read_peaks(folder.peaks_path(take.id, &f.file), take.length_samples).unwrap();
+            assert_eq!(
+                cached, rebuilt,
+                "peak file, take {} track {}",
+                take.id, f.track_id
+            );
+            assert_eq!(streamed[&(take.id, f.track_id)], rebuilt.peaks, "events");
+        }
+    }
+    assert_eq!(names(&folder.peaks_dir()), ["T001", "T002"]);
+}
+
+// ------------------------------------------------------------------ dropouts
+
+#[test]
+fn dropout_is_filled_with_silence_at_the_exact_frame() {
+    let dir = TestDir::new("dropout");
+    let folder = folder(&dir);
+    let opts = RecorderOptions {
+        ring_seconds: 0.01, // 480 frames: holds 7 blocks of 64
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&manual(4), opts);
+    rec.record(folder.clone(), Session::new(show(&[1, 2, 3, 4]), None))
+        .unwrap();
+    rec.set_writer_paused(true).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    rec.input_mut().step(20).unwrap(); // 7 fit, 13 dropped
+    assert_eq!(rec.input().stats().dropped_frames(), 13 * 64);
+    assert_eq!(rec.input().stats().dropouts(), 13);
+    rec.set_writer_paused(false).unwrap();
+    // Wait until the writer has filled every gap, so the ring is empty again.
+    let mut filled = 0;
+    while filled < 13 * 64 {
+        if let RecorderEvent::Dropout { frames } = wait_event(&rec, Duration::from_secs(10), |e| {
+            matches!(e, RecorderEvent::Dropout { .. })
+        }) {
+            filled += frames;
+        }
+    }
+    // The ring is empty again; 5 blocks fit (the ring holds 7).
+    rec.input_mut().step(5).unwrap();
+    let s = rec.stop().unwrap();
+    assert_eq!(
+        rec.input().stats().dropped_frames(),
+        13 * 64,
+        "no further drops"
+    );
+
+    let t = &s.takes[0];
+    assert_eq!(t.length_samples, 25 * 64, "timeline length kept");
+    for ch in 1..=4u16 {
+        let x = read_track(&folder, t, u32::from(ch));
+        assert_counter(&x[..448], ch, 0);
+        assert!(x[448..1280].iter().all(|&v| v == 0.0), "gap is silence");
+        assert_counter(&x[1280..], ch, 1280);
+    }
+}
+
+// ------------------------------------------------------------- disk / files
+
+#[test]
+fn disk_nearly_full_stops_cleanly() {
+    let dir = TestDir::new("disk");
+    let folder = folder(&dir);
+    let opts = RecorderOptions {
+        free_space: Arc::new(|_: &Path| Ok(100 * 1024 * 1024)), // below the 512 MB floor
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&manual(2), opts);
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    rec.input_mut().step(10).unwrap();
+    let low = wait_event(&rec, Duration::from_secs(10), |e| {
+        matches!(e, RecorderEvent::DiskLow { .. })
+    });
+    assert!(matches!(low, RecorderEvent::DiskLow { seconds_left } if seconds_left < 1800.0));
+    let stopped = wait_event(&rec, Duration::from_secs(10), |e| {
+        matches!(e, RecorderEvent::Stopped { .. })
+    });
+    let RecorderEvent::Stopped { session, reason } = stopped else {
+        unreachable!()
+    };
+    assert_eq!(reason, StopReason::DiskFull);
+    // Files and session are complete and readable.
+    let saved = folder.load_session().unwrap();
+    assert_eq!(saved, *session);
+    let x = read_track(&folder, &saved.takes[0], 1);
+    assert_eq!(x.len() as u64, saved.takes[0].length_samples);
+    assert!(matches!(rec.stop(), Err(EngineError::NotRecording)));
+}
+
+#[test]
+fn disk_warning_only_keeps_recording() {
+    let dir = TestDir::new("diskwarn");
+    let folder = folder(&dir);
+    // 2 tracks × 3 bytes × 48 kHz = 288 kB/s; 200 MB ≈ 11.6 min: warn, no stop.
+    let opts = RecorderOptions {
+        free_space: Arc::new(|_: &Path| Ok(200_000_000)),
+        disk_stop_bytes: 0,
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&manual(2), opts);
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    rec.input_mut().step(10).unwrap();
+    wait_event(&rec, Duration::from_secs(10), |e| {
+        matches!(e, RecorderEvent::DiskLow { .. })
+    });
+    rec.input_mut().step(10).unwrap();
+    let s = rec.stop().unwrap();
+    assert_eq!(s.takes[0].length_samples, 1280);
+}
+
+#[test]
+fn autosave_while_recording_and_unused_take_removed_on_stop() {
+    let dir = TestDir::new("autosave");
+    let folder = folder(&dir);
+    let opts = RecorderOptions {
+        autosave_interval: Duration::from_millis(1),
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&manual(2), opts);
+    rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+        .unwrap();
+    // session.json exists from the first take on; the next take is pre-opened.
+    assert_eq!(folder.load_session().unwrap().takes.len(), 1);
+    assert_eq!(names(&folder.audio_dir()), ["T001", "T002"]);
+    rec.input_mut().step(10).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while folder
+        .load_autosave()
+        .ok()
+        .flatten()
+        .is_none_or(|s| s.takes[0].length_samples == 0)
+    {
+        assert!(Instant::now() < deadline, "no autosave with progress");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let s = rec.stop().unwrap();
+    // The unused pre-opened take is gone; the clean stop removed the autosave.
+    assert_eq!(names(&folder.audio_dir()), ["T001"]);
+    assert_eq!(names(&folder.peaks_dir()), ["T001"]);
+    assert_eq!(folder.load_autosave().unwrap(), None);
+    assert_eq!(folder.load_session().unwrap(), s);
+}
+
+#[test]
+fn dropping_the_recorder_finishes_the_recording() {
+    let dir = TestDir::new("drop");
+    let folder = folder(&dir);
+    {
+        let mut rec = open(&manual(2), RecorderOptions::default());
+        rec.record(folder.clone(), Session::new(show(&[1, 2]), None))
+            .unwrap();
+        rec.input_mut().step(7).unwrap();
+    }
+    let s = folder.load_session().unwrap();
+    assert_eq!(s.takes[0].length_samples, 7 * 64);
+    assert_counter(&read_track(&folder, &s.takes[0], 2), 2, 0);
+    assert_eq!(names(&folder.audio_dir()), ["T001"]);
+}

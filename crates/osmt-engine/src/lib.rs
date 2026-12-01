@@ -2,17 +2,23 @@
 
 //! Real-time audio engine for Open Soundcheck MT.
 //!
-//! Milestone 4 scope: host/device discovery (FR-01, FR-02), input streams
-//! with lock-free peak meters (FR-11, NFR-01), and a deterministic fake
-//! device for tests (`fake-device` feature). Recording, splicing and playback
-//! come in later milestones. Front ends use only this public API.
+//! - Host/device discovery (FR-01, FR-02).
+//! - Input streams with lock-free peak meters (FR-11, NFR-01).
+//! - [`Recorder`]: capture ring, disk writer thread, takes, gapless splice,
+//!   markers, waveform peaks, disk-space guard (FR-05, FR-10, FR-12, FR-14,
+//!   FR-23, NFR-03, NFR-04, NFR-09).
+//! - A deterministic fake device for tests (`fake-device` feature).
+//!
+//! Playback comes in Milestone 6. Front ends use only this public API.
 
+mod capture;
 mod device;
 mod error;
 #[cfg(feature = "fake-device")]
 mod fake;
 mod input;
 mod meters;
+mod recorder;
 
 #[cfg(all(windows, feature = "asio"))]
 pub use device::asio_has_drivers;
@@ -28,6 +34,10 @@ pub use fake::{
 };
 pub use input::{open_input, InputConfig, InputStream, StreamStats};
 pub use meters::{to_db, MeterReader, MeterValue, Meters, CLIP_LEVEL, MIN_DB};
+pub use recorder::{
+    AutoSplice, FreeSpaceFn, Recorder, RecorderEvent, RecorderOptions, StopReason,
+    DEFAULT_RING_SECONDS,
+};
 
 // Unit tests run the callback under assert_no_alloc; this makes any
 // allocation inside it abort the test binary.

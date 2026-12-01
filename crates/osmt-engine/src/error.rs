@@ -28,6 +28,34 @@ pub enum EngineError {
     /// An error from the audio backend (cpal).
     #[error("audio backend: {0}")]
     Backend(String),
+
+    /// File-system error on a path.
+    #[error("{0}: {1}")]
+    Io(std::path::PathBuf, std::io::Error),
+
+    /// Show/session model error (take allocation, saving the session).
+    #[error(transparent)]
+    Core(#[from] osmt_core::CoreError),
+
+    /// WAV or peak file error.
+    #[error(transparent)]
+    Wav(#[from] osmt_wav::WavError),
+
+    /// `record` while already recording.
+    #[error("already recording")]
+    AlreadyRecording,
+
+    /// `stop` while not recording.
+    #[error("not recording")]
+    NotRecording,
+
+    /// No track is armed and available on this device (FR-22).
+    #[error("no armed track is available on this device")]
+    NothingToRecord,
+
+    /// The disk writer thread is gone or did not answer.
+    #[error("disk writer thread is not responding")]
+    WriterGone,
 }
 
 impl From<cpal::Error> for EngineError {
