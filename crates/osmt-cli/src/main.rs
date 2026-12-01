@@ -2,11 +2,300 @@
 
 //! `osmt-cli`: headless front end for Open Soundcheck MT.
 //!
-//! Milestone 1 placeholder: prints the version and the compiled-in audio
-//! hosts. The `devices`, `meter`, `record` and `play` subcommands arrive in
-//! Milestones 4 to 6.
+//! - `osmt-cli devices`: list hosts and devices with channel counts and
+//!   sample rates (FR-01).
+//! - `osmt-cli meter`: a live text meter bridge for every input (FR-11).
+//!   `--host fake` runs it on the fake device, with no hardware.
 
-fn main() {
-    println!("osmt-cli {}", env!("CARGO_PKG_VERSION"));
-    println!("audio hosts: {}", osmt_engine::available_hosts().join(", "));
+use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use osmt_engine::{
+    default_host_name, list_devices, list_hosts, open_device, open_input, InputConfig, MeterReader,
+    MeterValue, MIN_DB,
+};
+
+// Debug builds: abort if the audio callback allocates (NFR-01). The callback
+// runs inside assert_no_alloc; this allocator enforces it.
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+#[derive(Parser)]
+#[command(
+    name = "osmt-cli",
+    version,
+    about = "Open Soundcheck MT command-line tool"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List audio hosts and devices.
+    Devices {
+        /// Only this host (e.g. ASIO, WASAPI, CoreAudio, ALSA, Fake).
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Show live input meters for every channel of a device.
+    Meter {
+        /// Host (default: ASIO if a driver is installed, else the system default).
+        #[arg(long)]
+        host: Option<String>,
+        /// Device index or name (default: the host's default input).
+        #[arg(long)]
+        device: Option<String>,
+        /// Sample rate in Hz (default: the device's).
+        #[arg(long)]
+        rate: Option<u32>,
+        /// Buffer size in frames (default: the driver's).
+        #[arg(long)]
+        buffer: Option<u32>,
+        /// Stop after this many seconds (default: run until Enter).
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Print one summary line per second instead of a redrawing bridge.
+        #[arg(long)]
+        plain: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
+    match Cli::parse().command {
+        Command::Devices { host } => devices(host.as_deref()),
+        Command::Meter {
+            host,
+            device,
+            rate,
+            buffer,
+            seconds,
+            plain,
+        } => meter(
+            host.as_deref(),
+            device.as_deref(),
+            InputConfig {
+                sample_rate: rate,
+                buffer_frames: buffer,
+            },
+            seconds.map(Duration::from_secs_f64),
+            plain || !std::io::stdout().is_terminal(),
+        ),
+    }
+}
+
+fn devices(only: Option<&str>) -> Result<()> {
+    let default = default_host_name();
+    for host in list_hosts() {
+        if only.is_some_and(|h| !h.eq_ignore_ascii_case(&host.name)) {
+            continue;
+        }
+        let mark = if host.is_default { " (default)" } else { "" };
+        println!("Host: {}{mark}", host.name);
+        match list_devices(&host.name) {
+            Ok(devs) if devs.is_empty() => println!("  (no devices)"),
+            Ok(devs) => {
+                for d in devs {
+                    let rates: Vec<String> = d.sample_rates.iter().map(u32::to_string).collect();
+                    println!(
+                        "  #{:<2} {}{}\n      in {:>3}  out {:>3}  rates {}  default {}",
+                        d.index,
+                        d.name,
+                        if d.is_default_input {
+                            "  [default input]"
+                        } else {
+                            ""
+                        },
+                        d.input_channels,
+                        d.output_channels,
+                        if rates.is_empty() {
+                            "-".into()
+                        } else {
+                            rates.join(", ")
+                        },
+                        d.default_sample_rate
+                            .map_or_else(|| "-".into(), |r| r.to_string()),
+                    );
+                }
+            }
+            Err(e) => println!("  error: {e}"),
+        }
+    }
+    if only.is_none() {
+        println!("\nDefault host: {default}");
+    }
+    Ok(())
+}
+
+fn meter(
+    host: Option<&str>,
+    device: Option<&str>,
+    config: InputConfig,
+    seconds: Option<Duration>,
+    plain: bool,
+) -> Result<()> {
+    let dev = open_device(host, device).context("opening device")?;
+    let mut stream = open_input(&dev, &config).context("opening input stream")?;
+    let channels = usize::from(stream.channels());
+    eprintln!(
+        "{} / {}: {} inputs, {} Hz, {} buffer, {}. {}",
+        dev.info.host,
+        dev.info.name,
+        channels,
+        stream.sample_rate(),
+        stream
+            .buffer_frames()
+            .map_or_else(|| "driver".into(), |n| format!("{n}-frame")),
+        stream.sample_format(),
+        if seconds.is_some() {
+            "Stopping after the set time."
+        } else {
+            "Press Enter to stop."
+        }
+    );
+
+    let stop = Arc::new(AtomicBool::new(false));
+    if seconds.is_none() {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::stdin().read_line(&mut line);
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+
+    let start = Instant::now();
+    let mut reader = MeterReader::new(channels);
+    let mut out = std::io::stdout().lock();
+    let mut drawn = false;
+    let mut last_plain = start;
+    let interval = Duration::from_millis(if plain { 100 } else { 50 });
+    while !stop.load(Ordering::Relaxed) && seconds.is_none_or(|s| start.elapsed() < s) {
+        std::thread::sleep(interval);
+        let values = reader.update(stream.meters(), Instant::now());
+        if plain {
+            if last_plain.elapsed() >= Duration::from_secs(1) {
+                last_plain = Instant::now();
+                writeln!(out, "{}", plain_line(values))?;
+            }
+        } else {
+            if drawn {
+                write!(out, "\x1b[{channels}A")?;
+            }
+            for (ch, v) in values.iter().enumerate() {
+                writeln!(out, "{}", bar_line(ch + 1, v))?;
+            }
+            drawn = true;
+        }
+        out.flush()?;
+        stream.poll_errors();
+    }
+    let stats = stream.stats();
+    eprintln!(
+        "Stopped: {} frames in {} callbacks, {} stream errors.",
+        stats.frames(),
+        stats.callbacks(),
+        stats.errors()
+    );
+    Ok(())
+}
+
+/// Width of the bar, covering -60..0 dBFS.
+const BAR: usize = 40;
+const BAR_RANGE_DB: f32 = 60.0;
+
+fn bar_line(ch: usize, v: &MeterValue) -> String {
+    let pos =
+        |db: f32| (((db + BAR_RANGE_DB) / BAR_RANGE_DB).clamp(0.0, 1.0) * BAR as f32) as usize;
+    let (level, hold) = (pos(v.level_db), pos(v.hold_db));
+    let bar: String = (0..BAR)
+        .map(|i| {
+            if i < level {
+                '#'
+            } else if i + 1 == hold && hold > 0 {
+                '|'
+            } else {
+                '.'
+            }
+        })
+        .collect();
+    format!(
+        "ch {ch:>3} [{bar}] {:>6} dB  hold {:>6}  {}\x1b[K",
+        fmt_db(v.level_db),
+        fmt_db(v.hold_db),
+        if v.clip { "CLIP" } else { "    " }
+    )
+}
+
+fn plain_line(values: &[MeterValue]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            format!(
+                "{}:{}{}",
+                i + 1,
+                fmt_db(v.hold_db),
+                if v.clip { "!" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn fmt_db(db: f32) -> String {
+    if db <= MIN_DB {
+        "-inf".into()
+    } else {
+        format!("{db:.1}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+        let cli = Cli::try_parse_from(["osmt-cli", "meter", "--host", "fake", "--seconds", "1.5"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Meter { seconds: Some(s), .. } if s == 1.5
+        ));
+    }
+
+    #[test]
+    fn bar_shows_level_hold_and_clip() {
+        let v = MeterValue {
+            level_db: -30.0,
+            hold_db: -15.0,
+            clip: true,
+        };
+        let line = bar_line(7, &v);
+        assert!(line.starts_with("ch   7 [####################"), "{line}");
+        assert_eq!(line.matches('#').count(), 20, "{line}");
+        assert_eq!(line.matches('|').count(), 1, "{line}");
+        assert!(line.contains("-30.0 dB"));
+        assert!(line.contains("CLIP"));
+
+        let silent = MeterValue {
+            level_db: MIN_DB,
+            hold_db: MIN_DB,
+            clip: false,
+        };
+        assert!(bar_line(1, &silent).contains("-inf"));
+        assert_eq!(plain_line(&[v, silent]), "1:-15.0! 2:-inf");
+    }
 }
