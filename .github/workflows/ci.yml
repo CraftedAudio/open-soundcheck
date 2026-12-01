@@ -105,3 +105,7 @@ jobs:
       - name: Fake-device meter smoke test
         shell: bash
         run: cargo run -p osmt-cli $OSMT_FEATURES -- meter --host fake --seconds 1 --plain
+
+      - name: Fake-device record smoke test
+        shell: bash
+        run: cargo run -p osmt-cli $OSMT_FEATURES -- record --show examples/demo.osmt --out target/ci-rec --host fake --seconds 2 < /dev/null

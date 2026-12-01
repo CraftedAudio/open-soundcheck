@@ -71,6 +71,15 @@ cargo run -p osmt-cli --features asio -- meter --host asio   # Windows, ASIO bui
 
 `meter` stops on Enter, or after `--seconds N`. `--plain` prints one line per second instead of a redrawing meter bridge.
 
+Record a show (see [`examples/demo.osmt`](examples/demo.osmt)) into a recording folder:
+
+```sh
+cargo run -p osmt-cli -- record --show examples/demo.osmt --out ./Recordings/test --host fake
+cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/2026-12-05 --device "Dante" --auto-splice-min 10
+```
+
+While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes.
+
 ### Checks run in CI
 
 ```sh
