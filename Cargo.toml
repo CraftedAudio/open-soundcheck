@@ -29,6 +29,13 @@ anyhow = "1.0.105"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
+# Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
+hound = "3.5.1"
+
+# The WAV writer is on the disk-writer hot path, and the RF64 test pushes
+# >4 GiB through it; keep it optimized even in debug/test builds.
+[profile.dev.package.osmt-wav]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "deny"

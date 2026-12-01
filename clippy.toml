@@ -1,0 +1,4 @@
+# unwrap()/expect() are banned outside tests and main setup (CLAUDE.md), so
+# the workspace lints warn on them; tests may use them freely.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

@@ -11,6 +11,10 @@ publish.workspace = true
 
 # Must never depend on cpal, egui or any audio/GUI crate (CLAUDE.md crate boundaries).
 [dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+hound.workspace = true
 
 [lints]
 workspace = true

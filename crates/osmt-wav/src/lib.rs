@@ -2,39 +2,32 @@
 
 //! Mono WAV / BWF / RF64 writer and reader for Open Soundcheck MT.
 //!
-//! Will provide 24-bit PCM and 32-bit float mono files with a BWF `bext`
-//! chunk, a reserved `JUNK` chunk for in-place RF64 promotion (NFR-05),
-//! periodic header rewrites (NFR-04) and `cue ` markers (FR-10).
-//! Implemented in Milestone 2.
+//! - 24-bit PCM (default) or 32-bit float, one mono file per track per take.
+//! - BWF `bext` chunk with a sample time reference so DAWs line files up.
+//! - A `JUNK` chunk reserved at creation and turned into `ds64` in place when
+//!   a file passes 4 GB (RF64, NFR-05).
+//! - Header sizes rewritten periodically so a crash leaves a playable file
+//!   (NFR-04).
+//! - Markers in `cue ` + `LIST/adtl` chunks (FR-10).
+//! - [`WavWriter::create_new`] never opens an existing file.
+//!
+//! This crate has no audio-device or GUI dependencies.
 
-/// Sample formats a recording can use (SPEC.md "Audio files").
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SampleFormat {
-    /// 24-bit integer PCM (the default).
-    #[default]
-    Pcm24,
-    /// 32-bit IEEE float.
-    F32,
-}
-
-impl SampleFormat {
-    /// Bytes used by one sample on disk.
-    pub const fn bytes_per_sample(self) -> u16 {
-        match self {
-            SampleFormat::Pcm24 => 3,
-            SampleFormat::F32 => 4,
-        }
-    }
-}
+mod bext;
+mod error;
+mod format;
+mod markers;
+mod reader;
+mod writer;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod test_util;
+#[cfg(test)]
+mod tests;
 
-    #[test]
-    fn default_is_pcm24() {
-        assert_eq!(SampleFormat::default(), SampleFormat::Pcm24);
-        assert_eq!(SampleFormat::Pcm24.bytes_per_sample(), 3);
-        assert_eq!(SampleFormat::F32.bytes_per_sample(), 4);
-    }
-}
+pub use bext::{utc_date_time, Bext, DEFAULT_ORIGINATOR};
+pub use error::{Result, WavError};
+pub use format::{f32_to_pcm24, pcm24_to_f32, SampleFormat, WavSpec, PCM24_MAX, PCM24_MIN};
+pub use markers::Marker;
+pub use reader::{WavInfo, WavReader};
+pub use writer::{WavSink, WavWriter, WriterOptions, DEFAULT_HEADER_INTERVAL};
