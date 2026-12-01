@@ -25,10 +25,11 @@ mod tests {
         assert!(!available_hosts().is_empty());
     }
 
-    /// FR-01: ASIO is required on Windows. This fails the Windows CI job if
-    /// the build was made without cpal's `asio` feature: `HostId::Asio` then
-    /// does not exist, so the test does not even compile.
-    #[cfg(windows)]
+    /// FR-01: ASIO is required on Windows. With the `asio` feature on, this
+    /// fails if the ASIO host is missing from the build. ASIO is temporarily
+    /// opt-in until Milestone 4 (docs/decisions.md); the gate then becomes
+    /// `cfg(windows)` again, so a build without ASIO does not compile its tests.
+    #[cfg(all(windows, feature = "asio"))]
     #[test]
     fn asio_host_compiled_in() {
         assert!(

@@ -14,16 +14,14 @@ publish.workspace = true
 osmt-core.workspace = true
 osmt-wav.workspace = true
 
-# ASIO is required on Windows (FR-01): every Windows build enables cpal's `asio`
-# feature. Needs LLVM/Clang (LIBCLANG_PATH) and the Steinberg ASIO SDK (CPAL_ASIO_DIR).
-[target.'cfg(windows)'.dependencies]
-cpal = { workspace = true, features = ["asio"] }
-
-[target.'cfg(not(windows))'.dependencies]
 cpal.workspace = true
 
 [features]
 default = []
+# ASIO host on Windows (FR-01). TEMPORARILY opt-in until Milestone 4, see
+# docs/decisions.md (2026-11-30); it will be made unconditional on Windows again.
+# Needs LLVM/Clang (LIBCLANG_PATH) and the Steinberg ASIO SDK (CPAL_ASIO_DIR).
+asio = ["cpal/asio"]
 # Deterministic test audio backend that can run faster than real time.
 # Implemented in Milestone 4; on in tests.
 fake-device = []

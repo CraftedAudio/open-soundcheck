@@ -8,6 +8,9 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # FR-01 requires ASIO on Windows. TEMPORARILY off until Milestone 4
+  # (docs/decisions.md, 2026-11-30). Set to "true" to build and test with ASIO.
+  OSMT_ASIO: "false"
 
 jobs:
   lint:
@@ -47,7 +50,7 @@ jobs:
       # FR-01: ASIO is required on Windows. LLVM/Clang for bindgen, plus the
       # Steinberg ASIO SDK via CPAL_ASIO_DIR. The SDK is never committed.
       - name: LLVM (libclang)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.OSMT_ASIO == 'true'
         shell: pwsh
         run: |
           $llvm = "C:\Program Files\LLVM\bin"
@@ -58,7 +61,7 @@ jobs:
           "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Steinberg ASIO SDK
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.OSMT_ASIO == 'true'
         shell: pwsh
         run: |
           $dest = Join-Path $env:RUNNER_TEMP "asio"
@@ -75,13 +78,25 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Cargo feature flags
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ] && [ "$OSMT_ASIO" = "true" ]; then
+            echo "OSMT_FEATURES=--features osmt-engine/asio" >> "$GITHUB_ENV"
+          else
+            echo "OSMT_FEATURES=" >> "$GITHUB_ENV"
+          fi
 
-      # On Windows this includes osmt-engine's `asio_host_compiled_in` test,
+      - name: cargo clippy
+        shell: bash
+        run: cargo clippy --workspace --all-targets $OSMT_FEATURES -- -D warnings
+
+      # With ASIO on, Windows runs osmt-engine's `asio_host_compiled_in` test,
       # which fails the job if the ASIO host is missing from the build.
       - name: cargo test
-        run: cargo test --workspace
+        shell: bash
+        run: cargo test --workspace $OSMT_FEATURES
 
       - name: Show compiled-in audio hosts
-        run: cargo run -p osmt-cli
+        shell: bash
+        run: cargo run -p osmt-cli $OSMT_FEATURES

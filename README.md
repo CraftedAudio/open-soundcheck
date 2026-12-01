@@ -52,7 +52,7 @@ sudo apt-get install libasound2-dev libjack-jackd2-dev
 
 ### Windows (ASIO)
 
-Every Windows build includes ASIO. To build it you need:
+ASIO is required for Windows releases. During early development it is temporarily opt-in, until Milestone 4 (see [`docs/decisions.md`](docs/decisions.md)). A plain `cargo build` on Windows gives WASAPI only. To build with ASIO, run `cargo build --workspace --features osmt-engine/asio`. For that you need:
 
 1. **LLVM/Clang** for bindgen. Install it from <https://github.com/llvm/llvm-project/releases> or with `winget install LLVM.LLVM`, then set `LIBCLANG_PATH`, e.g. `C:\Program Files\LLVM\bin`.
 2. **The Steinberg ASIO SDK.** Download it from <https://www.steinberg.net/asiosdk>, unzip it, and set `CPAL_ASIO_DIR` to the unzipped folder (the one containing `common\asio.h`). If `CPAL_ASIO_DIR` is not set, cpal's `asio-sys` build script tries to download the SDK itself.
