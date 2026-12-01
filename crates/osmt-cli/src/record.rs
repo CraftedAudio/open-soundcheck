@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `osmt-cli record`: record a show's armed tracks into a recording folder.
+//!
+//! While recording, type a line and press Enter:
+//! - `s` splices (new take, gapless, FR-23)
+//! - `m [name]` adds a marker (FR-10)
+//! - `stop` stops (typed in full: a small record-safe guard, FR-06)
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+use crossbeam_channel::{unbounded, Receiver};
+use osmt_core::{DeviceInfo, RecordingFolder, Session, ShowConfig};
+use osmt_engine::{
+    open_device, AutoSplice, InputConfig, Recorder, RecorderEvent, RecorderOptions, StopReason,
+};
+
+/// Arguments of `osmt-cli record`.
+pub struct RecordArgs {
+    pub show: PathBuf,
+    pub out: PathBuf,
+    pub host: Option<String>,
+    pub device: Option<String>,
+    pub buffer: Option<u32>,
+    pub seconds: Option<f64>,
+    pub auto_splice_min: Option<f64>,
+    pub auto_splice_gb: Option<f64>,
+}
+
+enum Input {
+    Splice,
+    Marker(String),
+    Stop,
+    Help(String),
+}
+
+fn read_stdin() -> Receiver<Input> {
+    let (tx, rx) = unbounded();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {
+            let t = line.trim();
+            let cmd = match t {
+                "s" | "splice" => Input::Splice,
+                "stop" => Input::Stop,
+                _ if t == "m" || t.starts_with("m ") => Input::Marker(t[1..].trim().to_owned()),
+                _ => Input::Help(t.to_owned()),
+            };
+            if tx.send(cmd).is_err() {
+                break;
+            }
+            line.clear();
+        }
+    });
+    rx
+}
+
+fn hms(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+}
+
+/// Like [`hms`] with tenths of a second, for take lengths.
+fn hms_tenths(seconds: f64) -> String {
+    let tenths = ((seconds.max(0.0) * 10.0) as u64) % 10;
+    format!("{}.{tenths}", hms(seconds))
+}
+
+pub fn record(args: RecordArgs) -> Result<()> {
+    let show = ShowConfig::load(&args.show)
+        .with_context(|| format!("loading show {}", args.show.display()))?;
+    let dev =
+        open_device(args.host.as_deref(), args.device.as_deref()).context("opening device")?;
+    let opts = RecorderOptions {
+        auto_splice: AutoSplice {
+            every_minutes: args.auto_splice_min,
+            every_gb: args.auto_splice_gb,
+        },
+        ..RecorderOptions::default()
+    };
+    let rec = Recorder::open(
+        &dev,
+        &InputConfig {
+            sample_rate: Some(show.sample_rate),
+            buffer_frames: args.buffer,
+        },
+        opts,
+    )
+    .context("opening input stream")?;
+    let channels = u32::from(rec.input().channels());
+
+    // New folder, or continue an existing recording folder with new takes.
+    let (folder, session) = if args.out.join(osmt_core::SESSION_FILE).exists() {
+        let folder = RecordingFolder::open(&args.out)?;
+        let mut session = folder.load_session().context("loading session.json")?;
+        eprintln!(
+            "Continuing {} ({} takes so far).",
+            args.out.display(),
+            session.takes.len()
+        );
+        session.show = show;
+        (folder, session)
+    } else {
+        let folder = RecordingFolder::create(&args.out)
+            .with_context(|| format!("creating {}", args.out.display()))?;
+        let device = DeviceInfo {
+            host: dev.info.host.clone(),
+            name: dev.info.name.clone(),
+            channels,
+        };
+        (folder, Session::new(show, Some(device)))
+    };
+
+    let sh = &session.show;
+    eprintln!(
+        "{} / {}: {} inputs at {} Hz. {} of {} tracks available.",
+        dev.info.host,
+        dev.info.name,
+        channels,
+        rec.input().sample_rate(),
+        sh.available_count(channels),
+        sh.track_count()
+    );
+    for t in sh.tracks().iter().filter(|t| !t.is_available(channels)) {
+        eprintln!(
+            "  unavailable: {} (channel {} > {channels})",
+            t.name, t.channel
+        );
+    }
+    for (ch, ids) in sh.duplicate_channels() {
+        eprintln!("  warning: channel {ch} is used by {} tracks", ids.len());
+    }
+    let armed = sh.recordable_tracks(channels).len();
+    if armed == 0 {
+        bail!("no armed track is available on this device");
+    }
+
+    let take = rec.record(folder.clone(), session)?;
+    eprintln!(
+        "Recording {armed} tracks into {}, take {take:03}. Type: s = splice, m [name] = marker, stop = stop.",
+        folder.root().display()
+    );
+
+    let input = read_stdin();
+    let start = Instant::now();
+    let mut last_status = Instant::now();
+    let mut current_take = take;
+    let mut seconds_left = None;
+    let mut markers = 0;
+    let session = loop {
+        if args
+            .seconds
+            .is_some_and(|s| start.elapsed().as_secs_f64() >= s)
+        {
+            break rec.stop()?;
+        }
+        match input.recv_timeout(Duration::from_millis(100)) {
+            Ok(Input::Splice) => rec.splice()?,
+            Ok(Input::Marker(name)) => {
+                markers += 1;
+                let name = if name.is_empty() {
+                    format!("Marker {markers}")
+                } else {
+                    name
+                };
+                rec.add_marker(name)?;
+            }
+            Ok(Input::Stop) => break rec.stop()?,
+            Ok(Input::Help(t)) => {
+                if !t.is_empty() {
+                    eprintln!("Unknown command \"{t}\". Type: s = splice, m [name] = marker, stop = stop.");
+                }
+            }
+            Err(_) => {}
+        }
+        let mut stopped = None;
+        for e in rec.events().try_iter() {
+            match e {
+                RecorderEvent::TakeStarted { take, spliced, .. } => {
+                    current_take = take;
+                    if spliced {
+                        eprintln!("Splice: now take {take:03}.");
+                    }
+                }
+                RecorderEvent::TakeFinished {
+                    take,
+                    length_samples,
+                } => eprintln!(
+                    "Take {take:03} closed: {}.",
+                    hms_tenths(length_samples as f64 / f64::from(rec.input().sample_rate()))
+                ),
+                RecorderEvent::MarkerAdded(m) => eprintln!(
+                    "Marker \"{}\" in take {:03} at sample {}.",
+                    m.name, m.take, m.position_samples
+                ),
+                RecorderEvent::Dropout { frames } => {
+                    eprintln!("DROPOUT: {frames} frames replaced by silence.");
+                }
+                RecorderEvent::DiskSpace {
+                    seconds_left: s, ..
+                } => seconds_left = Some(s),
+                RecorderEvent::DiskLow { seconds_left } => {
+                    eprintln!("WARNING: disk space low, {} left.", hms(seconds_left));
+                }
+                RecorderEvent::Error(msg) => eprintln!("ERROR: {msg}"),
+                RecorderEvent::Stopped { session, reason } => stopped = Some((session, reason)),
+                RecorderEvent::Peaks { .. } => {}
+            }
+        }
+        if let Some((session, reason)) = stopped {
+            if reason != StopReason::User {
+                eprintln!("Recording stopped: {reason:?}.");
+            }
+            break *session;
+        }
+        if last_status.elapsed() >= Duration::from_secs(1) {
+            last_status = Instant::now();
+            eprintln!(
+                "REC take {current_take:03}  {}  dropouts {}  disk {}",
+                hms(start.elapsed().as_secs_f64()),
+                rec.input().stats().dropouts(),
+                seconds_left.map_or_else(|| "?".into(), |s| format!("{} left", hms(s)))
+            );
+        }
+    };
+
+    let total: u64 = session.takes.iter().map(|t| t.length_samples).sum();
+    let dropped = rec.input().stats().dropped_frames();
+    eprintln!(
+        "Stopped. {} takes, {} recorded, {} markers, {} dropped frames.",
+        session.takes.len(),
+        hms(total as f64 / f64::from(rec.input().sample_rate())),
+        session.markers.len(),
+        dropped
+    );
+    for t in &session.takes {
+        eprintln!(
+            "  {}  {} files  {}",
+            t.folder,
+            t.files.len(),
+            hms_tenths(t.length_samples as f64 / f64::from(rec.input().sample_rate()))
+        );
+    }
+    if dropped > 0 {
+        bail!("{dropped} frames were dropped (replaced by silence)");
+    }
+    Ok(())
+}

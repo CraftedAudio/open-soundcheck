@@ -774,6 +774,8 @@ dependencies = [
  "anyhow",
  "assert_no_alloc",
  "clap",
+ "crossbeam-channel",
+ "osmt-core",
  "osmt-engine",
  "tracing",
  "tracing-subscriber",

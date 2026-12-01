@@ -1,0 +1,13 @@
+{
+  "format": "osmt-show",
+  "version": 1,
+  "name": "Demo",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [
+    { "id": 1, "name": "Kick In",   "channel": 1, "armed": true, "color": "#E5484D" },
+    { "id": 2, "name": "Snare Top", "channel": 2, "armed": true, "color": "#F76B15" },
+    { "id": 3, "name": "Bass DI",   "channel": 3, "armed": true, "color": "#46A758" },
+    { "id": 4, "name": "Vocal 1",   "channel": 4, "armed": true, "color": "#0090FF" }
+  ]
+}

@@ -6,8 +6,13 @@
 //!   sample rates (FR-01).
 //! - `osmt-cli meter`: a live text meter bridge for every input (FR-11).
 //!   `--host fake` runs it on the fake device, with no hardware.
+//! - `osmt-cli record`: record a show into a recording folder, with splice,
+//!   markers and auto-splice (FR-05, FR-10, FR-23).
+
+mod record;
 
 use std::io::{IsTerminal, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,6 +70,36 @@ enum Command {
         #[arg(long)]
         plain: bool,
     },
+    /// Record a show's armed tracks into a recording folder.
+    ///
+    /// While recording, type `s` + Enter to splice, `m [name]` + Enter for a
+    /// marker, `stop` + Enter to stop.
+    Record {
+        /// Show config (.osmt): tracks, names, channels, sample rate and format.
+        #[arg(long)]
+        show: PathBuf,
+        /// Recording folder (created if needed; an existing one gets new takes).
+        #[arg(long)]
+        out: PathBuf,
+        /// Host (default: ASIO if a driver is installed, else the system default).
+        #[arg(long)]
+        host: Option<String>,
+        /// Device index or name (default: the host's default input).
+        #[arg(long)]
+        device: Option<String>,
+        /// Buffer size in frames (default: the driver's).
+        #[arg(long)]
+        buffer: Option<u32>,
+        /// Stop after this many seconds.
+        #[arg(long)]
+        seconds: Option<f64>,
+        /// Auto-splice every N minutes.
+        #[arg(long)]
+        auto_splice_min: Option<f64>,
+        /// Auto-splice when files reach N GB.
+        #[arg(long)]
+        auto_splice_gb: Option<f64>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -90,6 +125,25 @@ fn main() -> Result<()> {
             seconds.map(Duration::from_secs_f64),
             plain || !std::io::stdout().is_terminal(),
         ),
+        Command::Record {
+            show,
+            out,
+            host,
+            device,
+            buffer,
+            seconds,
+            auto_splice_min,
+            auto_splice_gb,
+        } => record::record(record::RecordArgs {
+            show,
+            out,
+            host,
+            device,
+            buffer,
+            seconds,
+            auto_splice_min,
+            auto_splice_gb,
+        }),
     }
 }
 

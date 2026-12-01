@@ -16,6 +16,8 @@ path = "src/main.rs"
 [dependencies]
 # The fake device is enabled so `--host fake` works without hardware.
 osmt-engine = { workspace = true, features = ["fake-device"] }
+osmt-core.workspace = true
+crossbeam-channel.workspace = true
 anyhow.workspace = true
 assert_no_alloc.workspace = true
 clap.workspace = true
