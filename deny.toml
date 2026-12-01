@@ -26,6 +26,7 @@ allow = [
     "Apache-2.0 WITH LLVM-exception",
     "MIT",
     "MIT-0",
+    "BSD-1-Clause", # assert_no_alloc (named in SPEC); more permissive than BSD-2
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",

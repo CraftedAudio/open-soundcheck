@@ -16,6 +16,11 @@ path = "src/main.rs"
 # eframe/egui are added in Milestone 7 (see docs/decisions.md).
 [dependencies]
 osmt-engine.workspace = true
+assert_no_alloc.workspace = true
+
+[features]
+# Pass through: `cargo build -p osmt-app --features asio` (temporarily opt-in).
+asio = ["osmt-engine/asio"]
 
 [lints]
 workspace = true

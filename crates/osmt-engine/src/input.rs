@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Input streams: the audio callback and its real-time-safe processing.
+//!
+//! The callback (NFR-01) only reads the device's block, updates per-channel
+//! peak atomics and counters. It never allocates, locks, logs or does I/O;
+//! in debug builds and tests it runs inside `assert_no_alloc`, so a binary
+//! that installs `assert_no_alloc::AllocDisabler` aborts on any allocation.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+
+use crate::device::{Device, DeviceInner};
+use crate::error::{EngineError, Result};
+use crate::meters::Meters;
+
+/// Requested input settings. `None` uses the device default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputConfig {
+    /// Sample rate in Hz (FR-02: 44.1, 48 or 96 kHz).
+    pub sample_rate: Option<u32>,
+    /// Buffer size in frames. `None` keeps the driver's own setting, which is
+    /// what ASIO drivers expect (FR-01).
+    pub buffer_frames: Option<u32>,
+}
+
+/// Counters written by the audio callback.
+#[derive(Debug, Default)]
+pub struct StreamStats {
+    frames: AtomicU64,
+    callbacks: AtomicU64,
+    errors: AtomicU64,
+}
+
+impl StreamStats {
+    /// Frames processed so far.
+    pub fn frames(&self) -> u64 {
+        self.frames.load(Ordering::Relaxed)
+    }
+
+    /// Callbacks so far.
+    pub fn callbacks(&self) -> u64 {
+        self.callbacks.load(Ordering::Relaxed)
+    }
+
+    /// Stream errors reported by the backend so far.
+    pub fn errors(&self) -> u64 {
+        self.errors.load(Ordering::Relaxed)
+    }
+}
+
+/// Real-time input processing shared by cpal streams and the fake device.
+#[derive(Debug)]
+pub(crate) struct InputProcessor {
+    meters: Arc<Meters>,
+    stats: Arc<StreamStats>,
+    channels: usize,
+    block_peaks: Box<[f32]>,
+}
+
+impl InputProcessor {
+    pub(crate) fn new(channels: usize, meters: Arc<Meters>, stats: Arc<StreamStats>) -> Self {
+        InputProcessor {
+            meters,
+            stats,
+            channels: channels.max(1),
+            block_peaks: vec![0.0; channels.max(1)].into_boxed_slice(),
+        }
+    }
+
+    /// Processes one interleaved block. Real-time safe.
+    #[inline]
+    pub(crate) fn process<T: Copy>(&mut self, data: &[T], to_f32: impl Fn(T) -> f32) {
+        assert_no_alloc::assert_no_alloc(|| self.process_block(data, &to_f32));
+    }
+
+    fn process_block<T: Copy>(&mut self, data: &[T], to_f32: &impl Fn(T) -> f32) {
+        self.block_peaks.fill(0.0);
+        let mut frames = 0u64;
+        for frame in data.chunks_exact(self.channels) {
+            for (p, &s) in self.block_peaks.iter_mut().zip(frame) {
+                let a = to_f32(s).abs();
+                if a > *p {
+                    *p = a;
+                }
+            }
+            frames += 1;
+        }
+        for (ch, &p) in self.block_peaks.iter().enumerate() {
+            self.meters.record(ch, p);
+        }
+        self.stats.frames.fetch_add(frames, Ordering::Relaxed);
+        self.stats.callbacks.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// The running stream. The handles are never read: holding them keeps the
+/// stream running, and dropping them stops it.
+#[allow(dead_code)]
+enum StreamKind {
+    Cpal(cpal::Stream),
+    #[cfg(feature = "fake-device")]
+    FakeThread(crate::fake::FakeThread),
+    #[cfg(feature = "fake-device")]
+    FakeManual(Box<(crate::fake::FakeSource, InputProcessor)>),
+}
+
+/// A running input stream on all of a device's input channels.
+/// Stops when dropped.
+pub struct InputStream {
+    meters: Arc<Meters>,
+    stats: Arc<StreamStats>,
+    channels: u16,
+    sample_rate: u32,
+    buffer_frames: Option<u32>,
+    sample_format: String,
+    errors_logged: u64,
+    kind: StreamKind,
+}
+
+impl std::fmt::Debug for InputStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InputStream")
+            .field("channels", &self.channels)
+            .field("sample_rate", &self.sample_rate)
+            .field("buffer_frames", &self.buffer_frames)
+            .field("sample_format", &self.sample_format)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InputStream {
+    /// Per-channel meters (index 0 = channel 1).
+    pub fn meters(&self) -> &Arc<Meters> {
+        &self.meters
+    }
+
+    /// Callback counters.
+    pub fn stats(&self) -> &Arc<StreamStats> {
+        &self.stats
+    }
+
+    /// Number of input channels.
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Sample rate in Hz.
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// Buffer size in frames if fixed, `None` if the driver decides.
+    pub fn buffer_frames(&self) -> Option<u32> {
+        self.buffer_frames
+    }
+
+    /// The device's native sample format, e.g. "f32" or "i32".
+    pub fn sample_format(&self) -> &str {
+        &self.sample_format
+    }
+
+    /// Logs stream errors reported since the last call (from this non-real-time
+    /// thread) and returns the total count.
+    pub fn poll_errors(&mut self) -> u64 {
+        let total = self.stats.errors();
+        if total > self.errors_logged {
+            tracing::warn!(
+                new = total - self.errors_logged,
+                total,
+                "audio input stream reported errors"
+            );
+            self.errors_logged = total;
+        }
+        total
+    }
+
+    /// Produces `blocks` blocks on a fake device opened with
+    /// [`FakeSpeed::Manual`](crate::FakeSpeed::Manual).
+    pub fn step(&mut self, blocks: usize) -> Result<()> {
+        match &mut self.kind {
+            #[cfg(feature = "fake-device")]
+            StreamKind::FakeManual(state) => {
+                let (source, processor) = &mut **state;
+                for _ in 0..blocks {
+                    processor.process(source.next_block(), |s| s);
+                }
+                Ok(())
+            }
+            _ => {
+                let _ = blocks;
+                Err(EngineError::NotSteppable)
+            }
+        }
+    }
+}
+
+/// Input sample formats we accept, in order of preference.
+const PREFERRED_FORMATS: [cpal::SampleFormat; 5] = [
+    cpal::SampleFormat::F32,
+    cpal::SampleFormat::I32,
+    cpal::SampleFormat::I24,
+    cpal::SampleFormat::I16,
+    cpal::SampleFormat::F64,
+];
+
+/// Opens and starts an input stream on all of `device`'s input channels.
+pub fn open_input(device: &Device, config: &InputConfig) -> Result<InputStream> {
+    match &device.inner {
+        DeviceInner::Cpal(dev) => open_cpal(dev, config),
+        #[cfg(feature = "fake-device")]
+        DeviceInner::Fake(fake) => open_fake(fake, config),
+    }
+}
+
+fn open_cpal(dev: &cpal::Device, config: &InputConfig) -> Result<InputStream> {
+    let ranges: Vec<cpal::SupportedStreamConfigRange> = dev.supported_input_configs()?.collect();
+    let channels = ranges
+        .iter()
+        .map(|r| r.channels())
+        .max()
+        .ok_or_else(|| EngineError::UnsupportedConfig("device has no inputs".into()))?;
+    let rate = match config.sample_rate {
+        Some(r) => r,
+        None => dev.default_input_config()?.sample_rate(),
+    };
+    let range = PREFERRED_FORMATS
+        .iter()
+        .find_map(|fmt| {
+            ranges.iter().find(|r| {
+                r.channels() == channels && r.sample_format() == *fmt && r.contains_rate(rate)
+            })
+        })
+        .ok_or_else(|| {
+            EngineError::UnsupportedConfig(format!(
+                "no supported sample format at {rate} Hz with {channels} channels"
+            ))
+        })?;
+    let buffer_size = match config.buffer_frames {
+        None => cpal::BufferSize::Default,
+        Some(n) => {
+            if let cpal::SupportedBufferSize::Range { min, max } = range.buffer_size() {
+                if !(*min..=*max).contains(&n) {
+                    return Err(EngineError::UnsupportedConfig(format!(
+                        "buffer size {n} outside the device range {min}..={max}"
+                    )));
+                }
+            }
+            cpal::BufferSize::Fixed(n)
+        }
+    };
+    let stream_config = cpal::StreamConfig {
+        channels,
+        sample_rate: rate,
+        buffer_size,
+    };
+    let meters = Arc::new(Meters::new(usize::from(channels)));
+    let stats = Arc::new(StreamStats::default());
+    let processor = InputProcessor::new(usize::from(channels), meters.clone(), stats.clone());
+    let format = range.sample_format();
+    let stream = match format {
+        cpal::SampleFormat::F32 => build::<f32>(dev, stream_config, processor, &stats),
+        cpal::SampleFormat::F64 => build::<f64>(dev, stream_config, processor, &stats),
+        cpal::SampleFormat::I16 => build::<i16>(dev, stream_config, processor, &stats),
+        cpal::SampleFormat::I24 => build::<cpal::I24>(dev, stream_config, processor, &stats),
+        cpal::SampleFormat::I32 => build::<i32>(dev, stream_config, processor, &stats),
+        other => Err(EngineError::UnsupportedConfig(format!(
+            "sample format {other}"
+        ))),
+    }?;
+    stream.play()?;
+    Ok(InputStream {
+        meters,
+        stats,
+        channels,
+        sample_rate: rate,
+        buffer_frames: config.buffer_frames,
+        sample_format: format.to_string(),
+        errors_logged: 0,
+        kind: StreamKind::Cpal(stream),
+    })
+}
+
+fn build<T>(
+    dev: &cpal::Device,
+    config: cpal::StreamConfig,
+    mut processor: InputProcessor,
+    stats: &Arc<StreamStats>,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample + Send + 'static,
+    f32: FromSample<T>,
+{
+    let err_stats = stats.clone();
+    Ok(dev.build_input_stream::<T, _, _>(
+        config,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            processor.process(data, |s| s.to_sample::<f32>());
+        },
+        // May run on the audio thread: count only, logged by poll_errors().
+        move |_err| {
+            err_stats.errors.fetch_add(1, Ordering::Relaxed);
+        },
+        None,
+    )?)
+}
+
+#[cfg(feature = "fake-device")]
+fn open_fake(fake: &crate::fake::FakeConfig, config: &InputConfig) -> Result<InputStream> {
+    use crate::fake::{FakeSource, FakeSpeed, FakeThread};
+    let mut cfg = fake.clone();
+    if let Some(r) = config.sample_rate {
+        cfg.sample_rate = r;
+    }
+    if let Some(n) = config.buffer_frames {
+        cfg.buffer_frames = n;
+    }
+    if cfg.sample_rate == 0 || cfg.buffer_frames == 0 || cfg.channels == 0 {
+        return Err(EngineError::UnsupportedConfig(
+            "fake device needs channels, sample rate and buffer size > 0".into(),
+        ));
+    }
+    let channels = usize::from(cfg.channels);
+    let meters = Arc::new(Meters::new(channels));
+    let stats = Arc::new(StreamStats::default());
+    let processor = InputProcessor::new(channels, meters.clone(), stats.clone());
+    let kind = if cfg.speed == FakeSpeed::Manual {
+        StreamKind::FakeManual(Box::new((FakeSource::new(&cfg), processor)))
+    } else {
+        StreamKind::FakeThread(
+            FakeThread::spawn(&cfg, processor)
+                .map_err(|e| EngineError::Backend(format!("fake device thread: {e}")))?,
+        )
+    };
+    Ok(InputStream {
+        meters,
+        stats,
+        channels: cfg.channels,
+        sample_rate: cfg.sample_rate,
+        buffer_frames: Some(cfg.buffer_frames),
+        sample_format: "f32".into(),
+        errors_logged: 0,
+        kind,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cpal::Sample;
+
+    fn processor(ch: usize) -> (InputProcessor, Arc<Meters>, Arc<StreamStats>) {
+        let m = Arc::new(Meters::new(ch));
+        let s = Arc::new(StreamStats::default());
+        (InputProcessor::new(ch, m.clone(), s.clone()), m, s)
+    }
+
+    #[test]
+    fn integer_formats_convert_and_clip() {
+        let (mut p, m, s) = processor(2);
+        // ch1 at half scale, ch2 at full-scale negative (clips).
+        p.process(&[16_384i16, -32_768, -16_384, 0], |x| x.to_sample::<f32>());
+        assert_eq!(m.take_peak(0), 0.5);
+        assert_eq!(m.take_peak(1), 1.0);
+        assert!(!m.clipped(0));
+        assert!(m.clipped(1));
+        assert_eq!((s.frames(), s.callbacks()), (2, 1));
+
+        let (mut p, m, _) = processor(1);
+        p.process(&[i32::MAX, 0], |x| x.to_sample::<f32>());
+        assert!(m.clipped(0), "largest positive i32 counts as a clip");
+    }
+
+    #[test]
+    fn partial_trailing_frame_is_ignored() {
+        let (mut p, m, s) = processor(3);
+        p.process(&[0.1f32, 0.2, 0.3, 0.9], |x| x);
+        assert_eq!(s.frames(), 1);
+        assert_eq!(m.take_peak(0), 0.1);
+    }
+}
