@@ -64,6 +64,10 @@ pub enum CoreError {
     #[error("sample rate must be greater than 0")]
     InvalidSampleRate,
 
+    /// A track color is not `#RRGGBB` (FR-25).
+    #[error("invalid color \"{0}\" (expected #RRGGBB)")]
+    InvalidColor(String),
+
     /// No track with this ID.
     #[error("no track with id {0}")]
     UnknownTrack(u32),

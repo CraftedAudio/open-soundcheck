@@ -31,8 +31,8 @@ pub use session::{
     SESSION_VERSION,
 };
 pub use show::{
-    default_track_name, SampleFormat, ShowConfig, Track, DEFAULT_SAMPLE_RATE, MAX_TRACKS,
-    MIN_TRACKS, SHOW_FORMAT, SHOW_VERSION,
+    default_track_name, normalize_color, SampleFormat, ShowConfig, Track, DEFAULT_SAMPLE_RATE,
+    MAX_TRACKS, MIN_TRACKS, PRESET_COLORS, SHOW_FORMAT, SHOW_VERSION,
 };
 
 /// The short name used for binaries, the config directory and file prefixes.

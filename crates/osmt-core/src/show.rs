@@ -50,6 +50,10 @@ pub struct Track {
     /// Soloed in playback.
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// Display color as `"#RRGGBB"` (upper case), or none (FR-25).
+    /// Set with [`ShowConfig::set_color`], which validates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
 }
 
 impl Track {
@@ -78,6 +82,9 @@ pub struct ShowConfig {
     /// Recording sample format.
     pub sample_format: SampleFormat,
     tracks: Vec<Track>,
+    /// Lane display order as track IDs (FR-26); `None` means track order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    lane_order: Option<Vec<u32>>,
     /// Recording folder used last, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_recording_folder: Option<PathBuf>,
@@ -105,13 +112,15 @@ impl ShowConfig {
             sample_rate: DEFAULT_SAMPLE_RATE,
             sample_format: SampleFormat::default(),
             tracks: Vec::new(),
+            lane_order: None,
             last_recording_folder: None,
         };
         show.add_tracks(track_count);
         Ok(show)
     }
 
-    /// The tracks, in display order.
+    /// The tracks in track-number order (track N is at index N − 1). For
+    /// display order use [`lanes`](Self::lanes).
     pub fn tracks(&self) -> &[Track] {
         &self.tracks
     }
@@ -146,6 +155,7 @@ impl ShowConfig {
             self.add_tracks(count - self.tracks.len());
         } else {
             self.tracks.truncate(count);
+            self.prune_lane_order();
         }
         Ok(())
     }
@@ -158,6 +168,7 @@ impl ShowConfig {
         check_count(remaining)?;
         let before = self.tracks.len();
         self.tracks.retain(|t| !ids.contains(&t.id));
+        self.prune_lane_order();
         Ok(before - remaining)
     }
 
@@ -300,8 +311,124 @@ impl ShowConfig {
             if t.name.trim().is_empty() {
                 t.name = default_track_name(i + 1, count);
             }
+            // A hand-edited, invalid color is dropped rather than refusing
+            // the whole show (docs/decisions.md).
+            t.color = t.color.as_deref().and_then(normalize_color);
+        }
+        self.prune_lane_order();
+        Ok(())
+    }
+
+    // ------------------------------------------------ color and lanes (FR-25/26)
+
+    /// Sets (or with `None`, clears) the color of every listed track (FR-25).
+    /// `color` is `#RRGGBB` (any case; stored upper case). Nothing changes if
+    /// the color or any ID is invalid.
+    pub fn set_color(&mut self, ids: &[u32], color: Option<&str>) -> Result<()> {
+        let color = match color {
+            Some(c) => {
+                Some(normalize_color(c).ok_or_else(|| CoreError::InvalidColor(c.to_owned()))?)
+            }
+            None => None,
+        };
+        if let Some(&bad) = ids.iter().find(|id| self.track(**id).is_none()) {
+            return Err(CoreError::UnknownTrack(bad));
+        }
+        for t in self.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.color.clone_from(&color);
         }
         Ok(())
+    }
+
+    /// Tracks in lane display order (FR-26): the saved lane order, then any
+    /// tracks it does not list, in track order.
+    pub fn lanes(&self) -> Vec<&Track> {
+        self.lane_ids()
+            .into_iter()
+            .filter_map(|id| self.track(id))
+            .collect()
+    }
+
+    /// Track IDs in lane display order.
+    pub fn lane_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = Vec::with_capacity(self.tracks.len());
+        let mut seen = HashSet::new();
+        for &id in self.lane_order.iter().flatten() {
+            if self.track(id).is_some() && seen.insert(id) {
+                ids.push(id);
+            }
+        }
+        ids.extend(
+            self.tracks
+                .iter()
+                .map(|t| t.id)
+                .filter(|id| !seen.contains(id)),
+        );
+        ids
+    }
+
+    /// Whether lanes are shown in track order (no custom lane order).
+    pub fn has_default_lane_order(&self) -> bool {
+        self.lane_order.is_none()
+    }
+
+    /// Moves the selected lanes, keeping their relative order, to just before
+    /// the lane of track `before`, or to the end if `None` (FR-26). Dropping a
+    /// group onto one of its own lanes changes nothing. Track numbers, names,
+    /// channels and file names are never affected.
+    pub fn move_lanes(&mut self, ids: &[u32], before: Option<u32>) -> Result<()> {
+        if let Some(&bad) = ids
+            .iter()
+            .chain(before.as_ref())
+            .find(|id| self.track(**id).is_none())
+        {
+            return Err(CoreError::UnknownTrack(bad));
+        }
+        if before.is_some_and(|b| ids.contains(&b)) {
+            return Ok(());
+        }
+        let order = self.lane_ids();
+        let (moved, mut rest): (Vec<u32>, Vec<u32>) =
+            order.into_iter().partition(|id| ids.contains(id));
+        let at = before
+            .and_then(|b| rest.iter().position(|&id| id == b))
+            .unwrap_or(rest.len());
+        rest.splice(at..at, moved);
+        self.set_lane_order(rest);
+        Ok(())
+    }
+
+    /// Restores track-number order for the lanes (FR-26).
+    pub fn reset_lane_order(&mut self) {
+        self.lane_order = None;
+    }
+
+    /// Track IDs of the lanes from `from` to `to` inclusive, in lane order, for
+    /// Shift-click range selection (FR-25). Either end may come first.
+    pub fn lane_range(&self, from: u32, to: u32) -> Result<Vec<u32>> {
+        let order = self.lane_ids();
+        let pos = |id: u32| {
+            order
+                .iter()
+                .position(|&x| x == id)
+                .ok_or(CoreError::UnknownTrack(id))
+        };
+        let (a, b) = (pos(from)?, pos(to)?);
+        Ok(order[a.min(b)..=a.max(b)].to_vec())
+    }
+
+    /// Stores an explicit order, or `None` when it equals track order.
+    fn set_lane_order(&mut self, ids: Vec<u32>) {
+        let default = ids.iter().copied().eq(self.tracks.iter().map(|t| t.id));
+        self.lane_order = (!default).then_some(ids);
+    }
+
+    /// Drops removed or duplicate IDs from the saved lane order.
+    fn prune_lane_order(&mut self) {
+        if self.lane_order.is_some() {
+            let ids = self.lane_ids();
+            self.set_lane_order(ids);
+        }
     }
 
     /// Format and version as read from or written to disk.
@@ -331,9 +458,38 @@ impl ShowConfig {
                 armed: false,
                 muted: false,
                 solo: false,
+                color: None,
             });
         }
     }
+}
+
+/// The 16 preset track colors offered in the color picker (FR-25), chosen
+/// to stay distinct on dark and light themes.
+pub const PRESET_COLORS: [&str; 16] = [
+    "#E5484D", // red
+    "#F76B15", // orange
+    "#FFB224", // amber
+    "#F5D90A", // yellow
+    "#99D52A", // lime
+    "#46A758", // green
+    "#12A594", // teal
+    "#00A2C7", // cyan
+    "#0090FF", // blue
+    "#3E63DD", // indigo
+    "#8E4EC6", // violet
+    "#AB4ABA", // purple
+    "#D6409F", // pink
+    "#A18072", // brown
+    "#8B8D98", // gray
+    "#D9D9D9", // light gray
+];
+
+/// Validates a `#RRGGBB` color and returns it upper case, or `None`.
+pub fn normalize_color(color: &str) -> Option<String> {
+    let hex = color.trim().strip_prefix('#')?;
+    (hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_uppercase()))
 }
 
 fn check_count(n: usize) -> Result<()> {
@@ -485,5 +641,98 @@ mod tests {
         assert_eq!(s.track(4).unwrap().channel, 33);
         s.disarm_all();
         assert!(s.recordable_tracks(64).is_empty());
+    }
+
+    fn lane_ids(s: &ShowConfig) -> Vec<u32> {
+        s.lanes().iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn colors_validate_and_apply_to_a_group() {
+        assert_eq!(normalize_color(" #e5484d "), Some("#E5484D".into()));
+        for bad in ["E5484D", "#E5484", "#E5484DD", "#GG0000", ""] {
+            assert_eq!(normalize_color(bad), None, "{bad}");
+        }
+        assert!(PRESET_COLORS
+            .iter()
+            .all(|c| normalize_color(c).as_deref() == Some(*c)));
+        let unique: HashSet<_> = PRESET_COLORS.iter().collect();
+        assert_eq!(unique.len(), 16);
+
+        let mut s = ShowConfig::new("x", 4).unwrap();
+        s.set_color(&[1, 3], Some("#0090ff")).unwrap();
+        let colors: Vec<Option<&str>> = s.tracks().iter().map(|t| t.color.as_deref()).collect();
+        assert_eq!(colors, [Some("#0090FF"), None, Some("#0090FF"), None]);
+        // Invalid color or unknown ID: nothing changes.
+        assert!(matches!(
+            s.set_color(&[2], Some("blue")),
+            Err(CoreError::InvalidColor(_))
+        ));
+        assert!(matches!(
+            s.set_color(&[2, 99], Some("#FFFFFF")),
+            Err(CoreError::UnknownTrack(99))
+        ));
+        assert_eq!(s.track(2).unwrap().color, None);
+        s.set_color(&[1, 3], None).unwrap();
+        assert!(s.tracks().iter().all(|t| t.color.is_none()));
+    }
+
+    #[test]
+    fn moving_lanes_keeps_track_numbers() {
+        let mut s = ShowConfig::new("x", 6).unwrap();
+        assert!(s.has_default_lane_order());
+        // Group 5 and 2 (kept in their lane order: 2 then 5) before track 1.
+        s.move_lanes(&[5, 2], Some(1)).unwrap();
+        assert_eq!(lane_ids(&s), [2, 5, 1, 3, 4, 6]);
+        // Track numbers, default names and channels are untouched.
+        let ids: Vec<u32> = s.tracks().iter().map(|t| t.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(s.position(5), Some(5));
+        assert_eq!(s.default_name_for(5).unwrap(), "Track-05");
+        assert_eq!(s.track(5).unwrap().channel, 5);
+
+        // To the end, and a no-op drop onto the group itself.
+        s.move_lanes(&[1], None).unwrap();
+        assert_eq!(lane_ids(&s), [2, 5, 3, 4, 6, 1]);
+        s.move_lanes(&[3, 4], Some(4)).unwrap();
+        assert_eq!(lane_ids(&s), [2, 5, 3, 4, 6, 1]);
+        assert!(matches!(
+            s.move_lanes(&[9], None),
+            Err(CoreError::UnknownTrack(9))
+        ));
+        assert!(s.move_lanes(&[1], Some(9)).is_err());
+
+        // Shift-click range follows lane order, either direction.
+        assert_eq!(s.lane_range(5, 6).unwrap(), [5, 3, 4, 6]);
+        assert_eq!(s.lane_range(6, 5).unwrap(), [5, 3, 4, 6]);
+
+        s.reset_lane_order();
+        assert_eq!(lane_ids(&s), [1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn lane_order_back_to_track_order_is_stored_as_default() {
+        let mut s = ShowConfig::new("x", 3).unwrap();
+        s.move_lanes(&[3], Some(1)).unwrap();
+        assert!(!s.has_default_lane_order());
+        s.move_lanes(&[3], None).unwrap();
+        assert!(s.has_default_lane_order());
+    }
+
+    #[test]
+    fn new_tracks_go_last_and_removed_tracks_leave_the_lane_order() {
+        let mut s = ShowConfig::new("x", 4).unwrap();
+        s.move_lanes(&[4], Some(1)).unwrap();
+        s.set_track_count(6).unwrap();
+        assert_eq!(lane_ids(&s), [4, 1, 2, 3, 5, 6]);
+        s.remove_tracks(&[1, 5]).unwrap();
+        assert_eq!(lane_ids(&s), [4, 2, 3, 6]);
+        // Lowering the count removes from the end of the track numbers
+        // (FR-19), not the end of the lanes: tracks 2 and 3 remain.
+        s.set_track_count(2).unwrap();
+        let ids: Vec<u32> = s.tracks().iter().map(|t| t.id).collect();
+        assert_eq!(ids, [2, 3]);
+        assert_eq!(lane_ids(&s), [2, 3]);
+        assert!(s.has_default_lane_order());
     }
 }

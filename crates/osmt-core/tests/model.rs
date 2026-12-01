@@ -393,3 +393,80 @@ fn allocate_rejects_unknown_tracks() {
     // Nothing was claimed.
     assert!(!folder.take_dir(1).exists());
 }
+
+// ------------------------------------------------- color and lanes (FR-25/26)
+
+#[test]
+fn color_and_lane_order_round_trip_through_save_load() {
+    let dir = TestDir::new("lanes");
+    let path = dir.path().join("MyTour.osmt");
+    let mut show = ShowConfig::from_json(SPEC_SHOW).unwrap();
+    show.set_color(&[1, 2], Some(PRESET_COLORS[0])).unwrap();
+    show.move_lanes(&[4], Some(1)).unwrap(); // Vocal 1 first
+
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(v["tracks"][0]["color"], json!("#E5484D"));
+    assert!(v["tracks"][2].get("color").is_none());
+    assert_eq!(v["lane_order"], json!([4, 1, 2, 3]));
+
+    show.save(&path).unwrap();
+    let loaded = ShowConfig::load(&path).unwrap();
+    assert_eq!(loaded, show);
+    let lanes: Vec<&str> = loaded.lanes().iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(lanes, ["Vocal 1", "Kick In", "Kick Out", "Snare Top"]);
+
+    // Reset: the field disappears again, so the file matches the SPEC example
+    // apart from the colors.
+    let mut reset = loaded;
+    reset.reset_lane_order();
+    let v: Value = serde_json::from_str(&reset.to_json().unwrap()).unwrap();
+    assert!(v.get("lane_order").is_none());
+}
+
+#[test]
+fn reordering_lanes_never_changes_numbers_or_file_names() {
+    let dir = TestDir::new("lanefiles");
+    let folder = RecordingFolder::create(dir.path().join("rec")).unwrap();
+    let mut show = ShowConfig::new("x", 4).unwrap();
+    show.rename_from_list("Vocal\nKick\nVocal\nBass");
+    show.arm_all(None);
+    let before = osmt_core::naming::file_stems(&show);
+
+    show.move_lanes(&[4, 3], Some(1)).unwrap();
+    show.move_lanes(&[1], None).unwrap();
+    assert_eq!(osmt_core::naming::file_stems(&show), before);
+    let names: Vec<&str> = show.tracks().iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Vocal", "Kick", "Vocal", "Bass"]);
+
+    let mut session = Session::new(show, None);
+    let take = record_take(&folder, &mut session, false);
+    let mut files: Vec<(u32, &str)> = take
+        .files
+        .iter()
+        .map(|f| (f.track_id, f.file.as_str()))
+        .collect();
+    files.sort();
+    // Track 1 keeps "Vocal", track 3 keeps the suffix "Vocal 2".
+    assert_eq!(
+        files,
+        [
+            (1, "Vocal_001.wav"),
+            (2, "Kick_001.wav"),
+            (3, "Vocal 2_001.wav"),
+            (4, "Bass_001.wav")
+        ]
+    );
+}
+
+#[test]
+fn hand_edited_colors_and_lane_order_load_leniently() {
+    let mut v: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    v["tracks"][0]["color"] = json!("#ff8800");
+    v["tracks"][1]["color"] = json!("orange"); // invalid: dropped
+    v["lane_order"] = json!([3, 99, 3, 1]); // unknown and duplicate IDs
+    let show = ShowConfig::from_json(&v.to_string()).unwrap();
+    assert_eq!(show.track(1).unwrap().color.as_deref(), Some("#FF8800"));
+    assert_eq!(show.track(2).unwrap().color, None);
+    let lanes: Vec<u32> = show.lanes().iter().map(|t| t.id).collect();
+    assert_eq!(lanes, [3, 1, 2, 4]);
+}
