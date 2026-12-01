@@ -9,7 +9,12 @@
 //!   FR-23, NFR-03, NFR-04, NFR-09).
 //! - A deterministic fake device for tests (`fake-device` feature).
 //!
-//! Playback comes in Milestone 6. Front ends use only this public API.
+//! - [`Player`]: disk reader thread, playback ring, routing by current channel,
+//!   seek, seamless loop, mute/solo (FR-08, FR-09, FR-14, FR-21, FR-22).
+//! - [`load_peaks`] / [`PeakLoader`]: waveform peaks from the cache, rebuilt
+//!   from the WAV when missing or stale (FR-12, NFR-10).
+//!
+//! Front ends use only this public API.
 
 mod capture;
 mod device;
@@ -18,6 +23,9 @@ mod error;
 mod fake;
 mod input;
 mod meters;
+mod output;
+mod peaks;
+mod player;
 mod recorder;
 
 #[cfg(all(windows, feature = "asio"))]
@@ -34,6 +42,9 @@ pub use fake::{
 };
 pub use input::{open_input, InputConfig, InputStream, StreamStats};
 pub use meters::{to_db, MeterReader, MeterValue, Meters, CLIP_LEVEL, MIN_DB};
+pub use output::OutputConfig;
+pub use peaks::{load_peaks, PeakLoader, PeakResult};
+pub use player::{Player, PlayerEvent, PlayerOptions, Route, DEFAULT_PLAYBACK_RING_SECONDS};
 pub use recorder::{
     AutoSplice, FreeSpaceFn, Recorder, RecorderEvent, RecorderOptions, StopReason,
     DEFAULT_RING_SECONDS,

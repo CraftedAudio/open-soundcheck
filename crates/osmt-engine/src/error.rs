@@ -53,6 +53,10 @@ pub enum EngineError {
     #[error("no armed track is available on this device")]
     NothingToRecord,
 
+    /// No track of the session can play on this device (FR-22).
+    #[error("no track of the session is available on this device's outputs")]
+    NothingToPlay,
+
     /// The disk writer thread is gone or did not answer.
     #[error("disk writer thread is not responding")]
     WriterGone,
