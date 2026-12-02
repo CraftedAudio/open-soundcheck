@@ -36,9 +36,5 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 osmt-wav.workspace = true
 
-[features]
-# Pass through: `cargo build -p osmt-app --features asio` (opt-in until M8).
-asio = ["osmt-engine/asio"]
-
 [lints]
 workspace = true

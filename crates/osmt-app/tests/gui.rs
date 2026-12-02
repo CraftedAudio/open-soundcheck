@@ -427,3 +427,45 @@ fn sample_rate_follows_the_device_unless_a_folder_fixes_it() {
     ctl.step_input(10).unwrap();
     ctl.stop_recording().unwrap();
 }
+
+/// FR-01: a driver reset (e.g. after a change in the ASIO control panel)
+/// ends the input stream; when not recording the app reopens it. While
+/// recording it only warns, leaving the take alone.
+#[test]
+fn input_is_reopened_after_a_driver_reset() {
+    let mut ctl = Controller::with_device(Settings::default(), fake(4, FakeSpeed::Manual)).unwrap();
+    assert!(!ctl.is_asio());
+    assert!(
+        ctl.open_control_panel().is_err(),
+        "the fake device is not ASIO"
+    );
+    ctl.simulate_input_error();
+    ctl.tick(Instant::now());
+    let reopened = |c: &Controller| {
+        c.messages()
+            .iter()
+            .filter(|m| m.text.contains("device was reopened"))
+            .count()
+    };
+    assert_eq!(reopened(&ctl), 1);
+    ctl.tick(Instant::now());
+    assert_eq!(reopened(&ctl), 1, "the new stream has no errors");
+    ctl.step_input(4).unwrap();
+
+    let dir = TestDir::new("reset");
+    ctl.arm_all();
+    ctl.new_folder(&dir.0.join("rec")).unwrap();
+    ctl.record().unwrap();
+    ctl.simulate_input_error();
+    ctl.tick(Instant::now());
+    ctl.tick(Instant::now());
+    let warned = ctl
+        .messages()
+        .iter()
+        .filter(|m| m.text.contains("while recording"))
+        .count();
+    assert_eq!(warned, 1, "warned once, input kept");
+    assert_eq!(reopened(&ctl), 1);
+    ctl.step_input(4).unwrap();
+    ctl.stop_recording().unwrap();
+}

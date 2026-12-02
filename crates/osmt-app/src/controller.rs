@@ -112,6 +112,8 @@ struct RecState {
 const MAX_MESSAGES: usize = 200;
 const DISK_CHECK: Duration = Duration::from_secs(2);
 const DISK_WARN_SECONDS: f64 = 30.0 * 60.0;
+/// Shortest time between automatic input reopens after stream errors.
+const REOPEN_INTERVAL: Duration = Duration::from_secs(2);
 
 /// App state plus the engine objects.
 pub struct Controller {
@@ -139,6 +141,8 @@ pub struct Controller {
     disk_checked: Option<Instant>,
     dropout_frames: u64,
     pending_recovery: Vec<PathBuf>,
+    input_reopened: Option<Instant>,
+    input_errors_handled: u64,
 }
 
 impl std::fmt::Debug for Controller {
@@ -211,6 +215,8 @@ impl Controller {
             disk_checked: None,
             dropout_frames: 0,
             pending_recovery: Vec::new(),
+            input_reopened: None,
+            input_errors_handled: 0,
         }
     }
 
@@ -379,6 +385,33 @@ impl Controller {
         ));
     }
 
+    /// Whether the open device is an ASIO driver (it has a control panel).
+    pub fn is_asio(&self) -> bool {
+        self.device_info()
+            .is_some_and(|d| d.host.eq_ignore_ascii_case("ASIO"))
+    }
+
+    /// Opens the ASIO driver's control panel (FR-01). A change there that
+    /// resets the driver reopens the device automatically (see `tick`).
+    pub fn open_control_panel(&mut self) -> AppResult<()> {
+        #[cfg(windows)]
+        {
+            // The driver is loaded only while a stream holds it.
+            if self.recorder.is_none() {
+                self.reopen_input()?;
+            }
+            let (Some(dev), Some(_)) = (&self.device, &self.recorder) else {
+                return msg("No audio device is open.");
+            };
+            osmt_engine::open_asio_control_panel(dev)?;
+            Ok(())
+        }
+        #[cfg(not(windows))]
+        {
+            msg("ASIO control panels exist only on Windows.")
+        }
+    }
+
     /// Changes the buffer size (`None` = the driver's) and reopens.
     pub fn set_buffer_frames(&mut self, frames: Option<u32>) -> AppResult<()> {
         if self.rec.is_some() {
@@ -397,6 +430,7 @@ impl Controller {
             return msg("Cannot reopen the input while recording.");
         }
         self.recorder = None;
+        self.input_errors_handled = 0; // a new stream counts from 0
         let Some(dev) = &self.device else {
             return Ok(());
         };
@@ -679,7 +713,7 @@ impl Controller {
         let rate = rec.input().sample_rate();
         if let Some(fixed) = self.folder_rate().filter(|&f| f != rate) {
             return msg(format!(
-                "This recording folder is at {fixed} Hz and the input is at {rate} Hz.                  Set the rate to {fixed} Hz or start a new recording folder."
+                "This recording folder is at {fixed} Hz and the input is at {rate} Hz. Set the rate to {fixed} Hz or start a new recording folder."
             ));
         }
         if self.show.recordable_tracks(channels).is_empty() {
@@ -1099,9 +1133,20 @@ impl Controller {
         self.drain_recorder();
         self.drain_player();
         self.drain_peaks();
+        let mut input_errors = 0;
         if let Some(r) = &mut self.recorder {
-            r.input_mut().poll_errors();
+            input_errors = r.input_mut().poll_errors();
             self.input_meter.update(r.input().meters(), now);
+        }
+        if input_errors > self.input_errors_handled {
+            self.on_input_errors(input_errors, now);
+        }
+        // The output stream ends the same way: close the player; the next
+        // play opens a new one.
+        if self.player.as_ref().is_some_and(|p| p.stream_errors() > 0) {
+            tracing::warn!("output stream reported errors; closing the player");
+            self.close_player();
+            self.warn("The audio driver stopped playback; press Play to continue.");
         }
         if let Some(p) = &self.player {
             self.play_meter.update(p.meters(), now);
@@ -1110,6 +1155,33 @@ impl Controller {
             }
         }
         self.check_disk(now);
+    }
+
+    /// The input stream reported errors. A driver reset (e.g. after a change
+    /// in the ASIO control panel) ends the stream, so when not recording the
+    /// input is reopened, at most every [`REOPEN_INTERVAL`], to pick up the
+    /// driver's new settings (FR-01). While recording, the take is left
+    /// alone and the user is warned. `total`: the stream's error count.
+    fn on_input_errors(&mut self, total: u64, now: Instant) {
+        if self.rec.is_some() {
+            self.input_errors_handled = total;
+            self.error(
+                "The audio driver reported an input error while recording; the take may have a gap.",
+            );
+            return;
+        }
+        if self
+            .input_reopened
+            .is_some_and(|t| now.duration_since(t) < REOPEN_INTERVAL)
+        {
+            return; // try again on a later tick
+        }
+        self.input_reopened = Some(now);
+        self.close_player();
+        match self.reopen_input() {
+            Ok(()) => self.info("The audio driver reset its streams; the device was reopened."),
+            Err(e) => self.error(format!("Reopening the device after a driver reset: {e}")),
+        }
     }
 
     fn drain_recorder(&mut self) {
@@ -1303,6 +1375,14 @@ impl Controller {
     }
 
     // -------------------------------------------------------- test helpers
+
+    /// Simulates a driver reset on the fake input (tests).
+    #[doc(hidden)]
+    pub fn simulate_input_error(&self) {
+        if let Some(r) = &self.recorder {
+            r.input().simulate_stream_error();
+        }
+    }
 
     /// Steps a manually clocked fake input device (tests).
     #[doc(hidden)]

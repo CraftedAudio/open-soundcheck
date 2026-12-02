@@ -465,6 +465,18 @@ impl OsmtApp {
                     let host = self.devices.host.clone();
                     self.refresh_devices(Some(host));
                 }
+                if self.ctl.is_asio()
+                    && ui
+                        .button("Control panel")
+                        .on_hover_text(
+                            "Open the ASIO driver's settings. If a change there resets \
+                             the driver, the device is reopened automatically.",
+                        )
+                        .clicked()
+                {
+                    let r = self.ctl.open_control_panel();
+                    self.report(r);
+                }
 
                 ui.label("Rate");
                 let mut rate = self.ctl.show().sample_rate;
