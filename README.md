@@ -54,12 +54,14 @@ The last line is for the GUI (`osmt-app`).
 
 ### Windows (ASIO)
 
-ASIO is required for Windows releases. During early development it is temporarily opt-in, until the first step of Milestone 8 (see [`docs/decisions.md`](docs/decisions.md)). A plain `cargo build` on Windows gives WASAPI only. To build with ASIO, run `cargo build --workspace --features osmt-engine/asio`. For that you need:
+Every Windows build includes ASIO (FR-01), so building on Windows needs:
 
-1. **LLVM/Clang** for bindgen. Install it from <https://github.com/llvm/llvm-project/releases> or with `winget install LLVM.LLVM`, then set `LIBCLANG_PATH`, e.g. `C:\Program Files\LLVM\bin`.
-2. **The Steinberg ASIO SDK.** Download it from <https://www.steinberg.net/asiosdk>, unzip it, and set `CPAL_ASIO_DIR` to the unzipped folder (the one containing `common\asio.h`). If `CPAL_ASIO_DIR` is not set, cpal's `asio-sys` build script tries to download the SDK itself.
+1. **LLVM/Clang** for bindgen: `winget install LLVM.LLVM`, or a release from <https://github.com/llvm/llvm-project/releases>. The default install folder (`C:\Program Files\LLVM\bin`) is found automatically; for another folder, set `LIBCLANG_PATH`.
+2. **The Steinberg ASIO SDK.** cpal's `asio-sys` build script downloads it on the first build. To use a copy you downloaded from <https://www.steinberg.net/asiosdk>, set `CPAL_ASIO_DIR` to the unzipped folder (the one containing `common\asio.h`).
 
-The ASIO SDK is not part of this repository. Windows releases include the ASIO SDK license notice. ASIO is a trademark of Steinberg Media Technologies GmbH.
+ASIO is the default host whenever an ASIO driver is installed; WASAPI is the fallback.
+
+The ASIO SDK is not part of this repository. Windows releases use it under its GPLv3 option and include its license (`ASIO-SDK-LICENSE.txt`); the SDK source used for a release is attached to it as `asio-sdk-source.zip`. ASIO is a trademark and software of Steinberg Media Technologies GmbH.
 
 ### Desktop app
 
@@ -68,6 +70,8 @@ cargo run -p osmt-app --release
 ```
 
 - **Device bar:** pick the host, device, sample rate and buffer size. The "Fake" host is a 64-channel test device that needs no hardware.
+  - If the device does not support the show's sample rate, the show switches to one it does. A recording folder that has takes keeps its rate.
+  - With an ASIO driver, *Control panel* opens the driver's own settings. If a change there resets the driver, the device is reopened automatically.
 - **File menu:** a show config (`.osmt`: track names and channel numbers) is separate from the recording folder.
   - Use case 1: open or create a show, then *New recording folder…*, arm, and record.
   - Use case 2: *Open recording folder…* loads that recording and its show. Open another show afterwards to play into a console with different channel numbers.
@@ -83,7 +87,7 @@ cargo run -p osmt-app --release
   - PageUp / PageDown: previous / next marker
   - L: loop the section between markers
 
-Settings (last device, recent files) live in the OS config folder under "Open Soundcheck MT". If the app quits while recording, it offers to recover the recording at the next start.
+Settings (last device, recent files) live in the OS config folder under "Open Soundcheck MT". The log of the last run is `osmt.log` in the app's local data folder (on Windows, `%LOCALAPPDATA%\CraftedAudio\Open Soundcheck MT\data`). If the app quits while recording, it offers to recover the recording at the next start.
 
 ### Command-line tool
 
@@ -92,7 +96,7 @@ cargo run -p osmt-cli -- devices                     # hosts, devices, channels,
 cargo run -p osmt-cli -- meter                       # live meters on the default input
 cargo run -p osmt-cli -- meter --device "IN 1-4"     # pick a device by name or index
 cargo run -p osmt-cli -- meter --host fake           # no hardware: 64-ch fake device
-cargo run -p osmt-cli --features asio -- meter --host asio   # Windows, ASIO build
+cargo run -p osmt-cli -- meter --host asio         # Windows: an ASIO driver
 ```
 
 `meter` stops on Enter, or after `--seconds N`. `--plain` prints one line per second instead of a redrawing meter bridge.
@@ -114,6 +118,10 @@ cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --show OtherConso
 ```
 
 Each track plays on its current channel number; `--show` takes names and channels from another show file (same track IDs), for playing into a different console. While playing: Enter or `p` play/pause, `0` start, `n`/`b` next/previous marker, `l` loop between the markers around the playhead, `l 1:00-2:30`, `l off`, `seek 1:23`, `mute 3`, `solo 3`, `q` quit.
+
+### Release builds
+
+The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). Run it by hand for a release candidate; its packages stay as workflow artifacts. Pushing a tag `vX.Y.Z` that matches the workspace version also creates a draft GitHub Release, which the maintainer signs and publishes. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py).
 
 ### Checks run in CI
 
