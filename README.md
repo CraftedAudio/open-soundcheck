@@ -121,7 +121,7 @@ Each track plays on its current channel number; `--show` takes names and channel
 
 ### Release builds
 
-The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). Run it by hand for a release candidate; its packages stay as workflow artifacts. Pushing a tag `vX.Y.Z` that matches the workspace version also creates a draft GitHub Release, which the maintainer signs and publishes. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py).
+The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). Run it by hand for a release candidate; its packages stay as workflow artifacts. Pushing a tag `vX.Y.Z` that matches the workspace version also creates a draft GitHub Release, which the maintainer signs and publishes. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py); on Windows, `crates/osmt-app/build.rs` embeds it in the `.exe`.
 
 ### Checks run in CI
 
