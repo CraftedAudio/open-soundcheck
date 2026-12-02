@@ -1,0 +1,264 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Release
+
+# Milestone 8 (NFR-06):
+# - Run manually ("Run workflow"): builds a release candidate. The packages
+#   are kept as workflow artifacts only; nothing is published.
+# - Push a tag `v*` (e.g. v0.1.0): builds the same packages and creates a
+#   DRAFT GitHub Release with them. The maintainer reviews, signs and
+#   publishes it (signing is never done here).
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  APP: Open Soundcheck MT
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          crate=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            if [ "$tag" != "$crate" ]; then
+              echo "::error::tag v$tag does not match the workspace version $crate"
+              exit 1
+            fi
+            echo "version=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$crate-rc.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+
+  notices:
+    name: third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      # License texts of every bundled crate and font (about.toml, about.hbs).
+      - run: cargo about generate about.hbs -o THIRD-PARTY-LICENSES.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notices
+          path: THIRD-PARTY-LICENSES.html
+
+  windows:
+    name: Windows x64 zip
+    needs: [version, notices]
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ASIO build prerequisites
+        id: asio
+        uses: ./.github/actions/asio-sdk
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p osmt-app -p osmt-cli
+      # FR-01: fails if the ASIO host is missing from the build.
+      - name: ASIO compiled in
+        run: cargo test --release --locked -p osmt-engine --lib asio
+      - uses: actions/download-artifact@v4
+        with:
+          name: notices
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "OpenSoundcheckMT-$env:VERSION-windows-x64"
+          $dir = "dist\$name"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target\release\osmt-app.exe "$dir\$env:APP.exe"
+          Copy-Item target\release\osmt-cli.exe "$dir\osmt-cli.exe"
+          Copy-Item LICENSE, README.md, THIRD-PARTY-LICENSES.html $dir
+          # SPEC (license): Windows releases include the ASIO SDK license notice.
+          Copy-Item "${{ steps.asio.outputs.sdk-dir }}\LICENSE.txt" "$dir\ASIO-SDK-LICENSE.txt"
+          @(
+            "Open Soundcheck MT includes the Steinberg ASIO SDK, used under its GPLv3 option."
+            "ASIO is a trademark and software of Steinberg Media Technologies GmbH."
+            "The SDK source used for this build is published next to this release as"
+            "asio-sdk-source.zip."
+          ) | Out-File "$dir\ASIO-NOTICE.txt" -Encoding utf8
+          Compress-Archive -Path $dir -DestinationPath "dist\$name.zip"
+          # GPLv3 corresponding source for the ASIO SDK compiled into the build.
+          Copy-Item "${{ steps.asio.outputs.sdk-zip }}" "dist\asio-sdk-source.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*.zip
+
+  macos:
+    name: macOS universal app
+    needs: [version, notices]
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "12.0" # NFR-06: macOS 12+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (Apple Silicon and Intel)
+        run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$t" -p osmt-app -p osmt-cli
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: notices
+      - name: Package
+        run: |
+          set -euo pipefail
+          name="OpenSoundcheckMT-$VERSION-macos-universal"
+          dist="dist/$name"
+          app="$dist/$APP.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          lipo -create -output "$app/Contents/MacOS/$APP" \
+            target/aarch64-apple-darwin/release/osmt-app \
+            target/x86_64-apple-darwin/release/osmt-app
+          lipo -create -output "$dist/osmt-cli" \
+            target/aarch64-apple-darwin/release/osmt-cli \
+            target/x86_64-apple-darwin/release/osmt-cli
+
+          # Icon from the committed PNGs (assets/make_icon.py).
+          set_dir=AppIcon.iconset
+          mkdir -p "$set_dir"
+          for n in 16 32 128 256 512; do
+            sips -z $n $n assets/icon-1024.png --out "$set_dir/icon_${n}x${n}.png" >/dev/null
+            d=$((n * 2))
+            sips -z $d $d assets/icon-1024.png --out "$set_dir/icon_${n}x${n}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$set_dir" -o "$app/Contents/Resources/AppIcon.icns"
+
+          short="${VERSION%%-*}"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>$APP</string>
+            <key>CFBundleDisplayName</key><string>$APP</string>
+            <key>CFBundleIdentifier</key><string>org.craftedaudio.open-soundcheck-mt</string>
+            <key>CFBundleExecutable</key><string>$APP</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$short</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSMicrophoneUsageDescription</key>
+            <string>Open Soundcheck MT records the inputs of your audio interface.</string>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$app/Contents/Info.plist"
+
+          cp LICENSE README.md THIRD-PARTY-LICENSES.html "$dist/"
+          # Ad-hoc signature only, so the bundle is consistent; the
+          # maintainer re-signs with a Developer ID and notarizes.
+          codesign --force --deep --sign - "$app"
+          codesign --force --sign - "$dist/osmt-cli"
+          lipo -info "$app/Contents/MacOS/$APP"
+          (cd dist && ditto -c -k --keepParent "$name" "$name.zip")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+
+  linux:
+    name: Linux x64 AppImage
+    needs: [version, notices]
+    # Oldest supported Ubuntu (NFR-06), so the binary's glibc is old enough.
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev desktop-file-utils
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p osmt-app -p osmt-cli
+      - uses: actions/download-artifact@v4
+        with:
+          name: notices
+      - name: Package
+        env:
+          # appimagetool is itself an AppImage; runners have no FUSE.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          set -euo pipefail
+          appdir=dist/AppDir
+          mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/osmt" \
+            "$appdir/usr/share/icons/hicolor/256x256/apps" "$appdir/usr/share/applications"
+          cp target/release/osmt-app target/release/osmt-cli "$appdir/usr/bin/"
+          cp LICENSE README.md THIRD-PARTY-LICENSES.html "$appdir/usr/share/doc/osmt/"
+          cp assets/icon-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/osmt.png"
+          cp assets/icon-256.png "$appdir/osmt.png"
+          cat > "$appdir/osmt.desktop" <<EOF
+          [Desktop Entry]
+          Type=Application
+          Name=$APP
+          Comment=Multitrack recorder and player for live sound
+          Exec=osmt-app
+          Icon=osmt
+          Categories=AudioVideo;Audio;Recorder;
+          Terminal=false
+          EOF
+          desktop-file-validate "$appdir/osmt.desktop"
+          cp "$appdir/osmt.desktop" "$appdir/usr/share/applications/"
+          ln -s usr/bin/osmt-app "$appdir/AppRun"
+
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool "$appdir" "dist/OpenSoundcheckMT-$VERSION-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.AppImage
+
+  draft-release:
+    name: draft GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [version, notices, windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create a draft release (the maintainer publishes it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "$APP $TAG" --generate-notes assets/*

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- cargo-about template for THIRD-PARTY-LICENSES.html (see about.toml). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Open Soundcheck MT: third-party licenses</title>
+<style>
+  body { font-family: sans-serif; max-width: 960px; margin: 2em auto; padding: 0 1em; }
+  pre { white-space: pre-wrap; background: #f4f4f4; padding: 1em; font-size: 0.85em; }
+  li { margin: 0.1em 0; }
+</style>
+</head>
+<body>
+<h1>Third-party licenses</h1>
+<p>Open Soundcheck MT is licensed under the GNU General Public License,
+version 3 or later (see LICENSE). It includes the following open-source
+components, under the licenses below.</p>
+<p>Windows builds also include the Steinberg ASIO SDK, used under its GPLv3
+option; see ASIO-SDK-LICENSE.txt. ASIO is a trademark and software of
+Steinberg Media Technologies GmbH.</p>
+<h2>Overview</h2>
+<ul>
+{{#each overview}}
+  <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+<h2>License texts</h2>
+{{#each licenses}}
+<h3 id="{{id}}">{{name}}</h3>
+<p>Used by:</p>
+<ul>
+{{#each used_by}}
+  <li>{{crate.name}} {{crate.version}}</li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+{{/each}}
+</body>
+</html>

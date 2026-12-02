@@ -9,9 +9,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
-  # FR-01 requires ASIO on Windows. TEMPORARILY off until Milestone 4
-  # (docs/decisions.md, 2026-11-30). Set to "true" to build and test with ASIO.
-  OSMT_ASIO: "false"
 
 jobs:
   lint:
@@ -48,68 +45,36 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libjack-jackd2-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
 
-      # FR-01: ASIO is required on Windows. LLVM/Clang for bindgen, plus the
-      # Steinberg ASIO SDK via CPAL_ASIO_DIR. The SDK is never committed.
-      - name: LLVM (libclang)
-        if: runner.os == 'Windows' && env.OSMT_ASIO == 'true'
-        shell: pwsh
-        run: |
-          $llvm = "C:\Program Files\LLVM\bin"
-          if (-not (Test-Path "$llvm\libclang.dll")) {
-            choco install llvm -y --no-progress
-          }
-          if (-not (Test-Path "$llvm\libclang.dll")) { throw "libclang.dll not found" }
-          "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: Steinberg ASIO SDK
-        if: runner.os == 'Windows' && env.OSMT_ASIO == 'true'
-        shell: pwsh
-        run: |
-          $dest = Join-Path $env:RUNNER_TEMP "asio"
-          New-Item -ItemType Directory -Force $dest | Out-Null
-          Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile "$dest\asiosdk.zip"
-          Expand-Archive "$dest\asiosdk.zip" -DestinationPath $dest -Force
-          # The zip may unpack flat or into a versioned folder; the SDK root is
-          # the folder that contains common\asio.h.
-          $hdr = Get-ChildItem $dest -Recurse -Filter asio.h | Where-Object { $_.Directory.Name -eq "common" } | Select-Object -First 1
-          if (-not $hdr) { throw "ASIO SDK not found after download (common\asio.h missing)" }
-          $sdk = $hdr.Directory.Parent.FullName
-          Write-Host "ASIO SDK: $sdk"
-          "CPAL_ASIO_DIR=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      # FR-01: ASIO is in every Windows build: LLVM/Clang for bindgen plus the
+      # Steinberg ASIO SDK (downloaded, never committed).
+      - name: ASIO build prerequisites
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/asio-sdk
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Cargo feature flags
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ] && [ "$OSMT_ASIO" = "true" ]; then
-            echo "OSMT_FEATURES=--features osmt-engine/asio" >> "$GITHUB_ENV"
-          else
-            echo "OSMT_FEATURES=" >> "$GITHUB_ENV"
-          fi
-
       - name: cargo clippy
         shell: bash
-        run: cargo clippy --workspace --all-targets $OSMT_FEATURES -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # With ASIO on, Windows runs osmt-engine's `asio_host_compiled_in` test,
-      # which fails the job if the ASIO host is missing from the build.
+      # On Windows, osmt-engine's `asio_host_compiled_in` test fails the job
+      # if the ASIO host is missing from the build.
       - name: cargo test
         shell: bash
-        run: cargo test --workspace $OSMT_FEATURES
+        run: cargo test --workspace
 
       - name: List audio hosts and devices
         shell: bash
-        run: cargo run -p osmt-cli $OSMT_FEATURES -- devices
+        run: cargo run -p osmt-cli -- devices
 
       - name: Fake-device meter smoke test
         shell: bash
-        run: cargo run -p osmt-cli $OSMT_FEATURES -- meter --host fake --seconds 1 --plain
+        run: cargo run -p osmt-cli -- meter --host fake --seconds 1 --plain
 
       - name: Fake-device record smoke test
         shell: bash
-        run: cargo run -p osmt-cli $OSMT_FEATURES -- record --show examples/demo.osmt --out target/ci-rec --host fake --seconds 2 < /dev/null
+        run: cargo run -p osmt-cli -- record --show examples/demo.osmt --out target/ci-rec --host fake --seconds 2 < /dev/null
 
       - name: Fake-device play smoke test
         shell: bash
-        run: cargo run -p osmt-cli $OSMT_FEATURES -- play --folder target/ci-rec --host fake --seconds 1 < /dev/null
+        run: cargo run -p osmt-cli -- play --folder target/ci-rec --host fake --seconds 1 < /dev/null

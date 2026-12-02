@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: ASIO build prerequisites
+description: >
+  FR-01: every Windows build includes ASIO. Installs LLVM/libclang for
+  bindgen, downloads the Steinberg ASIO SDK (never committed), checks that
+  it is offered under GPLv3 (SPEC: license), and sets LIBCLANG_PATH and
+  CPAL_ASIO_DIR for later steps.
+outputs:
+  sdk-dir:
+    description: The ASIO SDK root (contains common\asio.h and LICENSE.txt).
+    value: ${{ steps.sdk.outputs.dir }}
+  sdk-zip:
+    description: The downloaded SDK zip (shipped as the corresponding source).
+    value: ${{ steps.sdk.outputs.zip }}
+runs:
+  using: composite
+  steps:
+    - name: LLVM (libclang)
+      shell: pwsh
+      run: |
+        $llvm = "C:\Program Files\LLVM\bin"
+        if (-not (Test-Path "$llvm\libclang.dll")) {
+          choco install llvm -y --no-progress
+        }
+        if (-not (Test-Path "$llvm\libclang.dll")) { throw "libclang.dll not found" }
+        "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Steinberg ASIO SDK
+      id: sdk
+      shell: pwsh
+      run: |
+        $dest = Join-Path $env:RUNNER_TEMP "asio"
+        New-Item -ItemType Directory -Force $dest | Out-Null
+        Invoke-WebRequest -Uri "https://www.steinberg.net/asiosdk" -OutFile "$dest\asiosdk.zip"
+        Expand-Archive "$dest\asiosdk.zip" -DestinationPath $dest -Force
+        # The zip may unpack flat or into a versioned folder; the SDK root is
+        # the folder that contains common\asio.h.
+        $hdr = Get-ChildItem $dest -Recurse -Filter asio.h | Where-Object { $_.Directory.Name -eq "common" } | Select-Object -First 1
+        if (-not $hdr) { throw "ASIO SDK not found after download (common\asio.h missing)" }
+        $sdk = $hdr.Directory.Parent.FullName
+        # GPL compliance: we ship ASIO under the SDK's GPLv3 option only.
+        $lic = Join-Path $sdk "LICENSE.txt"
+        if (-not (Test-Path $lic)) { throw "ASIO SDK has no LICENSE.txt" }
+        if (-not (Select-String -Path $lic -SimpleMatch "General Public License (GPL) Version 3" -Quiet)) {
+          throw "The downloaded ASIO SDK does not offer the GPLv3 option; do not build a release with it."
+        }
+        Write-Host "ASIO SDK: $sdk"
+        Get-Content (Join-Path $sdk "changes.txt") -TotalCount 2 -ErrorAction SilentlyContinue
+        "CPAL_ASIO_DIR=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "dir=$sdk" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "zip=$dest\asiosdk.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
