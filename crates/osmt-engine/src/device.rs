@@ -90,6 +90,21 @@ fn fake_info(cfg: &crate::fake::FakeConfig) -> DeviceInfo {
     }
 }
 
+/// Serializes calls into the real audio hosts (device lists, driver checks,
+/// stream creation, the ASIO control panel). ASIO drivers and asio-sys's
+/// driver loading are not thread-safe: two threads enumerating ASIO drivers
+/// at once can corrupt the heap. Never taken in the audio callback (NFR-01).
+static HOST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Takes [`HOST_LOCK`]. Not re-entrant: hold it only around one host call.
+pub(crate) fn host_lock() -> std::sync::MutexGuard<'static, ()> {
+    // The lock guards no data, so a panic while it was held leaves nothing
+    // inconsistent; recover from poisoning.
+    HOST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Name of the host used by default (FR-01).
 pub fn default_host_name() -> String {
     #[cfg(windows)]
@@ -102,6 +117,7 @@ pub fn default_host_name() -> String {
 /// Whether any ASIO driver is installed.
 #[cfg(windows)]
 pub fn asio_has_drivers() -> bool {
+    let _host = host_lock();
     cpal::host_from_id(cpal::HostId::Asio)
         .ok()
         .and_then(|h| h.devices().ok())
@@ -151,6 +167,7 @@ pub fn list_devices(host: &str) -> Result<Vec<DeviceInfo>> {
 }
 
 fn cpal_devices(host_name: &str) -> Result<Vec<Device>> {
+    let _host = host_lock();
     let host = cpal_host(host_name)?;
     // Some hosts (e.g. WASAPI) return the default input as a handle that
     // follows the system default and never compares equal to a specific

@@ -41,7 +41,11 @@ pub fn open_asio_control_panel(device: &Device) -> Result<()> {
             device.info.name
         )));
     }
-    match call_control_panel() {
+    let code = {
+        let _host = crate::device::host_lock();
+        call_control_panel()
+    };
+    match code {
         ASE_OK => Ok(()),
         ASE_NOT_PRESENT => Err(EngineError::Backend(
             "no ASIO driver is loaded (open the device's input first)".into(),

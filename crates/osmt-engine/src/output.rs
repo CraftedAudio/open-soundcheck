@@ -470,6 +470,7 @@ fn build<T>(
 where
     T: SizedSample + FromSample<f32> + Send + 'static,
 {
+    let _host = crate::device::host_lock();
     Ok(dev.build_output_stream::<T, _, _>(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {

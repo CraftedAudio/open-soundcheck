@@ -399,6 +399,7 @@ where
     f32: FromSample<T>,
 {
     let err_stats = stats.clone();
+    let _host = crate::device::host_lock();
     Ok(dev.build_input_stream::<T, _, _>(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
