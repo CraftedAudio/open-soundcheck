@@ -326,6 +326,27 @@ fn frame(ctx: &egui::Context, app: &mut OsmtApp) -> Duration {
     t.elapsed()
 }
 
+/// Waits until the disk writer of take 001 is within `lag` frames of the
+/// `stepped` frames fed in. Progress is read from the live waveform peaks
+/// the writer sends, one per `SAMPLES_PER_PEAK` frames written, so this
+/// under-reports and never waits too little.
+fn wait_for_writer(ctl: &mut Controller, track_id: u32, stepped: u64, lag: u64) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        ctl.tick(Instant::now());
+        let peaks = ctl.waves().get(1, track_id).map_or(0, |p| p.len() as u64);
+        let written = peaks * u64::from(osmt_wav::peaks::SAMPLES_PER_PEAK);
+        if written + lag >= stepped {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "disk writer stuck at {written} of {stepped} frames"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// NFR-10: whole frames (layout, painting, tessellation) with 64 tracks
 /// recording on the fake device, lanes and meter bridge. Release builds
 /// must stay under 33 ms per frame (30 fps); debug builds only report.
@@ -346,11 +367,15 @@ fn headless_frames_with_64_tracks_recording() {
         .collect();
     assert_eq!(missing, "", "characters missing from the bundled fonts");
     app.ctl.record().unwrap();
-    // 10 s of audio first so the lanes have waveforms to draw, paced so the
-    // disk writer keeps up with the 3 s capture ring.
+    // 10 s of audio first so the lanes have waveforms to draw. Each step
+    // waits until the disk writer is within 1 s, so a slow CI disk never
+    // overflows the 3 s capture ring (a fixed sleep did on Windows runners).
+    let first_track = ids(&app.ctl)[0];
+    let mut stepped = 0;
     for _ in 0..30 {
         app.ctl.step_input(250).unwrap();
-        std::thread::sleep(Duration::from_millis(30));
+        stepped += 250 * 64;
+        wait_for_writer(&mut app.ctl, first_track, stepped, 48_000);
     }
     app.view.fit(app.ctl.timeline_length(), 1200.0);
 
