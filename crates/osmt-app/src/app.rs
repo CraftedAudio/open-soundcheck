@@ -1052,13 +1052,43 @@ impl OsmtApp {
             v.faint_bg_color
         };
         painter.rect_filled(header, CornerRadius::ZERO, bg_color);
+        // Track color (FR-25): a solid strip on the left edge and a wash
+        // fading out across the header; no swatch, so it is never confused
+        // with the lit R/M/S buttons.
+        let strip = Rect::from_min_size(header.min, vec2(6.0, LANE_H));
         if let Some(c) = color {
-            painter.rect_filled(
-                Rect::from_min_size(header.min, vec2(6.0, LANE_H)),
-                CornerRadius::ZERO,
-                c,
-            );
+            paint_fade(&painter, header, c, 0.35);
+            painter.rect_filled(strip, CornerRadius::ZERO, c);
+        } else {
+            painter.rect_filled(strip, CornerRadius::ZERO, v.widgets.inactive.weak_bg_fill);
         }
+        // The strip, or a right-click on the header, opens the color picker
+        // for this lane or the whole selection.
+        let color_targets = if selected {
+            self.selection.ids()
+        } else {
+            vec![t.id]
+        };
+        let strip_resp = ui
+            .interact(
+                strip.expand2(vec2(2.0, 0.0)),
+                Id::unique(("lane-color", t.id)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(
+                "Track color (applies to all selected lanes); or right-click the header",
+            );
+        self.color_popup(&strip_resp, &color_targets);
+        let mut ctx_apply = None;
+        let custom = &mut self.custom_color;
+        bg.context_menu(|ui| {
+            ctx_apply = color_choices(ui, custom, color_targets.len());
+            if ctx_apply.is_some() {
+                ui.close();
+            }
+        });
+        self.apply_color(ctx_apply, &color_targets);
         painter.hline(
             rect.x_range(),
             rect.max.y - 0.5,
@@ -1140,19 +1170,6 @@ impl OsmtApp {
             if solo.on_hover_text("Solo (playback)").clicked() {
                 self.ctl.set_solo(t.id, !t.solo);
             }
-            let swatch = ui
-                .add(
-                    Button::new("  ")
-                        .fill(color.unwrap_or(v.widgets.inactive.weak_bg_fill))
-                        .min_size(vec2(22.0, 16.0)),
-                )
-                .on_hover_text("Track color (applies to all selected lanes)");
-            let targets = if selected {
-                self.selection.ids()
-            } else {
-                vec![t.id]
-            };
-            self.color_popup(&swatch, &targets);
         });
 
         // Meter strip along the bottom of the header.
@@ -1350,43 +1367,23 @@ impl OsmtApp {
         }
     }
 
+    /// Color picker (FR-25) opened by clicking `button`.
     fn color_popup(&mut self, button: &egui::Response, ids: &[u32]) {
         let mut apply: Option<Option<String>> = None;
         let custom = &mut self.custom_color;
         Popup::from_toggle_button_response(button)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.label(format!("Color for {} track(s)", ids.len()));
-                egui::Grid::new("swatches")
-                    .spacing(vec2(4.0, 4.0))
-                    .show(ui, |ui| {
-                        for (i, c) in PRESET_COLORS.iter().enumerate() {
-                            let col = parse_color(c).unwrap_or(Color32::GRAY);
-                            if ui
-                                .add(Button::new("").fill(col).min_size(vec2(26.0, 20.0)))
-                                .on_hover_text(*c)
-                                .clicked()
-                            {
-                                apply = Some(Some((*c).to_owned()));
-                            }
-                            if i % 8 == 7 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    egui::color_picker::color_edit_button_srgb(ui, custom);
-                    if ui.button("Use custom").clicked() {
-                        apply = Some(Some(format!(
-                            "#{:02X}{:02X}{:02X}",
-                            custom[0], custom[1], custom[2]
-                        )));
-                    }
-                    if ui.button("No color").clicked() {
-                        apply = Some(None);
-                    }
-                });
+                apply = color_choices(ui, custom, ids.len());
+                if apply.is_some() {
+                    ui.close();
+                }
             });
+        self.apply_color(apply, ids);
+    }
+
+    /// Sets the color of `ids` if one was chosen.
+    fn apply_color(&mut self, apply: Option<Option<String>>, ids: &[u32]) {
         if let Some(c) = apply {
             let ids = ids.to_vec();
             let r = self.ctl.edit_show(|s| s.set_color(&ids, c.as_deref()));
@@ -1949,6 +1946,58 @@ pub fn parse_color(s: &str) -> Option<Color32> {
     }
     let v = u32::from_str_radix(hex, 16).ok()?;
     Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// The color choices (FR-25): 16 presets, a custom color, or none. Returns
+/// `Some(choice)` when the user picked one (`Some(None)` = no color).
+fn color_choices(ui: &mut Ui, custom: &mut [u8; 3], count: usize) -> Option<Option<String>> {
+    let mut apply = None;
+    ui.label(format!("Color for {count} track(s)"));
+    egui::Grid::new("swatches")
+        .spacing(vec2(4.0, 4.0))
+        .show(ui, |ui| {
+            for (i, c) in PRESET_COLORS.iter().enumerate() {
+                let col = parse_color(c).unwrap_or(Color32::GRAY);
+                if ui
+                    .add(Button::new("").fill(col).min_size(vec2(26.0, 20.0)))
+                    .on_hover_text(*c)
+                    .clicked()
+                {
+                    apply = Some(Some((*c).to_owned()));
+                }
+                if i % 8 == 7 {
+                    ui.end_row();
+                }
+            }
+        });
+    ui.horizontal(|ui| {
+        egui::color_picker::color_edit_button_srgb(ui, custom);
+        if ui.button("Use custom").clicked() {
+            apply = Some(Some(format!(
+                "#{:02X}{:02X}{:02X}",
+                custom[0], custom[1], custom[2]
+            )));
+        }
+        if ui.button("No color").clicked() {
+            apply = Some(None);
+        }
+    });
+    apply
+}
+
+/// Paints `color` over `rect` fading from `alpha` at the left edge to
+/// nothing at the right (the lane header's color wash, FR-25).
+fn paint_fade(p: &egui::Painter, rect: Rect, color: Color32, alpha: f32) {
+    let solid = color.gamma_multiply(alpha);
+    let clear = Color32::TRANSPARENT;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.left_top(), solid);
+    mesh.colored_vertex(rect.right_top(), clear);
+    mesh.colored_vertex(rect.right_bottom(), clear);
+    mesh.colored_vertex(rect.left_bottom(), solid);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    p.add(mesh);
 }
 
 /// Fraction 0..1 of a meter for a dBFS value.

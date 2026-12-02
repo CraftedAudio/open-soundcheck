@@ -80,7 +80,7 @@ cargo run -p osmt-app --release
   - Use case 1: open or create a show, then *New recording folder…*, arm, and record.
   - Use case 2: *Open recording folder…* loads that recording and its show. Open another show afterwards to play into a console with different channel numbers.
 - **Show editor:** track count, names, channels, colors and format. *Paste names…* takes one name per line, e.g. copied from the console.
-- **Track lanes:** drag ☰ to reorder lanes. Click a header to select it; Shift-click selects a range and Ctrl/Cmd-click adds or removes a lane. Colors apply to the whole selection.
+- **Track lanes:** drag ☰ to reorder lanes. Click a header to select it; Shift-click selects a range and Ctrl/Cmd-click adds or removes a lane. To color lanes, click the strip on a header's left edge or right-click the header (or use *Color…*); the color applies to the whole selection and shows as that strip plus a fade across the header.
 - **Meter bridge view:** one meter per track, labeled with its name and channel. Meters show input levels, or playback levels while playing.
 - **Stop while recording:** hold the Stop button for 1 s, or double-click it.
 - **Hotkeys:**
