@@ -1,3 +1,7 @@
+<p align="center">
+  <img alt="Open Soundcheck MT by Crafted Audio" src="assets/brand/osmt-banner.png" width="640">
+</p>
+
 # Open Soundcheck MT
 
 An open-source, cross-platform multitrack recorder and player for live sound, written in Rust.
@@ -138,4 +142,6 @@ Copyright © Crafted Audio and contributors.
 
 Open Soundcheck MT is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [`LICENSE`](LICENSE).
 
-The whole project is GPL-3.0-or-later. Every dependency must have a GPL-3.0-compatible license, which `cargo-deny` checks ([`deny.toml`](deny.toml)).
+The code and the app's own assets are GPL-3.0-or-later. Every dependency must have a GPL-3.0-compatible license, which `cargo-deny` checks ([`deny.toml`](deny.toml)).
+
+The Crafted Audio name and logo are trademarks of Crafted Audio and are **not** licensed under the GPL (an additional term under GPLv3 section 7(e)). The logo files in `assets/brand/crafted-audio/` are all rights reserved. If you distribute a modified version, remove the Crafted Audio branding. See [`TRADEMARKS.md`](TRADEMARKS.md).

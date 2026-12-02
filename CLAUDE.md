@@ -7,7 +7,7 @@ Instructions for Claude Code working in this repository. Read this file and `SPE
 **Open Soundcheck MT** (short name `osmt`) is an open-source, cross-platform multitrack recorder and player for live sound, written in Rust. It records every console channel to its own WAV file during a show and plays them back to the console for a virtual soundcheck. Think Waves Tracks Live, open source.
 
 - Repo: `CraftedAudio/open-soundcheck`
-- License: GPL-3.0-or-later, whole project
+- License: GPL-3.0-or-later, except the Crafted Audio name and logo (trademarks, not GPL; see `TRADEMARKS.md`)
 - Platforms: macOS 12+ (Apple Silicon + Intel), Windows 10/11 x64 (ASIO required), Linux x64
 
 `SPEC.md` is the source of truth. Requirements have stable IDs (`FR-xx`, `NFR-xx`). If this file and `SPEC.md` disagree, or the spec is ambiguous, **stop and ask** rather than guess.
@@ -107,6 +107,7 @@ Breaking any of these is a bug, even if tests pass.
 
 ### License
 - Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`.
+- The Crafted Audio name and logo are not GPL (`TRADEMARKS.md`). Keep them in `crates/osmt-app/src/brand.rs`, the `build.rs` `CompanyName` and `assets/brand/`; never build the logo files in `assets/brand/crafted-audio/` into the program.
 - `cargo-deny` must confirm every dependency's license is GPL-3.0-compatible. Ask before adding a dependency with an unusual license.
 
 ## Coding standards

@@ -237,7 +237,8 @@ open-soundcheck/
   Cargo.toml                 # [workspace]
   CLAUDE.md                  # rules for Claude Code (below)
   SPEC.md                    # this document, exported as Markdown
-  LICENSE                    # GPL-3.0-or-later, whole project
+  LICENSE                    # GPL-3.0-or-later
+  TRADEMARKS.md              # Crafted Audio name and logo: not GPL
   README.md
   crates/
     osmt-core/               # session model, serde, track/marker types, no audio deps
@@ -248,7 +249,7 @@ open-soundcheck/
   .github/workflows/ci.yml
 ```
 
-**License:** the whole project is GPL-3.0-or-later, so it and any distributed fork stay open source. This also covers the ASIO requirement (FR-01): Steinberg's open-source option for the ASIO SDK is GPLv3. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`. Windows releases include the ASIO SDK license notice and follow Steinberg's usage guidelines if the ASIO name or logo is shown.
+**License:** the project is GPL-3.0-or-later, so it and any distributed fork stay open source. The one exception is the Crafted Audio name and logo: they are trademarks, not licensed under the GPL (GPLv3 section 7(e)), and the logo files are all rights reserved (`TRADEMARKS.md`). This also covers the ASIO requirement (FR-01): Steinberg's open-source option for the ASIO SDK is GPLv3. Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`. Windows releases include the ASIO SDK license notice and follow Steinberg's usage guidelines if the ASIO name or logo is shown.
 
 **Toolchain:** stable Rust, edition 2021, `rustfmt` and `clippy -D warnings` required to pass. `cargo-deny` checks that every dependency's license is GPL-3.0-compatible.
 
