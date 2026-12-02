@@ -26,6 +26,7 @@ use crate::controller::{Controller, Level, MeterSource, Mode};
 use crate::record_safe::StopGuard;
 use crate::selection::{Click, Selection};
 use crate::timeline::{self, format_position, TimelineView};
+use crate::waveforms::wave_height;
 use crate::DISPLAY_NAME;
 
 /// Lane height in points.
@@ -1277,8 +1278,9 @@ impl OsmtApp {
                 let s1 = self.view.sample_at(x + 1.0).min(start + len);
                 if s1 > s0 {
                     if let Some(mm) = peaks.query(s0 - start, s1 - start) {
-                        let top = mid - f32::from(mm.max) / 32767.0 * half;
-                        let bot = (mid - f32::from(mm.min) / 32767.0 * half).max(top + 1.0);
+                        // dB scale, so quiet live inputs are visible.
+                        let top = mid - wave_height(mm.max) * half;
+                        let bot = (mid - wave_height(mm.min) * half).max(top + 1.0);
                         mesh.add_colored_rect(
                             Rect::from_min_max(
                                 pos2(wave.min.x + x, top),

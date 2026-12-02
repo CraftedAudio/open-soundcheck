@@ -15,6 +15,25 @@ pub const SAMPLES_PER_PEAK: u64 = 1024;
 /// Entries merged per pyramid level.
 pub const FACTOR: usize = 4;
 
+/// Dynamic range of the lane waveforms: the lane edge is 0 dBFS, the centre
+/// line this many dB below.
+pub const WAVE_RANGE_DB: f32 = 60.0;
+
+/// Vertical position of a peak value in a lane, from -1 (bottom edge) to 1
+/// (top edge), on a dB scale ([`WAVE_RANGE_DB`]).
+///
+/// Live inputs usually peak well below full scale (−20 to −40 dBFS before
+/// the console's gain is set), which a linear scale draws as a flat line;
+/// on this scale −30 dBFS fills half the lane and silence stays flat.
+pub fn wave_height(v: i16) -> f32 {
+    let a = f32::from(v).abs() / 32767.0;
+    if a <= 0.0 {
+        return 0.0;
+    }
+    let h = (1.0 + 20.0 * a.log10() / WAVE_RANGE_DB).clamp(0.0, 1.0);
+    h.copysign(f32::from(v))
+}
+
 /// Min/max of a block of samples, as 16-bit values (full scale ±32767).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MinMax {
@@ -243,6 +262,24 @@ mod tests {
         // Past the end.
         assert_eq!(t.query(5000 * s, 5001 * s), None);
         assert_eq!(TrackPeaks::default().query(0, 10), None);
+    }
+
+    #[test]
+    fn wave_height_is_on_a_db_scale() {
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(close(wave_height(32767), 1.0));
+        assert!(close(wave_height(-32767), -1.0));
+        // −30 dBFS (≈ 1036): half the lane, keeping the sign.
+        assert!(close(wave_height(1036), 0.5));
+        assert!(close(wave_height(-1036), -0.5));
+        // −52 dBFS, as quiet as a mic with no gain: still visible.
+        assert!(wave_height(82) > 0.1);
+        // At or below −60 dBFS, and zero: on the centre line.
+        assert_eq!(wave_height(16), 0.0);
+        assert_eq!(wave_height(0), 0.0);
+        // Monotonic.
+        let hs: Vec<f32> = (0..=32767).step_by(97).map(wave_height).collect();
+        assert!(hs.windows(2).all(|w| w[0] <= w[1]));
     }
 
     #[test]
