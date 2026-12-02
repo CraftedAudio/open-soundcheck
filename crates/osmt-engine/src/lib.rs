@@ -8,6 +8,7 @@
 //!   markers, waveform peaks, disk-space guard (FR-05, FR-10, FR-12, FR-14,
 //!   FR-23, NFR-03, NFR-04, NFR-09).
 //! - A deterministic fake device for tests (`fake-device` feature).
+//! - Windows: ASIO in every build, and `open_asio_control_panel` (FR-01).
 //!
 //! - [`Player`]: disk reader thread, playback ring, routing by current channel,
 //!   seek, seamless loop, mute/solo (FR-08, FR-09, FR-14, FR-21, FR-22).
@@ -32,7 +33,11 @@ mod player;
 mod recorder;
 mod recovery;
 
-#[cfg(all(windows, feature = "asio"))]
+#[cfg(windows)]
+mod asio_panel;
+#[cfg(windows)]
+pub use asio_panel::open_asio_control_panel;
+#[cfg(windows)]
 pub use device::asio_has_drivers;
 pub use device::{
     default_host_name, list_devices, list_hosts, open_device, Device, DeviceInfo, HostInfo,
@@ -75,11 +80,9 @@ mod tests {
         let _ = list_devices(&default_host_name());
     }
 
-    /// FR-01: ASIO is required on Windows. With the `asio` feature on, this
-    /// fails if the ASIO host is missing from the build. ASIO is temporarily
-    /// opt-in (docs/decisions.md); the gate then becomes `cfg(windows)` again,
-    /// so a build without ASIO does not compile its tests.
-    #[cfg(all(windows, feature = "asio"))]
+    /// FR-01: ASIO is required on Windows: fails if the ASIO host is
+    /// missing from the build.
+    #[cfg(windows)]
     #[test]
     fn asio_host_compiled_in() {
         assert!(
@@ -90,7 +93,7 @@ mod tests {
     }
 
     /// FR-01: ASIO is the default host whenever an ASIO driver is installed.
-    #[cfg(all(windows, feature = "asio"))]
+    #[cfg(windows)]
     #[test]
     fn asio_is_default_when_a_driver_exists() {
         assert_eq!(default_host_name() == "ASIO", asio_has_drivers());

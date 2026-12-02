@@ -22,12 +22,14 @@ fs4.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+# FR-01: ASIO is required on Windows, so every Windows build has cpal's ASIO
+# host. Needs LLVM/Clang (libclang, or LIBCLANG_PATH) and the Steinberg ASIO
+# SDK (CPAL_ASIO_DIR, or asio-sys's build script downloads it).
+[target.'cfg(windows)'.dependencies]
+cpal = { workspace = true, features = ["asio"] }
+
 [features]
 default = []
-# ASIO host on Windows (FR-01). TEMPORARILY opt-in through Milestone 4, see
-# docs/decisions.md; it will be made unconditional on Windows again.
-# Needs LLVM/Clang (LIBCLANG_PATH) and the Steinberg ASIO SDK (CPAL_ASIO_DIR).
-asio = ["cpal/asio"]
 # Deterministic test audio backend ("Fake" host) that can run faster than
 # real time. On in tests.
 fake-device = []

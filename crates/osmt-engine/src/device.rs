@@ -92,7 +92,7 @@ fn fake_info(cfg: &crate::fake::FakeConfig) -> DeviceInfo {
 
 /// Name of the host used by default (FR-01).
 pub fn default_host_name() -> String {
-    #[cfg(all(windows, feature = "asio"))]
+    #[cfg(windows)]
     if asio_has_drivers() {
         return cpal::HostId::Asio.name().to_owned();
     }
@@ -100,7 +100,7 @@ pub fn default_host_name() -> String {
 }
 
 /// Whether any ASIO driver is installed.
-#[cfg(all(windows, feature = "asio"))]
+#[cfg(windows)]
 pub fn asio_has_drivers() -> bool {
     cpal::host_from_id(cpal::HostId::Asio)
         .ok()

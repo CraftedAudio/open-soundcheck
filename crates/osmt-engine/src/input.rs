@@ -101,6 +101,7 @@ impl InputProcessor {
 
     /// Whether a block of `frames` frames fits the capture ring now (always
     /// true without capture). Used by the fake device's unthrottled mode.
+    #[cfg(feature = "fake-device")]
     pub(crate) fn can_accept(&self, frames: usize) -> bool {
         self.capture.as_ref().is_none_or(|c| c.can_accept(frames))
     }
@@ -222,6 +223,13 @@ impl InputStream {
             self.errors_logged = total;
         }
         total
+    }
+
+    /// Test hook: counts one stream error, as a backend reports when a driver
+    /// resets (fake device only).
+    #[cfg(feature = "fake-device")]
+    pub fn simulate_stream_error(&self) {
+        self.stats.errors.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Produces `blocks` blocks on a fake device opened with

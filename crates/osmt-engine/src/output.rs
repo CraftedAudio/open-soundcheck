@@ -15,6 +15,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+#[cfg(feature = "fake-device")]
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -171,6 +172,7 @@ impl OutputProcessor {
 
     /// Whether a block of `frames` can be played without an underrun (or
     /// nothing is pending). For the fake device's unthrottled mode.
+    #[cfg(feature = "fake-device")]
     pub(crate) fn ready(&self, frames: usize) -> bool {
         !self.shared.playing.load(Ordering::Relaxed)
             || self.ring.audio.slots() / self.tracks >= frames

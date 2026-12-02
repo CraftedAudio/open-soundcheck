@@ -69,6 +69,7 @@ pub(crate) enum Pushed {
 
 impl CaptureProducer {
     /// Whether a block of `frames` frames would fit right now.
+    #[cfg(feature = "fake-device")]
     pub fn can_accept(&self, frames: usize) -> bool {
         self.pending.is_none() && self.audio.slots() >= frames * self.channels
     }
