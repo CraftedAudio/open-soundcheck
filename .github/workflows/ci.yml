@@ -3,8 +3,23 @@ name: CI
 
 # Manual only (docs/decisions.md, 2026-11-30): run from the Actions tab
 # ("Run workflow") or with `gh workflow run ci.yml --ref <branch>`.
+# Untick an OS to skip it, e.g. while GitHub has no runners for it.
+# Milestone "Done when" checks still need a green run on all three.
 on:
   workflow_dispatch:
+    inputs:
+      linux:
+        description: Test on Linux
+        type: boolean
+        default: true
+      windows:
+        description: Test on Windows (ASIO)
+        type: boolean
+        default: true
+      macos:
+        description: Test on macOS
+        type: boolean
+        default: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -26,13 +41,40 @@ jobs:
         with:
           command: check licenses bans sources
 
+  # Builds the test matrix from the OS checkboxes above.
+  plan:
+    name: choose OSes
+    runs-on: ubuntu-latest
+    outputs:
+      os: ${{ steps.os.outputs.os }}
+    steps:
+      - id: os
+        shell: bash
+        env:
+          LINUX: ${{ inputs.linux }}
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+        run: |
+          list=()
+          [ "$LINUX" = true ] && list+=('"ubuntu-latest"')
+          [ "$WINDOWS" = true ] && list+=('"windows-latest"')
+          [ "$MACOS" = true ] && list+=('"macos-latest"')
+          if [ ${#list[@]} -eq 0 ]; then
+            echo "::error::Tick at least one OS."
+            exit 1
+          fi
+          json="[$(IFS=,; echo "${list[*]}")]"
+          echo "Testing on: $json"
+          echo "os=$json" >> "$GITHUB_OUTPUT"
+
   test:
     name: test (${{ matrix.os }})
+    needs: plan
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(needs.plan.outputs.os) }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
