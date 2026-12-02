@@ -404,6 +404,18 @@ fn headless_frames_with_64_tracks_recording() {
     app.ctl.stop_recording().unwrap();
 }
 
+/// The About window and the menu-bar mark draw, and the window stays open.
+#[test]
+fn about_window_draws() {
+    let ctl = Controller::with_device(Settings::default(), fake(2, FakeSpeed::Manual)).unwrap();
+    let mut app = OsmtApp::new(ctl);
+    app.about = true;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+    assert!(app.about);
+}
+
 /// FR-02: picking a device that lacks the show's sample rate switches the
 /// show to a rate the device supports, except when an open recording
 /// folder's takes fix the rate; recording into such a folder at another

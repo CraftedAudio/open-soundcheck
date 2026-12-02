@@ -5,10 +5,12 @@
 //! - [`controller`]: app state and the link to the engine (no drawing).
 //! - [`app`]: the egui front end: device picker, show editor, track lanes
 //!   with live waveforms, meter bridge, transport, takes and markers.
+//! - [`brand`]: Crafted Audio mark and the About window (see TRADEMARKS.md).
 //! - Small pure helpers: [`selection`], [`timeline`], [`waveforms`],
 //!   [`record_safe`], [`settings`].
 
 pub mod app;
+pub mod brand;
 pub mod controller;
 pub mod record_safe;
 pub mod selection;

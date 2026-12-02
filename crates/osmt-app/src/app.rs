@@ -84,6 +84,8 @@ pub struct OsmtApp {
     pub view: TimelineView,
     /// Lanes or meter bridge.
     pub main_view: View,
+    /// Whether the About window is open.
+    pub about: bool,
     follow: bool,
     stop_guard: StopGuard,
     show_editor: bool,
@@ -111,6 +113,7 @@ impl OsmtApp {
             selection: Selection::default(),
             view: TimelineView::default(),
             main_view: View::Lanes,
+            about: false,
             follow: true,
             stop_guard: StopGuard::default(),
             show_editor: false,
@@ -154,6 +157,7 @@ impl OsmtApp {
 
         self.show_editor_window(&ctx);
         self.paste_window(&ctx);
+        crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
         self.update_title(&ctx);
         ctx.request_repaint_after(FRAME_INTERVAL);
@@ -305,10 +309,18 @@ impl OsmtApp {
                 ui.checkbox(&mut self.follow, "Follow playhead");
             });
             ui.menu_button("Options", |ui| self.options_menu(ui));
+            ui.menu_button("Help", |ui| {
+                if ui.button(format!("About {DISPLAY_NAME}")).clicked() {
+                    self.about = true;
+                }
+            });
             ui.separator();
             ui.selectable_value(&mut self.main_view, View::Lanes, "Lanes");
             ui.selectable_value(&mut self.main_view, View::MeterBridge, "Meter bridge");
             ui.toggle_value(&mut self.show_editor, "Show editor");
+            if crate::brand::menu_mark(ui) {
+                self.about = true;
+            }
         });
     }
 
@@ -1927,7 +1939,7 @@ fn playhead_color(ctl: &Controller) -> Color32 {
 /// Every non-ASCII character the UI draws; all must be in the bundled
 /// fonts (checked by a test), or egui shows a placeholder box. (The
 /// window title is drawn by the OS and may use others.)
-pub const UI_SYMBOLS: &str = "…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁";
+pub const UI_SYMBOLS: &str = "©…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁";
 
 /// `"#RRGGBB"` → color.
 pub fn parse_color(s: &str) -> Option<Color32> {

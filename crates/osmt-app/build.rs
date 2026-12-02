@@ -17,6 +17,9 @@ fn windows_resources() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon("../../assets/icon.ico")
+        // "Crafted Audio" is a trademark, not licensed under the GPL
+        // (TRADEMARKS.md): replace it in a modified version you distribute.
+        .set("CompanyName", "Crafted Audio")
         .set("ProductName", "Open Soundcheck MT")
         .set("FileDescription", "Open Soundcheck MT")
         .set("OriginalFilename", "Open Soundcheck MT.exe")
