@@ -97,6 +97,10 @@ pub enum CoreError {
     /// No free take number is left.
     #[error("no free take number")]
     TakeNumbersExhausted,
+
+    /// No free export folder name is left.
+    #[error("no free export folder name")]
+    ExportNamesExhausted,
 }
 
 /// Result alias for this crate.

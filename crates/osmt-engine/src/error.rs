@@ -57,6 +57,23 @@ pub enum EngineError {
     #[error("no track of the session is available on this device's outputs")]
     NothingToPlay,
 
+    /// No track has audio in the range to export (FR-16).
+    #[error("nothing to export: no track has audio in the range")]
+    NothingToExport,
+
+    /// The export was cancelled.
+    #[error("export cancelled")]
+    ExportCancelled,
+
+    /// Not enough free disk space for the export.
+    #[error("not enough disk space: the export needs {:.1} GB, {:.1} GB free", *needed as f64 / 1e9, *free as f64 / 1e9)]
+    NotEnoughSpace {
+        /// Bytes the export needs.
+        needed: u64,
+        /// Bytes free.
+        free: u64,
+    },
+
     /// The disk writer thread is gone or did not answer.
     #[error("disk writer thread is not responding")]
     WriterGone,

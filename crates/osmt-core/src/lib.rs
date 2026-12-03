@@ -8,6 +8,7 @@
 //!   show, takes and markers (FR-13, FR-14, FR-21, FR-23).
 //! - [`naming`]: file-name sanitizing, duplicate suffixes and take names.
 //! - [`RecordingFolder`]: folder layout and take-number allocation.
+//! - [`ExportSection`] and export names: what an export covers (FR-16, FR-24).
 //!
 //! Both file types carry a `format` and a `version`; newer versions are
 //! refused and older ones migrated on load.
@@ -15,6 +16,7 @@
 //! This crate has no audio or GUI dependencies.
 
 mod error;
+mod export;
 mod folder;
 mod io;
 pub mod naming;
@@ -22,6 +24,9 @@ mod session;
 mod show;
 
 pub use error::{CoreError, Result};
+pub use export::{
+    export_bext_description, export_file_name, numbered_export_name, ExportDir, ExportSection,
+};
 pub use folder::{
     RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR, PEAKS_DIR,
     RECOVERY_DIR, SESSION_FILE,

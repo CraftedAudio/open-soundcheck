@@ -15,6 +15,9 @@
 //! - [`load_peaks`] / [`PeakLoader`]: waveform peaks from the cache, rebuilt
 //!   from the WAV when missing or stale (FR-12, NFR-10).
 //!
+//! - [`Exporter`] / [`export_sections`]: export a range, or every marker
+//!   section, to stems in `Exports/` (FR-16).
+//!
 //! - [`recover`]: rebuild a session after a crash; [`disk_time_left`]
 //!   (FR-07, FR-13, NFR-04).
 //!
@@ -23,6 +26,7 @@
 mod capture;
 mod device;
 mod error;
+mod export;
 #[cfg(feature = "fake-device")]
 mod fake;
 mod input;
@@ -44,6 +48,7 @@ pub use device::{
     STANDARD_RATES,
 };
 pub use error::{EngineError, Result};
+pub use export::{export_sections, ExportEvent, ExportResult, Exporter};
 #[cfg(feature = "fake-device")]
 pub use fake::{
     counter_sample, decode_counter, FakeConfig, FakeSignal, FakeSource, FakeSpeed,
