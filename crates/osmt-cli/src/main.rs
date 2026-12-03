@@ -10,7 +10,10 @@
 //!   markers and auto-splice (FR-05, FR-10, FR-23).
 //! - `osmt-cli play`: play a recording folder to the outputs, with seek,
 //!   loop, markers, mute/solo (FR-08, FR-09, FR-14, FR-21).
+//! - `osmt-cli export`: export a time range, a take or every marker
+//!   section to stems (FR-16).
 
+mod export;
 mod play;
 mod record;
 
@@ -136,6 +139,29 @@ enum Command {
         #[arg(long)]
         seconds: Option<f64>,
     },
+    /// Export a time range, a take, or every marker section to stems in the
+    /// recording folder's Exports/ (one mono WAV per track with audio).
+    #[command(group(clap::ArgGroup::new("what").required(true).args(["range", "take", "sections"])))]
+    Export {
+        /// Recording folder (contains session.json).
+        #[arg(long)]
+        folder: PathBuf,
+        /// Time range on the session timeline, e.g. 1:00-2:30.
+        #[arg(long)]
+        range: Option<String>,
+        /// One take's range.
+        #[arg(long)]
+        take: Option<u32>,
+        /// Every marker-to-marker section, one folder each, named after the markers.
+        #[arg(long)]
+        sections: bool,
+        /// Export name (folder and file-name suffix); default: Export NNN.
+        #[arg(long, conflicts_with = "sections")]
+        name: Option<String>,
+        /// Take track names from this show (same track IDs).
+        #[arg(long)]
+        show: Option<PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -200,6 +226,21 @@ fn main() -> Result<()> {
             from,
             loop_range,
             seconds,
+        }),
+        Command::Export {
+            folder,
+            range,
+            take,
+            sections,
+            name,
+            show,
+        } => export::export(export::ExportArgs {
+            folder,
+            show,
+            range,
+            take,
+            sections,
+            name,
         }),
     }
 }
@@ -385,6 +426,42 @@ mod tests {
             cli.command,
             Command::Meter { seconds: Some(s), .. } if s == 1.5
         ));
+    }
+
+    #[test]
+    fn export_needs_exactly_one_range_kind() {
+        let ok = |a: &[&str]| Cli::try_parse_from(a).is_ok();
+        assert!(ok(&[
+            "osmt-cli",
+            "export",
+            "--folder",
+            "x",
+            "--range",
+            "1:00-2:00"
+        ]));
+        assert!(ok(&["osmt-cli", "export", "--folder", "x", "--sections"]));
+        assert!(ok(&[
+            "osmt-cli", "export", "--folder", "x", "--take", "2", "--name", "Song"
+        ]));
+        assert!(!ok(&["osmt-cli", "export", "--folder", "x"]));
+        assert!(!ok(&[
+            "osmt-cli",
+            "export",
+            "--folder",
+            "x",
+            "--take",
+            "1",
+            "--sections"
+        ]));
+        assert!(!ok(&[
+            "osmt-cli",
+            "export",
+            "--folder",
+            "x",
+            "--sections",
+            "--name",
+            "a"
+        ]));
     }
 
     #[test]

@@ -81,6 +81,10 @@ cargo run -p osmt-app --release
   - Use case 2: *Open recording folder…* loads that recording and its show. Open another show afterwards to play into a console with different channel numbers.
 - **Show editor:** track count, names, channels, colors and format. *Paste names…* takes one name per line, e.g. copied from the console.
 - **Track lanes:** drag ☰ to reorder lanes. Click a header to select it; Shift-click selects a range and Ctrl/Cmd-click adds or removes a lane. To color lanes, click the strip on a header's left edge or right-click the header (or use *Color…*); the color applies to the whole selection and shows as that strip plus a fade across the header.
+- **Selection and export:** drag on the ruler to select a time range (a click still moves the playhead). Drag a selection edge to move it; with *Snap* on, edges snap to markers. Double-click between two markers to select that section (e.g. one song). I / O set the start / end at the playhead, and Esc clears the selection.
+  - *Export…* writes the selection as stems: one mono WAV per track with audio in the range, into a new folder in `Exports/` named after the marker at the start (you can rename it). Files are `<track name>_<export name>.wav`, sample-exact, in the recording's format, with the original position as the BWF time reference, so they line up in a DAW. Markers inside the range are kept.
+  - *Export sections…* exports every marker-to-marker section at once, one folder each.
+  - Exports run in the background with a progress bar and can be cancelled. Recordings are never modified, and an existing export is never overwritten.
 - **Meter bridge view:** one meter per track, labeled with its name and channel. Meters show input levels, or playback levels while playing.
 - **Stop while recording:** hold the Stop button for 1 s, or double-click it.
 - **Hotkeys:**
@@ -89,7 +93,8 @@ cargo run -p osmt-app --release
   - M: marker
   - Home: start
   - PageUp / PageDown: previous / next marker
-  - L: loop the section between markers
+  - L: loop the selection, or the section between the markers around the playhead
+  - I / O: selection start / end at the playhead; Esc: clear the selection
 
 Settings (last device, recent files) live in the OS config folder under "Open Soundcheck MT". The log of the last run is `osmt.log` in the app's local data folder (on Windows, `%LOCALAPPDATA%\CraftedAudio\Open Soundcheck MT\data`). If the app quits while recording, it offers to recover the recording at the next start.
 
@@ -122,6 +127,14 @@ cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --show OtherConso
 ```
 
 Each track plays on its current channel number; `--show` takes names and channels from another show file (same track IDs), for playing into a different console. While playing: Enter or `p` play/pause, `0` start, `n`/`b` next/previous marker, `l` loop between the markers around the playhead, `l 1:00-2:30`, `l off`, `seek 1:23`, `mute 3`, `solo 3`, `q` quit.
+
+Export stems from a recording folder (into its `Exports/`):
+
+```sh
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --sections                      # every marker section
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --range 12:30-17:05 --name "Song 3"
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
+```
 
 ### Release builds
 

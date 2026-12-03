@@ -51,7 +51,7 @@ pub fn parse_time(s: &str) -> Option<f64> {
 }
 
 /// Parses `A-B` (two times) into seconds.
-fn parse_range(s: &str) -> Option<(f64, f64)> {
+pub fn parse_range(s: &str) -> Option<(f64, f64)> {
     let (a, b) = s.split_once('-')?;
     let (a, b) = (parse_time(a)?, parse_time(b)?);
     (b > a).then_some((a, b))
