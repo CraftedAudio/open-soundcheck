@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<!-- AppStream metadata for the Linux AppImage (.github/workflows/release.yml).
+     @VERSION@ and @DATE@ are filled in when the package is built. -->
+<component type="desktop-application">
+  <id>io.github.CraftedAudio.OpenSoundcheckMT</id>
+  <name>Open Soundcheck MT</name>
+  <summary>Multitrack recorder and player for live sound</summary>
+  <developer_name>Crafted Audio</developer_name>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      Open Soundcheck MT records every channel of a mixing console to its own
+      WAV file during a show, and plays those files back into the console the
+      next day for a virtual soundcheck.
+    </p>
+    <ul>
+      <li>One mono Broadcast WAV file per track per take, ready for any DAW</li>
+      <li>Gapless splice, markers and a waveform lane for every track</li>
+      <li>Meter bridge for the line check</li>
+      <li>Select, loop and export songs as stems</li>
+      <li>Built not to lose audio: headers are rewritten every 5 seconds and recordings recover after a crash</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.CraftedAudio.OpenSoundcheckMT.desktop</launchable>
+  <icon type="stock">osmt</icon>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Recorder</category>
+  </categories>
+  <url type="homepage">https://github.com/CraftedAudio/open-soundcheck</url>
+  <url type="bugtracker">https://github.com/CraftedAudio/open-soundcheck/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Recording an 18-track band</caption>
+      <image>https://raw.githubusercontent.com/CraftedAudio/open-soundcheck/main/assets/screenshots/hero.png</image>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <binary>osmt-app</binary>
+    <binary>osmt-cli</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
