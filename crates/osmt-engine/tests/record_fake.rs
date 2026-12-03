@@ -178,11 +178,31 @@ fn ten_splices_under_load_lose_zero_samples() {
     let rec = open(&dev, RecorderOptions::default());
     rec.record(folder.clone(), Session::new(show(&channels), None))
         .unwrap();
+    // The unthrottled fake device waits for the writer (backpressure), so its
+    // clock can stand still while a slow disk catches up. Two splices at one
+    // frame are one splice (no empty take), so each splice waits until the
+    // device has moved on. A real device's clock never stops.
+    let wait_past = |frame: u64| {
+        let t0 = std::time::Instant::now();
+        loop {
+            let now = rec.input().stats().frames();
+            if now > frame {
+                return now;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(30), "device stalled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // At or after the record start frame.
+    let mut last = rec.input().stats().frames();
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(25));
+        wait_past(last);
         rec.splice().unwrap();
+        last = rec.input().stats().frames();
     }
     std::thread::sleep(Duration::from_millis(25));
+    wait_past(last);
     let s = rec.stop().unwrap();
 
     assert_eq!(s.takes.len(), 11);
