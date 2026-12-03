@@ -145,16 +145,18 @@ Each milestone ends when its "Done when" passes. Stop and report after each one.
 3. **osmt-core.** Show config and session types, JSON v1 with versioning, track count/default names/channel rules (FR-18–FR-22), take numbering, file naming and sanitizing, folder creation.
    *Done when:* the model tests above pass.
 4. **Engine: devices + meters.** List hosts and devices (ASIO default on Windows), open input, peak meters via atomics, fake device. `osmt-cli devices`, `osmt-cli meter`.
-   *Done when:* meters work on the fake device; human confirms meters on real hardware. (ASIO confirmation deferred to Milestone 8, see docs/decisions.md.)
+   *Done when:* meters work on the fake device; human confirms meters on real hardware. (ASIO confirmation deferred to the release milestone, now 9; see docs/decisions.md.)
 5. **Engine: record + splice.** Capture ring → disk writer → one file per armed track per take; dropout counter; gapless splice; auto-splice; waveform peaks from the writer as engine events plus peak-cache files. `osmt-cli record --show show.osmt --out <folder>`.
    *Done when:* splice, take and peak tests pass on the fake device; human confirms 64 ch × 48 kHz × 30 min with 0 dropouts and 10 splices on real hardware.
 6. **Engine: playback.** Disk reader → playback ring → outputs by current channel number; seek, loop, mute/solo; load peak files, rebuild missing/invalid ones in the background. `osmt-cli play`.
    *Done when:* fake-device loopback shows no channel offset and correct remapping; human confirms on hardware.
 7. **GUI v0.1.** Device picker (ASIO control-panel button on Windows), show config editor (track count, names, channel numbers, paste names list), **track lanes** with live waveforms, lane headers (number, name, channel, arm, mute, solo, color, meter), multi-select, track colors, lane reordering, unavailable-track display, meter bridge labeled with track name and channel number, transport, record-safe stop, Splice button, markers, takes list, disk time remaining, new/open/save, autosave, crash recovery.
    *Done when:* SPEC use cases 1, 2 and 4 work end to end without the CLI.
-8. **Release v0.1.** First step: make ASIO unconditional on Windows again (`asio` feature on for every Windows build, CI `OSMT_ASIO: "true"`, ASIO test gated on `cfg(windows)`), add the ASIO control-panel call, and the human confirms meters, record and playback through an ASIO driver from a CI-built release candidate. Then: macOS build, Windows zip with the ASIO SDK license notice, Linux AppImage, via GitHub Releases. Signing is done by the human.
+8. **Selection + export.** Timeline selection (FR-24: ruler drag, edge drag, snap to markers, I/O hotkeys, double-click between markers), loop the selection (L), export the selection to stems (FR-16) in `Exports/` on a background thread with progress, and batch export of every marker-to-marker section.
+   *Done when:* fake-device tests show an export spanning a splice is sample-exact with the original BWF time reference, batch export makes one folder per section, sources are untouched and no file is overwritten; human confirms selection, loop and export in the app.
+9. **Release v0.1.** First step: make ASIO unconditional on Windows again (`asio` feature on for every Windows build, CI `OSMT_ASIO: "true"`, ASIO test gated on `cfg(windows)`), add the ASIO control-panel call, and the human confirms meters, record and playback through an ASIO driver from a CI-built release candidate. Then: macOS build, Windows zip with the ASIO SDK license notice, Linux AppImage, via GitHub Releases. Signing is done by the human.
 
-v0.2 (not before v0.1 ships): timeline selection with loop (FR-24), export selection to stems (FR-16). (Waveform track lanes, FR-12, moved into v0.1.)
+v0.3 (not before v0.1 ships): OSC and phone remote (FR-17). (Waveform track lanes, FR-12, and selection/export, FR-24/FR-16, moved into v0.1.)
 
 ## Ask the human before
 
