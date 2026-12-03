@@ -10,6 +10,10 @@ Open Soundcheck MT (`osmt`) records every console channel to its own WAV file du
 
 > **Status:** version 0.1.0 is in development; it is not released yet. Recording, gapless splice, playback and the desktop app all work, and release builds for Windows (ASIO), macOS and Linux are being tested. Selecting a time range, looping it and exporting it (or every song between markers) as stems are new and in testing. See [`SPEC.md`](SPEC.md) for the full specification and milestone plan.
 
+![Open Soundcheck MT recording an 18-track band: live waveforms per track, a marker per song and a meter on every lane](assets/screenshots/hero.png)
+
+The [user manual](docs/manual/OpenSoundcheckMT-Manual.pdf) (PDF) explains setup, recording, the virtual soundcheck and exporting stems. Release packages include it, and the app opens it from **Help → User manual (PDF)**.
+
 ## Goals for v1
 
 - Record 64+ channels at 48 kHz / 24-bit for 3+ hours with zero dropped samples.
@@ -139,6 +143,16 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 ### Release builds
 
 The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). Run it by hand for a release candidate; its packages stay as workflow artifacts. Pushing a tag `vX.Y.Z` that matches the workspace version also creates a draft GitHub Release, which the maintainer signs and publishes. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py); on Windows, the `build.rs` of `osmt-app` and `osmt-cli` embeds it in both `.exe` files.
+
+### User manual
+
+[`docs/manual/OpenSoundcheckMT-Manual.pdf`](docs/manual/OpenSoundcheckMT-Manual.pdf) is built from the real app. The release packages bundle it (next to the Windows exe, in the macOS app's `Resources`, in the AppImage's `usr/share/doc/osmt`). To rebuild it after a UI change (needs Python with Pillow and ReportLab, and the [Inter](https://github.com/rsms/inter/releases) and DejaVu Sans Mono fonts in one folder):
+
+```sh
+cargo run --release -p osmt-app --example manual_shots -- <work dir> <shots dir>   # screenshots of an 18-track demo show
+python docs/manual/make_images.py <shots dir> <font dir>                            # crops, window tour, README hero
+python docs/manual/build_manual.py <font dir>                                       # the PDF
+```
 
 ### Checks run in CI
 

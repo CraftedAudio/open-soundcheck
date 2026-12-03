@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Screenshots for the user manual (`docs/manual/`).
+//!
+//! Synthesizes a three-song set by an 18-piece band input list, writes the
+//! first two songs as a real recording folder (two takes, a splice,
+//! markers), then runs the real app on the Fake device, whose inputs play
+//! the third song. The app records it live and the script takes
+//! screenshots of each scene as PPM files.
+//!
+//! ```sh
+//! cargo run --release -p osmt-app --example manual_shots -- <work dir> <image dir>
+//! ```
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::f64::consts::TAU;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use eframe::egui;
+use osmt_app::settings::Settings;
+use osmt_app::{Controller, OsmtApp};
+use osmt_core::{naming, rfc3339_utc, RecordingFolder, Session, ShowConfig};
+use osmt_engine::{Device, FakeConfig, FakeSignal, FakeSpeed};
+use osmt_wav::{Bext, SampleFormat, WavSpec, WavWriter, WriterOptions};
+
+const RATE: f64 = 48_000.0;
+
+const TRACKS: [(&str, &str); 18] = [
+    ("Kick In", "#E5484D"),
+    ("Kick Out", "#E5484D"),
+    ("Snare Top", "#F76B15"),
+    ("Snare Bot", "#F76B15"),
+    ("Hi-Hat", "#FFC53D"),
+    ("Tom 1", "#FFC53D"),
+    ("Tom 2", "#FFC53D"),
+    ("Floor Tom", "#FFC53D"),
+    ("OH L", "#8D8D8D"),
+    ("OH R", "#8D8D8D"),
+    ("Bass DI", "#8E4EC6"),
+    ("Gtr 1", "#30A46C"),
+    ("Gtr 2", "#30A46C"),
+    ("Keys L", "#3E63DD"),
+    ("Keys R", "#3E63DD"),
+    ("Lead Vox", "#D6409F"),
+    ("BV 1", "#E93D82"),
+    ("BV 2", "#E93D82"),
+];
+
+/// (start s, end s, bpm, energy, name)
+const SONGS: [(f64, f64, f64, f64, &str); 3] = [
+    (18.0, 96.0, 128.0, 1.0, "Opener"),
+    (106.0, 176.0, 74.0, 0.55, "Ballad"),
+    (186.0, 270.0, 142.0, 1.0, "Closer"),
+];
+const TOTAL_S: f64 = 280.0;
+const TAKE2_AT: f64 = 101.0;
+const LIVE_AT: f64 = 181.0;
+
+// ---------------------------------------------------------------- synthesis
+
+struct Rng(u64);
+impl Rng {
+    fn f(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    }
+}
+
+struct Ctx {
+    energy: f64,
+    beat: f64,
+    bar: u64,
+    chorus: bool,
+    fill: bool,
+    ballad: bool,
+    fade: f64,
+    root: f64,
+}
+
+const PROG: [f64; 4] = [0.0, 8.0, 3.0, 10.0]; // A F C G, semitones above A
+
+fn ctx(t: f64) -> Option<Ctx> {
+    let (s, e, bpm, energy, name) = SONGS.iter().copied().find(|s| t >= s.0 && t < s.1)?;
+    let local = t - s;
+    let beat = local * bpm / 60.0;
+    let bar = (beat / 4.0) as u64;
+    let phrase = bar.saturating_sub(4) % 16;
+    let chorus = bar >= 4 && phrase >= 8;
+    let fade = (local / 0.3).min(1.0) * ((e - t) / 1.5).clamp(0.0, 1.0);
+    Some(Ctx {
+        energy: energy
+            * if bar < 4 {
+                0.6
+            } else if chorus {
+                1.0
+            } else {
+                0.72
+            },
+        beat,
+        bar,
+        chorus,
+        fill: phrase % 8 == 7,
+        ballad: name == "Ballad",
+        fade,
+        root: 55.0 * 2f64.powf(PROG[(bar / 2 % 4) as usize] / 12.0),
+    })
+}
+
+/// Time since the last grid hit at `step` beats (offset `off`), if within the bar pattern.
+fn since(beat: f64, step: f64, off: f64, bpm_beats_per_s: f64) -> f64 {
+    let x = beat - off;
+    if x < 0.0 {
+        return 99.0;
+    }
+    (x % step) / bpm_beats_per_s
+}
+
+fn harm(f: f64, t: f64, n: usize, bright: f64) -> f64 {
+    (1..=n)
+        .map(|k| (TAU * f * k as f64 * t).sin() * bright.powi(k as i32 - 1) / k as f64)
+        .sum()
+}
+
+/// One sample of every track at time `t`.
+fn frame(t: f64, rng: &mut Rng, lp: &mut [f64; 4]) -> [f64; 18] {
+    let mut o = [0.0f64; 18];
+    let n1 = rng.f();
+    let n2 = rng.f();
+    // Hiss on every channel.
+    for (i, v) in o.iter_mut().enumerate() {
+        *v = n1 * 0.0015 * (1.0 + i as f64 * 0.05);
+    }
+    // Crowd between songs.
+    let crowd_env = SONGS
+        .iter()
+        .map(|s| {
+            let a = t - s.1;
+            if (0.0..10.0).contains(&a) {
+                (a / 0.8).min(1.0) * (1.0 - a / 10.0)
+            } else {
+                0.0
+            }
+        })
+        .sum::<f64>();
+    lp[0] += 0.08 * (n2 - lp[0]);
+    let crowd = lp[0] * crowd_env * 1.6;
+    o[8] += crowd;
+    o[9] += crowd * 0.9;
+    o[15] += crowd * 0.15;
+
+    let Some(c) = ctx(t) else {
+        // Talk on the lead vocal between songs.
+        let s = (t * 4.3).fract();
+        if crowd_env > 0.2 && s < 0.6 && (t * 0.9).fract() < 0.7 {
+            o[15] += harm(150.0 + 20.0 * (t * 3.1).sin(), t, 6, 0.6) * 0.18 * (s * 6.0).sin().abs();
+        }
+        return o;
+    };
+    let bps = SONGS.iter().find(|s| t >= s.0 && t < s.1).unwrap().2 / 60.0;
+    let e = c.energy * c.fade;
+    let in_bar = c.beat % 4.0;
+
+    // Drums (no drums in the ballad's first 8 bars).
+    let drums = !(c.ballad && c.bar < 8);
+    let mut kick = 0.0;
+    let mut snare = 0.0;
+    if drums {
+        let kpat = if c.chorus { 1.0 } else { 2.0 };
+        let dk = since(c.beat, kpat, 0.0, bps);
+        let dk = if !c.chorus && (1.0..2.0).contains(&in_bar) {
+            99.0
+        } else {
+            dk
+        };
+        let ph = 50.0 * dk + 2.0 * (1.0 - (-40.0 * dk).exp());
+        kick = (TAU * ph).sin() * (-dk * 22.0).exp() * e;
+        o[0] += kick * 0.9 + n1 * (-dk * 200.0).exp() * 0.2 * e;
+        o[1] += (TAU * ph * 0.95).sin() * (-dk * 12.0).exp() * e * 0.7;
+        let ds = since(c.beat, 2.0, 1.0, bps);
+        let ds = if c.ballad {
+            since(c.beat, 4.0, 2.0, bps)
+        } else {
+            ds
+        };
+        snare = (n2 * 0.6 + (TAU * 190.0 * ds).sin() * 0.5) * (-ds * 16.0).exp() * e;
+        let ghost = if c.chorus {
+            n2 * (-since(c.beat, 1.0, 0.75, bps) * 40.0).exp() * 0.12 * e
+        } else {
+            0.0
+        };
+        o[2] += snare * 0.85 + ghost;
+        o[3] += n1 * (-ds * 20.0).exp() * 0.55 * e;
+        let hstep = if c.ballad { 1.0 } else { 0.5 };
+        let dh = since(c.beat, hstep, 0.0, bps);
+        let open = c.chorus && (in_bar - 3.5).abs() < 0.25;
+        let accent = if ((c.beat * 2.0) as u64).is_multiple_of(2) {
+            1.0
+        } else {
+            0.55
+        };
+        let hat = (n1 - lp[1])
+            * (-dh * if open { 6.0 } else { 70.0 }).exp()
+            * if open { 0.16 } else { 0.11 * accent }
+            * e;
+        lp[1] += 0.5 * (n1 - lp[1]);
+        o[4] += hat;
+        if c.fill && in_bar >= 2.0 {
+            let d16 = since(c.beat, 0.25, 0.0, bps);
+            let which = ((in_bar - 2.0) / 0.67) as usize;
+            let f = [180.0, 135.0, 95.0][which.min(2)];
+            let tom = (TAU * f * d16).sin() * (-d16 * 10.0).exp() * 0.8 * e;
+            o[5 + which.min(2)] += tom;
+            o[8] += tom * 0.25;
+            o[9] += tom * 0.3;
+        }
+        let crash = if c.chorus && c.bar % 8 == 0 && in_bar < 4.0 {
+            let d = in_bar / bps;
+            n2 * (-d * 1.1).exp() * 0.45 * e
+        } else {
+            0.0
+        };
+        o[8] += hat * 0.9 + snare * 0.35 + kick * 0.15 + crash;
+        o[9] += hat * 0.5 + snare * 0.3 + kick * 0.2 + crash * 0.9;
+    }
+
+    // Bass: eighths (whole notes in the ballad).
+    let step = if c.ballad { 4.0 } else { 0.5 };
+    let db = since(c.beat, step, 0.0, bps);
+    let pump = if c.ballad {
+        0.35 + 0.65 * (-db * 0.8).exp()
+    } else {
+        0.2 + 0.8 * (-db * 7.0).exp()
+    };
+    o[10] += harm(c.root, t, 5, 0.7) * pump * 0.4 * e;
+
+    // Guitars.
+    let g = c.root * 2.0;
+    if !c.ballad || c.chorus {
+        let dg = since(c.beat, if c.chorus { 1.0 } else { 0.5 }, 0.0, bps);
+        let env = if c.chorus {
+            0.3 + 0.7 * (-dg * 4.0).exp()
+        } else {
+            (-dg * 18.0).exp() * 0.5
+        };
+        let chord = harm(g, t, 7, 0.8) + harm(g * 1.4983, t, 7, 0.8) + harm(g * 2.0, t, 5, 0.7);
+        o[11] += chord * env * 0.2 * e;
+    }
+    let arp = [1.0, 1.4983, 2.0, 2.5198][((c.beat * 2.0) as usize) % 4];
+    let da = since(c.beat, 0.5, 0.0, bps);
+    o[12] += harm(g * 2.0 * arp, t, 4, 0.5) * (-da * 9.0).exp() * 0.22 * e;
+
+    // Keys: pad, louder in the ballad.
+    let pad = harm(c.root * 4.0, t, 3, 0.4)
+        + harm(c.root * 4.0 * 1.2599, t, 3, 0.4)
+        + harm(c.root * 4.0 * 1.4983, t, 3, 0.4);
+    let kl = if c.ballad { 0.32 } else { 0.12 };
+    o[13] += pad * kl * c.fade * (0.8 + 0.2 * (t * 0.7).sin());
+    o[14] += pad * kl * c.fade * (0.8 + 0.2 * (t * 0.7 + 1.5).sin());
+
+    // Vocals: phrases with breaths, syllables, vibrato.
+    let sing = c.bar >= 4 && !(c.bar % 4 == 3 && in_bar >= 2.0);
+    if sing {
+        let syl = (c.beat * 2.0).fract();
+        let env = (syl * 12.0).min(1.0) * (1.0 - syl * 0.55);
+        let note = [0.0, 3.0, 5.0, 7.0, 5.0, 3.0, 0.0, -2.0][(c.beat as usize) % 8];
+        let f0 = c.root * 4.0 * 2f64.powf(note / 12.0) * (1.0 + 0.006 * (TAU * 5.5 * t).sin());
+        let vowel = 0.55 + 0.3 * (c.beat * 1.7).sin();
+        let lead = harm(f0, t, 8, vowel) * env * if c.chorus { 0.5 } else { 0.38 };
+        o[15] += lead * c.fade + kick * 0.04 + snare * 0.05;
+        if c.chorus {
+            o[16] += harm(f0 * 1.2599, t, 6, vowel) * env * 0.28 * c.fade + snare * 0.04;
+            o[17] += harm(f0 * 1.4983, t, 6, vowel) * env * 0.25 * c.fade + snare * 0.04;
+        }
+    }
+    o
+}
+
+fn synth() -> Vec<Vec<f32>> {
+    let n = (TOTAL_S * RATE) as usize;
+    let mut out: Vec<Vec<f32>> = (0..18).map(|_| Vec::with_capacity(n)).collect();
+    let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+    let mut lp = [0.0; 4];
+    for i in 0..n {
+        let f = frame(i as f64 / RATE, &mut rng, &mut lp);
+        for (k, v) in f.iter().enumerate() {
+            out[k].push(v.tanh() as f32 * 0.95);
+        }
+    }
+    out
+}
+
+// ------------------------------------------------------- recording folder
+
+fn show() -> ShowConfig {
+    let mut s = ShowConfig::new("Riverside Hall - The Lanterns", 18).unwrap();
+    let names: Vec<&str> = TRACKS.iter().map(|t| t.0).collect();
+    s.rename_from_list(&names.join("\n"));
+    for (i, (_, color)) in TRACKS.iter().enumerate() {
+        s.set_color(&[i as u32 + 1], Some(color)).unwrap();
+    }
+    s.arm_all(None);
+    s
+}
+
+fn write_takes(root: &Path, audio: &[Vec<f32>]) -> PathBuf {
+    let rec = root.join("Riverside Hall 2026-12-05");
+    let _ = std::fs::remove_dir_all(&rec);
+    let folder = RecordingFolder::create(&rec).unwrap();
+    let mut session = Session::new(show(), None);
+    let ids: Vec<u32> = (1..=18).collect();
+    for (k, (a, b)) in [(0.0, TAKE2_AT), (TAKE2_AT, LIVE_AT)]
+        .into_iter()
+        .enumerate()
+    {
+        let alloc = folder.allocate_take(&session, &ids).unwrap();
+        let (s0, s1) = ((a * RATE) as usize, (b * RATE) as usize);
+        for f in &alloc.files {
+            let name = &session.show.track(f.track_id).unwrap().name;
+            let mut w = WavWriter::create_new(
+                alloc.path_of(f),
+                WavSpec {
+                    sample_rate: RATE as u32,
+                    format: SampleFormat::Pcm24,
+                },
+                &Bext::new(
+                    naming::bext_description(name, alloc.number),
+                    s0 as u64,
+                    SystemTime::now(),
+                ),
+                WriterOptions::default(),
+            )
+            .unwrap();
+            w.write_samples(&audio[f.track_id as usize - 1][s0..s1])
+                .unwrap();
+            w.finish().unwrap();
+        }
+        let mut take = alloc.into_take(rfc3339_utc(SystemTime::now()), s0 as u64, k > 0);
+        take.length_samples = (s1 - s0) as u64;
+        session.add_take(take);
+    }
+    session
+        .add_marker(1, (SONGS[0].0 * RATE) as u64, "Opener")
+        .unwrap();
+    session
+        .add_marker(2, ((SONGS[1].0 - TAKE2_AT) * RATE) as u64, "Ballad")
+        .unwrap();
+    folder.save_session(&session).unwrap();
+    rec
+}
+
+// ------------------------------------------------------------ the script
+
+struct Shots {
+    app: OsmtApp,
+    out: PathBuf,
+    rec: PathBuf,
+    step: usize,
+    since: Instant,
+    /// Set by the screenshot callback once the image is saved.
+    waiting: Option<Arc<AtomicBool>>,
+    marked: bool,
+}
+
+fn save_ppm(path: &Path, img: &egui::ColorImage) {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    write!(f, "P6\n{} {}\n255\n", img.size[0], img.size[1]).unwrap();
+    for p in &img.pixels {
+        f.write_all(&[p.r(), p.g(), p.b()]).unwrap();
+    }
+}
+
+impl Shots {
+    fn elapsed(&self) -> f64 {
+        self.since.elapsed().as_secs_f64()
+    }
+
+    fn next(&mut self) {
+        self.step += 1;
+        self.since = Instant::now();
+    }
+
+    fn shoot(&mut self, ctx: &egui::Context, name: &'static str) {
+        let done = Arc::new(AtomicBool::new(false));
+        self.waiting = Some(Arc::clone(&done));
+        let path = self.out.join(format!("{name}.ppm"));
+        ctx.request_screenshot(move |img| {
+            save_ppm(&path, &img);
+            eprintln!("saved {name} ({}x{})", img.size[0], img.size[1]);
+            done.store(true, Ordering::Release);
+        });
+    }
+
+    fn fit(&mut self, seconds: f64) {
+        let w = self.app.lanes_width();
+        self.app.view.fit((seconds * RATE) as u64, w);
+    }
+
+    fn script(&mut self, ctx: &egui::Context) {
+        match &self.waiting {
+            Some(done) if !done.load(Ordering::Acquire) => return,
+            Some(_) => self.waiting = None,
+            None => {}
+        }
+        let t = self.elapsed();
+        match self.step {
+            // Waveforms of takes 1 and 2 loaded.
+            0 => {
+                if t > 1.0 && (self.app.ctl.waves().len() >= 36 || t > 30.0) {
+                    self.app.follow = false;
+                    self.next();
+                }
+            }
+            1 => {
+                self.app.ctl.record().unwrap();
+                self.next();
+            }
+            // Record the third song; drop a marker as it starts.
+            2 => {
+                self.fit(262.0);
+                if t > 5.0 && !self.marked {
+                    self.marked = true;
+                    self.app.ctl.add_marker().unwrap();
+                }
+                if t > 46.0 {
+                    self.shoot(ctx, "hero");
+                    self.next();
+                }
+            }
+            3 => {
+                self.app.main_view = osmt_app::app::View::MeterBridge;
+                if t > 1.5 {
+                    self.shoot(ctx, "meter-bridge");
+                    self.next();
+                }
+            }
+            4 => {
+                self.app.main_view = osmt_app::app::View::Lanes;
+                self.app.ctl.stop_recording().unwrap();
+                self.next();
+            }
+            // The recorder's final session arrives after the stop; rename
+            // the take and marker names once it is in.
+            5 => {
+                if t < 2.0 {
+                    return;
+                }
+                let ctl = &mut self.app.ctl;
+                let ids: Vec<u32> = ctl
+                    .session()
+                    .unwrap()
+                    .markers
+                    .iter()
+                    .map(|m| m.id)
+                    .collect();
+                if let Some(&id) = ids.get(2) {
+                    ctl.rename_marker(id, "Closer").unwrap();
+                }
+                for (take, name) in [(1, "Opener"), (2, "Ballad"), (3, "Closer")] {
+                    ctl.rename_take(take, name).unwrap();
+                }
+                self.next();
+            }
+            // Virtual soundcheck: loop the ballad.
+            6 => {
+                let ctl = &mut self.app.ctl;
+                ctl.select_section_at((140.0 * RATE) as u64);
+                ctl.toggle_loop();
+                ctl.seek((150.0 * RATE) as u64);
+                ctl.play().unwrap();
+                self.next();
+            }
+            7 => {
+                let len = self.app.ctl.timeline_length() as f64 / RATE;
+                self.fit(len);
+                if t > 5.0 {
+                    self.shoot(ctx, "soundcheck");
+                    self.next();
+                }
+            }
+            8 => {
+                self.app.ctl.pause();
+                self.app.show_editor = true;
+                if t > 1.0 {
+                    self.shoot(ctx, "show-editor");
+                    self.next();
+                }
+            }
+            9 => {
+                self.app.show_editor = false;
+                self.app.about = true;
+                if t > 1.0 {
+                    self.shoot(ctx, "about");
+                    self.next();
+                }
+            }
+            10 => {
+                self.app.about = false;
+                if t < 0.1 {
+                    self.app.open_export_selection();
+                }
+                if t > 1.0 {
+                    self.shoot(ctx, "export-selection");
+                    self.next();
+                }
+            }
+            11 => {
+                if t < 0.1 {
+                    self.app.open_export_sections();
+                }
+                if t > 1.0 {
+                    self.shoot(ctx, "export-sections");
+                    self.next();
+                }
+            }
+            _ => {
+                eprintln!("done: {}", self.rec.display());
+                std::process::exit(0);
+            }
+        }
+    }
+}
+
+impl eframe::App for Shots {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.app.draw(ui);
+        self.script(ui.ctx());
+        ui.ctx().request_repaint();
+    }
+}
+
+fn main() -> eframe::Result {
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let (work, out) = (args[0].clone(), args[1].clone());
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+
+    eprintln!("synthesizing…");
+    let audio = synth();
+    let rec = write_takes(&work, &audio);
+    let live: Vec<Vec<f32>> = audio
+        .iter()
+        .map(|a| a[(LIVE_AT * RATE) as usize..].to_vec())
+        .collect();
+    drop(audio);
+    let device = Device::fake(FakeConfig {
+        name: "Fake Device".into(),
+        channels: 32,
+        buffer_frames: 256,
+        signal: FakeSignal::Clips(Arc::new(live)),
+        speed: FakeSpeed::RealTime,
+        ..FakeConfig::default()
+    });
+    let mut ctl = Controller::with_device(Settings::default(), device).unwrap();
+    ctl.open_folder(&rec).unwrap();
+    let app = OsmtApp::new(ctl);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(osmt_app::DISPLAY_NAME)
+            .with_inner_size([1600.0, 1000.0])
+            .with_resizable(false),
+        ..Default::default()
+    };
+    eframe::run_native(
+        osmt_app::DISPLAY_NAME,
+        options,
+        Box::new(move |_cc| {
+            Ok(Box::new(Shots {
+                app,
+                out,
+                rec,
+                step: 0,
+                since: Instant::now(),
+                waiting: None,
+                marked: false,
+            }))
+        }),
+    )
+}

@@ -1,0 +1,960 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Builds the user manual, docs/manual/OpenSoundcheckMT-Manual.pdf.
+
+    python docs/manual/build_manual.py <font dir>
+
+<font dir> holds Inter (OFL, https://github.com/rsms/inter: Inter-Regular,
+-Italic, -Light, -Medium, -SemiBold, -Bold, -Black .ttf) and DejaVuSansMono
+(-Bold) .ttf. Images come from docs/manual/images (make_images.py) and
+assets/. Needs ReportLab and Pillow.
+
+The Crafted Audio name and logo are trademarks of Crafted Audio and not
+covered by the GPL (TRADEMARKS.md).
+"""
+import re
+import sys
+import tempfile
+from pathlib import Path
+
+from PIL import Image as PILImage
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Flowable, Frame, Image,
+                                KeepTogether, NextPageTemplate, PageBreak, PageTemplate,
+                                Paragraph, Spacer, Table, TableStyle)
+from reportlab.platypus.tableofcontents import TableOfContents
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+IMG = HERE / "images"
+OUT = HERE / "OpenSoundcheckMT-Manual.pdf"
+VERSION = re.search(r'^version = "([^"]+)"', (REPO / "Cargo.toml").read_text(), re.M).group(1)
+EDITION = "December 2026"
+
+BG = colors.HexColor("#1B1B1F")
+TILE = colors.HexColor("#2A2A30")
+COPPER = colors.HexColor("#A06941")
+COPPER_L = colors.HexColor("#945B32")  # copper on light backgrounds
+ORANGE = colors.HexColor("#D98A50")
+CREAM = colors.HexColor("#F5EFE6")
+INK = colors.HexColor("#1B1B1F")
+GREY = colors.HexColor("#6B6B73")
+TIP_BG = colors.HexColor("#F8F1E8")
+RULE = colors.HexColor("#E2D9CE")
+
+PAGE_W, PAGE_H = letter
+MARGIN = 0.8 * inch
+CONTENT_W = PAGE_W - 2 * MARGIN
+
+
+# ------------------------------------------------------------------ fonts
+
+def register_fonts(d: Path):
+    for name, file in [("Inter", "Inter-Regular"), ("Inter-Italic", "Inter-Italic"),
+                       ("Inter-Light", "Inter-Light"), ("Inter-Medium", "Inter-Medium"),
+                       ("Inter-SemiBold", "Inter-SemiBold"), ("Inter-Bold", "Inter-Bold"),
+                       ("Inter-Black", "Inter-Black"), ("Mono", "DejaVuSansMono"),
+                       ("Mono-Bold", "DejaVuSansMono-Bold")]:
+        pdfmetrics.registerFont(TTFont(name, str(d / f"{file}.ttf")))
+    pdfmetrics.registerFontFamily("Inter", normal="Inter", bold="Inter-SemiBold",
+                                  italic="Inter-Italic", boldItalic="Inter-SemiBold")
+    pdfmetrics.registerFontFamily("Mono", normal="Mono", bold="Mono-Bold",
+                                  italic="Mono", boldItalic="Mono-Bold")
+
+
+# ----------------------------------------------------------------- styles
+
+def styles():
+    s = {}
+    s["body"] = ParagraphStyle("body", fontName="Inter", fontSize=10, leading=14.6,
+                               textColor=INK, spaceAfter=6)
+    s["small"] = ParagraphStyle("small", parent=s["body"], fontSize=8.5, leading=12,
+                                textColor=GREY)
+    s["caption"] = ParagraphStyle("caption", parent=s["small"], alignment=TA_CENTER,
+                                  spaceBefore=3, spaceAfter=12)
+    s["h1"] = ParagraphStyle("h1", fontName="Inter-Bold", fontSize=22, leading=27,
+                             textColor=INK, spaceBefore=0, spaceAfter=4)
+    s["kicker"] = ParagraphStyle("kicker", fontName="Inter-SemiBold", fontSize=9,
+                                 leading=12, textColor=COPPER_L, spaceAfter=2)
+    s["lead"] = ParagraphStyle("lead", parent=s["body"], fontName="Inter-Light",
+                               fontSize=12.5, leading=18, textColor=INK, spaceAfter=12)
+    s["h2"] = ParagraphStyle("h2", fontName="Inter-Bold", fontSize=13.5, leading=18,
+                             textColor=INK, spaceBefore=12, spaceAfter=5,
+                             keepWithNext=1)
+    s["h3"] = ParagraphStyle("h3", fontName="Inter-SemiBold", fontSize=10.5, leading=14,
+                             textColor=COPPER_L, spaceBefore=8, spaceAfter=3,
+                             keepWithNext=1)
+    s["bullet"] = ParagraphStyle("bullet", parent=s["body"], leftIndent=14,
+                                 bulletIndent=3, spaceAfter=3)
+    s["step"] = ParagraphStyle("step", parent=s["body"], leftIndent=20, bulletIndent=0,
+                               spaceAfter=4, bulletFontName="Inter-Bold",
+                               bulletColor=COPPER_L)
+    s["cell"] = ParagraphStyle("cell", parent=s["body"], fontSize=9, leading=12.5,
+                               spaceAfter=0)
+    s["cellh"] = ParagraphStyle("cellh", parent=s["cell"], fontName="Inter-SemiBold",
+                                textColor=CREAM)
+    s["code"] = ParagraphStyle("code", fontName="Mono", fontSize=8.2, leading=11.5,
+                               textColor=CREAM, leftIndent=8, rightIndent=8)
+    s["toc1"] = ParagraphStyle("toc1", fontName="Inter-SemiBold", fontSize=11,
+                               leading=20, textColor=INK)
+    s["toc2"] = ParagraphStyle("toc2", fontName="Inter", fontSize=9.5, leading=15,
+                               leftIndent=18, textColor=GREY)
+    return s
+
+
+ST = None  # set in main
+
+
+# --------------------------------------------------------------- flowables
+
+class Heading(Paragraph):
+    """A heading that goes into the contents and the PDF outline."""
+
+    def __init__(self, text, level, style, number=None):
+        self.toc_text = f"{number}  {text}" if number else text
+        self.toc_level = level
+        label = (f'<font color="#945B32">{number}</font>&nbsp;&nbsp;{text}'
+                 if number and level == 1 else text)
+        super().__init__(label, style)
+
+
+class Badge(Flowable):
+    """An orange numbered circle, as on the window tour image."""
+
+    def __init__(self, n, r=8.5):
+        super().__init__()
+        self.n, self.r = n, r
+        self.width = self.height = 2 * r
+
+    def draw(self):
+        c = self.canv
+        c.setFillColor(ORANGE)
+        c.setStrokeColor(CREAM)
+        c.setLineWidth(1.2)
+        c.circle(self.r, self.r, self.r, fill=1, stroke=1)
+        c.setFillColor(INK)
+        c.setFont("Inter-Bold", 9.5)
+        c.drawCentredString(self.r, self.r - 3.3, str(self.n))
+
+
+class Rule(Flowable):
+    def __init__(self, width=CONTENT_W, color=RULE, thickness=0.8, space=6):
+        super().__init__()
+        self.width, self.color, self.thickness, self.space = width, color, thickness, space
+        self.height = space * 2
+
+    def draw(self):
+        self.canv.setStrokeColor(self.color)
+        self.canv.setLineWidth(self.thickness)
+        self.canv.line(0, self.space, self.width, self.space)
+
+
+def p(text, style="body", keep=False):
+    para = Paragraph(text, ST[style])
+    para.keepWithNext = keep
+    return para
+
+
+def bullets(items, style="bullet"):
+    return [Paragraph(t, ST[style], bulletText="•") for t in items]
+
+
+def steps(items):
+    return [Paragraph(t, ST["step"], bulletText=f"{i}.") for i, t in enumerate(items, 1)]
+
+
+def picture(name, caption=None, width=CONTENT_W, border=True):
+    path = IMG / f"{name}.png"
+    w, h = PILImage.open(path).size
+    width = min(width, CONTENT_W)
+    img = Image(str(path), width=width, height=width * h / w)
+    t = Table([[img]], colWidths=[width])
+    t.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.6 if border else 0, colors.HexColor("#3A3A42")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    parts = [Spacer(1, 4), t]
+    if caption:
+        parts.append(p(caption, "caption"))
+    else:
+        parts.append(Spacer(1, 10))
+    return KeepTogether(parts)
+
+
+def note(text, title="Tip", color=COPPER):
+    inner = Paragraph(f'<font name="Inter-SemiBold" color="#945B32">{title}.</font> {text}',
+                      ST["body"])
+    t = Table([[inner]], colWidths=[CONTENT_W])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), TIP_BG),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, color),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    return KeepTogether([Spacer(1, 2), t, Spacer(1, 8)])
+
+
+def table(rows, widths, header=True, zebra=True):
+    data = []
+    for i, r in enumerate(rows):
+        style = "cellh" if header and i == 0 else "cell"
+        data.append([Paragraph(c, ST[style]) if isinstance(c, str) else c for c in r])
+    t = Table(data, colWidths=widths, repeatRows=1 if header else 0)
+    cmds = [
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.4, RULE),
+    ]
+    if header:
+        cmds.append(("BACKGROUND", (0, 0), (-1, 0), TILE))
+    if zebra:
+        for i in range(1 if header else 0, len(rows)):
+            if i % 2 == 0:
+                cmds.append(("BACKGROUND", (0, i), (-1, i), colors.HexColor("#FAF6F1")))
+    t.setStyle(TableStyle(cmds))
+    return KeepTogether([t, Spacer(1, 10)]) if len(rows) < 14 else t
+
+
+def code(text):
+    lines = text.strip("\n").split("\n")
+    esc = [l.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+           .replace(" ", "&nbsp;") for l in lines]
+    para = Paragraph("<br/>".join(esc), ST["code"])
+    t = Table([[para]], colWidths=[CONTENT_W])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), BG),
+        ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    return KeepTogether([t, Spacer(1, 10)])
+
+
+def callouts(items):
+    rows = [[Badge(n), Paragraph(f"<b>{title}</b>. {text}", ST["cell"])]
+            for n, title, text in items]
+    t = Table(rows, colWidths=[26, CONTENT_W - 26])
+    t.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]))
+    return t
+
+
+def key(k):
+    return (f'<font name="Mono-Bold" size="8.5" backColor="#EFE6DA">&nbsp;{k}&nbsp;</font>')
+
+
+# ------------------------------------------------------------- document
+
+class ManualDoc(BaseDocTemplate):
+    def __init__(self, path, brand):
+        super().__init__(str(path), pagesize=letter, leftMargin=MARGIN,
+                         rightMargin=MARGIN, topMargin=MARGIN + 6, bottomMargin=MARGIN,
+                         title="Open Soundcheck MT - User Manual",
+                         author="Crafted Audio", subject=f"Version {VERSION}",
+                         creator="docs/manual/build_manual.py")
+        self.brand = brand
+        self.section = ""
+        frame = Frame(MARGIN, MARGIN, CONTENT_W, PAGE_H - 2 * MARGIN - 6, id="body",
+                      leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
+        self.addPageTemplates([
+            PageTemplate("cover", frames=[frame], onPage=self.draw_cover),
+            PageTemplate("content", frames=[frame], onPageEnd=self.draw_chrome),
+        ])
+
+    def beforeDocument(self):
+        # multiBuild runs several passes; start each without a section so
+        # the contents pages get no stale running header.
+        self.section = ""
+
+    def afterFlowable(self, f):
+        if isinstance(f, Heading):
+            key = f"h{id(f)}"
+            self.canv.bookmarkPage(key)
+            self.canv.addOutlineEntry(f.toc_text, key, level=f.toc_level - 1)
+            self.notify("TOCEntry", (f.toc_level - 1, f.toc_text, self.page, key))
+            if f.toc_level == 1:
+                self.section = f.toc_text
+
+    def draw_cover(self, c, doc):
+        b = self.brand
+        c.saveState()
+        c.setFillColor(BG)
+        c.rect(0, 0, PAGE_W, PAGE_H, fill=1, stroke=0)
+        # Logo lockup.
+        w = PAGE_W - 2 * MARGIN
+        lw, lh = b["logo_size"]
+        h = w * lh / lw
+        c.drawImage(b["logo"], MARGIN, PAGE_H - 0.9 * inch - h, w, h)
+        y = PAGE_H - 0.9 * inch - h - 0.5 * inch
+        c.setFillColor(CREAM)
+        c.setFont("Inter-Light", 30)
+        c.drawString(MARGIN, y, "User Manual")
+        c.setFont("Inter", 11)
+        c.setFillColor(ORANGE)
+        c.drawString(MARGIN, y - 22, f"Version {VERSION}  ·  {EDITION}")
+        # Hero screenshot with a thin copper frame.
+        hw, hh = b["hero_size"]
+        iw = PAGE_W - 2 * MARGIN
+        ih = iw * hh / hw
+        iy = y - 0.55 * inch - ih
+        c.setStrokeColor(COPPER)
+        c.setLineWidth(1)
+        c.drawImage(b["hero"], MARGIN, iy, iw, ih)
+        c.rect(MARGIN, iy, iw, ih, fill=0, stroke=1)
+        c.setFillColor(colors.HexColor("#A8A29A"))
+        c.setFont("Inter", 9)
+        c.drawString(MARGIN, iy - 16,
+                     "Recording an 18-track band: live waveforms, markers per song and a "
+                     "meter on every lane.")
+        # Crafted Audio lockup.
+        cw, ch = b["ca_size"]
+        h2 = 0.62 * inch
+        w2 = h2 * cw / ch
+        c.drawImage(b["ca"], MARGIN - 4, 0.75 * inch, w2, h2, mask="auto")
+        c.setFillColor(colors.HexColor("#8C867E"))
+        c.setFont("Inter", 8.5)
+        c.drawRightString(PAGE_W - MARGIN, 0.75 * inch + h2 / 2 + 6,
+                          "Free software under the GNU GPL v3 or later")
+        c.drawRightString(PAGE_W - MARGIN, 0.75 * inch + h2 / 2 - 7,
+                          "github.com/CraftedAudio/open-soundcheck")
+        c.restoreState()
+
+    def draw_chrome(self, c, doc):
+        b = self.brand
+        c.saveState()
+        top = PAGE_H - MARGIN + 18
+        c.drawImage(b["icon"], MARGIN, top - 3, 13, 13, mask="auto")
+        c.setFont("Inter-SemiBold", 8)
+        c.setFillColor(INK)
+        c.drawString(MARGIN + 19, top, "Open Soundcheck MT")
+        c.setFont("Inter", 8)
+        c.setFillColor(GREY)
+        c.drawString(MARGIN + 19 + pdfmetrics.stringWidth("Open Soundcheck MT ",
+                                                          "Inter-SemiBold", 8),
+                     top, "User Manual")
+        if self.section:
+            c.drawRightString(PAGE_W - MARGIN, top, self.section)
+        c.setStrokeColor(RULE)
+        c.setLineWidth(0.6)
+        c.line(MARGIN, top - 7, PAGE_W - MARGIN, top - 7)
+        # Footer: Crafted Audio mark, page number.
+        fy = MARGIN - 30
+        c.line(MARGIN, fy + 16, PAGE_W - MARGIN, fy + 16)
+        c.drawImage(b["mark"], MARGIN, fy - 3, 12, 12, mask="auto")
+        c.setFont("Inter", 7.5)
+        c.setFillColor(GREY)
+        c.drawString(MARGIN + 17, fy, "Crafted Audio")
+        c.setFont("Inter-SemiBold", 8.5)
+        c.setFillColor(INK)
+        c.drawRightString(PAGE_W - MARGIN, fy, str(doc.page))
+        c.restoreState()
+
+
+# ---------------------------------------------------------------- content
+
+def chapter(story, number, title, kicker, lead=None):
+    story.append(CondPageBreak(2.2 * inch))
+    parts = [p(kicker.upper(), "kicker"), Heading(title, 1, ST["h1"], number),
+             Rule(space=4)]
+    if lead:
+        parts.append(p(lead, "lead"))
+    # The chapter title never sits alone at the bottom of a page.
+    for part in parts:
+        part.keepWithNext = True
+    story.extend(parts)
+
+
+def h2(story, title):
+    story.append(Heading(title, 2, ST["h2"]))
+
+
+def keep_headings_with_pictures(story):
+    """ReportLab's keepWithNext skips KeepTogether blocks (pictures), so a
+    heading right before a picture could end a page alone. Join such runs
+    into one block."""
+    out, run = [], []
+    for f in story:
+        if getattr(f, "keepWithNext", False) and not isinstance(f, KeepTogether):
+            run.append(f)
+            continue
+        if run and isinstance(f, KeepTogether):
+            out.append(KeepTogether(run + f._content))
+        else:
+            out += run + [f]
+        run = []
+    return out + run
+
+
+def content():
+    s = []
+    W = CONTENT_W
+
+    # 1 ----------------------------------------------------------------
+    chapter(s, 1, "Welcome", "Introduction",
+            "Open Soundcheck MT records every channel of your console to its own file "
+            "during the show, and plays those files back into the console the next day, "
+            "so you can soundcheck without the band.")
+    s += [p("It is a multitrack recorder and player for live sound, made for the front-of-"
+            "house or monitor engineer with a laptop connected to the console over Dante, "
+            "MADI or USB. It is not a DAW: there is no editing, mixing or plug-ins. It "
+            "does two jobs and is built to do them reliably at the desk:")]
+    s += bullets([
+        "<b>Capture the show.</b> Pick the device, arm all tracks, press Record. Every "
+        "armed track is written to its own mono WAV file, and nothing that was recorded "
+        "is ever lost or overwritten.",
+        "<b>Virtual soundcheck.</b> Open the recording, press Play, and each track goes "
+        "back out to the console channel it came from, sample-aligned. Loop a song, "
+        "mute or solo tracks, and tune the mix with the band's real performance.",
+    ])
+    h2(s, "Highlights")
+    s += bullets([
+        "Records 64 and more channels at 48 kHz, 24-bit, for hours, with a dropout "
+        "counter that should always read 0.",
+        "Plain mono Broadcast WAV files, one per track per take, that open in Reaper, "
+        "Pro Tools, Logic and any other DAW and line up by their time stamps.",
+        "Gapless <b>Splice</b>: start a new take on every track at one exact sample "
+        "without stopping, e.g. between songs. Optional automatic splice by time or "
+        "file size.",
+        "Markers for songs and moments, a waveform lane for every track, track colors "
+        "and lane order to group the band the way you think about it.",
+        "A meter bridge for the line check, labeled with each track's name and channel.",
+        "Select a song (or any range), loop it, and export it as stems: one file per "
+        "track, sample-exact, ready for a mix or for the artist.",
+        "Built not to lose audio: file headers are updated every 5 seconds, the session "
+        "is autosaved every 10 seconds, and after a crash the recording is recovered.",
+        "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
+    ])
+    h2(s, "About this manual")
+    s.append(p("Chapter 3 tours the window; chapter 4 explains the few ideas the app is "
+               "built on (shows, recording folders, takes). Chapters 5 to 10 follow a "
+               "typical day: set up, line check, record the show, then the virtual "
+               "soundcheck and exporting songs. The rest is reference."))
+    s.append(note("The screenshots were made with the app's built-in <b>Fake</b> test "
+                  "device playing a synthesized 18-track band, so the device bar reads "
+                  "<i>Fake</i> where yours shows your interface or Dante Virtual "
+                  "Soundcard.", "Note"))
+
+    # 2 ----------------------------------------------------------------
+    chapter(s, 2, "Installing", "Getting started")
+    h2(s, "What you need")
+    s.append(table([
+        ["System", "Audio", "Notes"],
+        ["Windows 10 or 11, 64-bit", "ASIO (default), WASAPI as a fallback",
+         "Install your interface's ASIO driver. Dante Virtual Soundcard, RME, "
+         "Focusrite, console USB cards and others provide one."],
+        ["macOS 12 or later (Apple silicon and Intel)", "Core Audio",
+         "Allow microphone access when macOS asks; it is how apps read audio inputs."],
+        ["Linux x64 (Ubuntu 22.04 or later)", "ALSA (JACK optional)", "Runs as an AppImage."],
+    ], [1.75 * inch, 1.65 * inch, W - 3.4 * inch]))
+    s.append(p("Record to a fast internal or USB 3 SSD with plenty of free space. One "
+               "track at 48 kHz, 24-bit uses about 0.52 GB per hour, so 32 tracks need "
+               "about 17 GB per hour and 64 tracks about 33 GB per hour (see "
+               "chapter 12)."))
+    h2(s, "Install")
+    s.append(Paragraph("Windows", ST["h3"]))
+    s += steps([
+        "Unzip <b>OpenSoundcheckMT-&lt;version&gt;-windows-x64.zip</b> to a folder, "
+        "e.g. <i>C:\\Program Files\\Open Soundcheck MT</i>.",
+        "Start <b>Open Soundcheck MT.exe</b>. If Windows SmartScreen says it protected "
+        "your PC, choose <i>More info</i>, then <i>Run anyway</i>.",
+    ])
+    s.append(Paragraph("macOS", ST["h3"]))
+    s += steps([
+        "Unzip the download and drag <b>Open Soundcheck MT.app</b> to <i>Applications</i>.",
+        "Start it. When macOS asks for microphone access, click <i>OK</i>; without it "
+        "the inputs stay silent. (Later: <i>System Settings → Privacy &amp; Security → "
+        "Microphone</i>.)",
+    ])
+    s.append(Paragraph("Linux", ST["h3"]))
+    s += steps([
+        "Make the AppImage executable: <font name=\"Mono\" size=\"8.5\">chmod +x "
+        "OpenSoundcheckMT-*.AppImage</font>.",
+        "Run it. Your user needs access to the audio devices (usually the "
+        "<i>audio</i> group).",
+    ])
+    s.append(p("Each package also contains <b>osmt-cli</b>, the command-line tool "
+               "(chapter 13), this manual, and the license files. The manual opens from "
+               "<b>Help → User manual (PDF)</b>."))
+
+    # 3 ----------------------------------------------------------------
+    chapter(s, 3, "A tour of the window", "Getting started",
+            "Everything happens in one window. The numbers match the list below.")
+    s.append(picture("tour", "The main window while recording the third song of a set."))
+    s.append(callouts([
+        (1, "Menu bar", "<i>File</i> (shows, recording folders, export), <i>View</i>, "
+         "<i>Options</i> (auto-splice) and <i>Help</i>. The buttons switch between the "
+         "track lanes, the meter bridge and the show editor. The Crafted Audio mark at "
+         "the right opens <i>About</i>."),
+        (2, "Device bar", "Audio host, device, sample rate and buffer size, and how many "
+         "tracks the device can serve (chapter 5)."),
+        (3, "Transport", "Record, Stop, Splice, Marker, navigation, Play and Loop; the "
+         "position, current take, recording time, disk time left and the dropout "
+         "counter."),
+        (4, "Lanes toolbar", "The row above the lanes: arm all, lane selection and color, "
+         "zoom, Follow and Snap, the time selection and the export buttons."),
+        (5, "Ruler", "Time, markers (yellow flags) and the time selection. Click to move "
+         "the playhead; drag to select."),
+        (6, "Lane headers", "Track number, name, channel, record arm (R), mute (M), "
+         "solo (S) and a meter for every track."),
+        (7, "Track lanes", "One waveform lane per track on a shared timeline. Takes line "
+         "up end to end; thin lines mark splices."),
+        (8, "Takes and markers", "Pick which take plays, name takes, and jump to, rename "
+         "or delete markers."),
+        (9, "Status bar", "The recording folder and the latest message. Export progress "
+         "appears here too."),
+    ]))
+
+    # 4 ----------------------------------------------------------------
+    chapter(s, 4, "Key ideas", "Getting started",
+            "A few ideas explain how the app behaves. They take two minutes to read and "
+            "save a lot of guessing at the desk.")
+    h2(s, "Show and recording folder")
+    s.append(p("Open Soundcheck MT keeps <b>what</b> you record separate from "
+               "<b>where</b> it is recorded:"))
+    s.append(table([
+        ["", "Show (.osmt file)", "Recording folder"],
+        ["Holds", "Track count, track names, channel numbers, colors, lane order, "
+         "sample format.", "The audio files of one recording, its takes and markers "
+         "(session.json), exports."],
+        ["Lifetime", "Reusable for the whole tour.", "One per show night (or per day)."],
+        ["Made with", "<i>File → New show</i>, the show editor, <i>Save show</i>.",
+         "<i>File → New recording folder…</i>"],
+    ], [0.9 * inch, (W - 0.9 * inch) / 2, (W - 0.9 * inch) / 2]))
+    s.append(p("A recording folder keeps a copy of the show it was recorded with. When "
+               "you open the folder later, that show comes back with it. To play the "
+               "recording into a console with a different channel layout, open another "
+               "show afterwards: tracks keep their recorded audio and play on the new "
+               "show's channel numbers."))
+    h2(s, "Tracks and channels")
+    s += bullets([
+        "A show has 1 to 256 tracks, independent of the device. A track's <b>number</b> "
+        "is its position in the show; its <b>channel</b> is the device input it records "
+        "from and the output it plays back to.",
+        "New tracks are named Track-01, Track-02… and get the next free channel. "
+        "Clearing a name brings the default back.",
+        "Two tracks may share a channel (the toolbar warns you). A track whose channel "
+        "is higher than the device has is <b>unavailable</b>, marked <b>N/A</b>: it is "
+        "not recorded or played, but keeps its channel number for the next device.",
+    ])
+    h2(s, "Takes and splices")
+    s += bullets([
+        "Every Record and every <b>Splice</b> starts a new <b>take</b>, numbered 001, "
+        "002, 003… for the whole recording folder. Numbers only go up and are never "
+        "reused.",
+        "All tracks recording in a take share its number and start time, so a take is "
+        "one moment of the show across every track.",
+        "Takes sit end to end on one timeline. A splice is gapless: the split happens "
+        "at one exact sample on all tracks and nothing is lost, so the takes join back "
+        "into the complete show.",
+    ])
+    h2(s, "Your audio is safe")
+    s += bullets([
+        "The app never opens an existing recording for writing and never deletes one.",
+        "Every file's header is updated every 5 seconds, so even a power cut leaves "
+        "playable files; the session is autosaved every 10 seconds.",
+        "If the app or the computer stops while recording, the next start offers to "
+        "recover the recording (chapter 6).",
+        "When the disk gets low the app warns at 30 minutes left and stops cleanly "
+        "before the disk is full.",
+    ])
+
+    # 5 ----------------------------------------------------------------
+    chapter(s, 5, "Setting up", "Before the show")
+    h2(s, "Choose the audio device")
+    s.append(picture("bars", "Device bar (top) and transport."))
+    s += bullets([
+        "<b>Host</b>: the audio system. On Windows choose <b>ASIO</b> (the default when "
+        "an ASIO driver is installed); WASAPI is a fallback. <b>Fake</b> is a 64-channel "
+        "test device that needs no hardware.",
+        "<b>Device</b>: your interface, card or Dante Virtual Soundcard. <b>Rescan</b> "
+        "finds devices connected after the start.",
+        "<b>Rate</b>: the sample rate of the show. If the device cannot run at the "
+        "show's rate, the show switches to one the device supports. A recording folder "
+        "that already has takes keeps its rate.",
+        "<b>Buffer</b>: <i>Driver</i> uses the driver's setting, which is right for ASIO. "
+        "A larger buffer is more robust; latency does not matter for recording.",
+        "<b>Control panel</b> (ASIO only) opens the driver's own settings. If a change "
+        "there resets the driver, the app reopens the device by itself.",
+    ])
+    s.append(p("The text at the right shows the channel counts and how many of the "
+               "show's tracks are available. The last device is remembered for the next "
+               "start."))
+    h2(s, "Build the show")
+    s.append(p("Open the show editor with the <b>Show editor</b> button. Set the number "
+               "of tracks and click <b>Apply</b>, then name each track and set its "
+               "channel. Click a color swatch to color a track (or every selected "
+               "track)."))
+    s.append(picture("show-editor", "The show editor with an 18-track input list.",
+                     width=4.6 * inch))
+    s += bullets([
+        "<b>Paste names…</b> takes one name per line, e.g. copied from the console or a "
+        "spreadsheet: line 1 names track 1, and so on.",
+        "<b>Format</b>: 24-bit PCM (the default) or 32-bit float.",
+        "Lowering the track count removes tracks from the end, after asking. Existing "
+        "names and channels never change when you add tracks.",
+        "Save with <i>File → Save show</i> (or <i>Save show as…</i>). The title bar shows "
+        "* while there are unsaved changes.",
+    ])
+    h2(s, "Arrange the lanes")
+    s.append(picture("lane-headers", "Lane headers: drag handle, number, name, channel, "
+                     "R / M / S and a meter.", width=2.6 * inch))
+    s += bullets([
+        "<b>Reorder</b>: drag a lane by the grip at its left edge. Lane order is only how lanes are "
+        "shown; track numbers, names, channels and file names do not change. "
+        "<i>Reset lane order</i> puts them back in track order.",
+        "<b>Select</b>: click a header; Shift-click selects a range and Ctrl-click "
+        "(Cmd-click on a Mac) adds or removes one.",
+        "<b>Color</b>: click the strip at a header's left edge, right-click the header, "
+        "or use <i>Color…</i>. The color applies to the whole selection: 16 presets, a "
+        "custom color, or none.",
+        "Names and channels can also be edited right in the header.",
+    ])
+
+    # 6 ----------------------------------------------------------------
+    chapter(s, 6, "Recording a show", "Show time",
+            "Set up once, then press Record. During the show you only add markers and, "
+            "if you like, splices.")
+    s.append(picture("hero", "Recording take 003: the third song draws live while "
+                     "takes 001 and 002 sit to its left."))
+    s += steps([
+        "Open your show: <i>File → Open show…</i> or <i>Recent shows</i>.",
+        "Choose where tonight's audio goes: <i>File → New recording folder…</i> and pick "
+        "an empty folder, e.g. <i>2026-12-05 Riverside Hall</i> on your recording SSD.",
+        "Check the inputs on the meter bridge (chapter 7).",
+        "Arm the tracks: <b>Arm all</b>, or <b>R</b> on each lane.",
+        "Press <b>Record</b>. The button lights, the time turns red and the title bar "
+        "shows ● REC.",
+        "During the show press " + key("M") + " for a marker at each song, and "
+        + key("S") + " to splice if you want separate takes. Keep an eye on <i>Disk</i> "
+        "and <i>Dropouts</i>.",
+        "To stop, <b>hold Stop for 1 second</b> or double-click it. A single click does "
+        "nothing, so a stray click cannot end the recording.",
+    ])
+    s.append(picture("transport", "Transport while recording: take 003, 46 seconds in, "
+                     "plenty of disk, no dropouts."))
+    h2(s, "While recording")
+    s += bullets([
+        "Arming, names, channels and the track count are locked, because the take's "
+        "files are already named. Colors, lane order, mute and solo still work.",
+        "Markers can be renamed after the recording, in the takes and markers panel.",
+        "<b>Dropouts</b> counts audio frames the computer could not take from the device "
+        "in time. It should stay 0. If it does not, the missing frames are filled with "
+        "silence so every track stays in sync; see chapter 14.",
+        "Quitting while recording asks first, then stops cleanly.",
+    ])
+    h2(s, "Splice and auto-splice")
+    s.append(p("<b>Splice</b> (" + key("S") + ") closes the current take and continues "
+               "in a new one on every track, at one exact sample, without stopping. Use "
+               "it between songs or sets to get smaller files. <i>Options</i> can splice "
+               "automatically every N minutes or when files reach N GB; it is off by "
+               "default and takes effect at the next recording."))
+    h2(s, "After a crash")
+    s.append(p("If the app or the computer stopped during a recording, the next start "
+               "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
+               "rebuilds the session from the audio files; nothing is deleted. Opening "
+               "such a folder later recovers it the same way."))
+
+    # 7 ----------------------------------------------------------------
+    chapter(s, 7, "Line check", "Before doors",
+            "The meter bridge shows every track at once, labeled with its name and "
+            "channel, so a missing or clipping input stands out.")
+    s.append(picture("meter-bridge", "Meter bridge during the show. Toms and backing "
+                     "vocals are quiet between fills and choruses."))
+    s += bullets([
+        "Switch with the <b>Meter bridge</b> button (or <i>View</i>).",
+        "Each meter shows the peak level with a hold line, and the level in dBFS below "
+        "it. Clips stay marked until you press <b>Reset clips</b>.",
+        "Unavailable tracks are shown as such, so a track patched above the device's "
+        "channel count is easy to spot.",
+        "Meters show the inputs while idle or recording, and each track's playback level "
+        "while playing.",
+    ])
+
+    # 8 ----------------------------------------------------------------
+    chapter(s, 8, "Virtual soundcheck", "The next day",
+            "Play the show back into the console, channel for channel, and mix with the "
+            "band's real performance.")
+    s.append(picture("soundcheck", "Playing back with the ballad selected and looping."))
+    s += steps([
+        "Route the interface outputs to the console inputs (on many consoles a "
+        "<i>virtual soundcheck</i> switch swaps the input source per channel).",
+        "<i>File → Open recording folder…</i> and pick the show's folder. Its show, takes "
+        "and markers load, and waveforms appear.",
+        "Different console or patch? Open or edit a show with the new channel numbers: "
+        "each track plays on its <b>current</b> channel.",
+        "Press " + key("Space") + " to play and pause. Click the ruler or a lane to move "
+        "the playhead; " + key("Home") + " goes to the start and "
+        + key("PgUp") + " / " + key("PgDn") + " jump between markers.",
+        "Use <b>M</b> and <b>S</b> on the lanes to mute or solo tracks. They act "
+        "instantly and only affect playback.",
+        "Loop a song to work on it (chapter 9).",
+    ])
+    h2(s, "Takes and markers panel")
+    s.append(picture("takes-panel", "Takes named after the songs; markers with their "
+                     "times.", width=2.9 * inch))
+    s += bullets([
+        "<i>All takes, end to end</i> plays the whole show across splices. Pick one take "
+        "to play only that part.",
+        "Type a name next to a take, e.g. the song. Click a marker's time to go there; "
+        "rename it in its field, or delete it with <font name='Mono'>✖</font>.",
+        "With the playhead on a take, " + key("M") + " adds a marker there too.",
+    ])
+    s.append(note("Output channels above the device's output count cannot play; those "
+                  "tracks show N/A, like unavailable inputs."))
+
+    # 9 ----------------------------------------------------------------
+    chapter(s, 9, "Selecting and looping", "Working with songs")
+    s.append(picture("selection", "A selection from the Ballad marker to the Closer "
+                     "marker, looping. The white line is the playhead."))
+    s += bullets([
+        "<b>Drag on the ruler</b> to select a time range across all tracks. A click "
+        "still just moves the playhead.",
+        "<b>Drag a selection edge</b> to move it; the cursor changes over an edge.",
+        "With <b>Snap</b> on (toolbar), edges snap to markers close by.",
+        "<b>Double-click</b> on the ruler between two markers to select that section, "
+        "e.g. one song.",
+        key("I") + " and " + key("O") + " set the start and end at the playhead; "
+        + key("Esc") + " clears the selection.",
+        "The toolbar shows the selection's start, end and length.",
+    ])
+    s.append(p(key("L") + " or the <b>Loop</b> button loops the selection; with no "
+               "selection it loops the section between the markers around the playhead. "
+               "Press it again to stop looping. While a loop matches the selection, "
+               "adjusting the selection moves the loop with it. Loops are seamless and "
+               "may span splices."))
+
+    # 10 ---------------------------------------------------------------
+    chapter(s, 10, "Exporting stems", "Working with songs",
+            "Export a song, or every song at once, as a set of stems for a mix, a "
+            "release or the artist.")
+    h2(s, "Export the selection")
+    s += steps([
+        "Select the range (chapter 9), e.g. double-click between two markers.",
+        "Click <b>Export…</b> in the toolbar (or <i>File → Export selection…</i>).",
+        "Check the name: it defaults to the marker at the selection start, otherwise "
+        "<i>Export 001</i>, <i>Export 002</i>…",
+        "Click <b>Export</b>. Progress shows in the status bar, with <i>Cancel export</i>.",
+    ])
+    s.append(picture("export-selection", "Export one song.", width=3.9 * inch))
+    h2(s, "Export every section")
+    s.append(p("<b>Export sections…</b> exports each marker-to-marker section into its "
+               "own folder, named after its marker: from each marker to the next, the "
+               "last one to the end of the recording. Anything before the first marker "
+               "(the line check, for example) is not included."))
+    s.append(picture("export-sections", "One folder per song.", width=3.9 * inch))
+    h2(s, "What you get")
+    s.append(code("""
+2026-12-05 Riverside Hall/
+  Exports/
+    Ballad/
+      Kick In_Ballad.wav
+      Kick Out_Ballad.wav
+      ...
+      Lead Vox_Ballad.wav
+"""))
+    s += bullets([
+        "One mono WAV per track that has audio in the range, named "
+        "<i>&lt;track name&gt;_&lt;export name&gt;.wav</i>. Mute and solo do not apply.",
+        "Sample-exact, in the recording's format, even across splices. Where a track has "
+        "no audio inside the range, the stem holds silence, so all stems have the same "
+        "length.",
+        "Each stem's time stamp is its original position in the show, so stems line up "
+        "with each other, and with the original takes, in a DAW. Markers inside the "
+        "range are kept.",
+        "Your recordings are only read. An export never writes into an existing folder: "
+        "a second export of <i>Ballad</i> goes to <i>Ballad 2</i>.",
+        "Export cannot start during a recording, and starting a recording cancels a "
+        "running export (the show comes first). A cancelled export removes its unfinished "
+        "folder.",
+    ])
+
+    # 11 ---------------------------------------------------------------
+    chapter(s, 11, "Keyboard shortcuts", "Reference")
+    s.append(p("Shortcuts work whenever no text field is being edited.", "body", keep=True))
+    s.append(table([
+        ["Key", "Action"],
+        [key("Space"), "Play / pause"],
+        [key("S"), "Splice (while recording)"],
+        [key("M"), "Add a marker at the playhead"],
+        [key("Home"), "Go to the start"],
+        [key("PgUp") + " / " + key("PgDn"), "Previous / next marker"],
+        [key("L"), "Loop the selection, or the section between markers; again to stop"],
+        [key("I") + " / " + key("O"), "Selection start / end at the playhead"],
+        [key("Esc"), "Clear the time selection"],
+        ["Ctrl + mouse wheel", "Zoom the timeline"],
+        ["Shift + mouse wheel", "Scroll the timeline"],
+        ["Hold Stop 1 s, or double-click", "Stop recording"],
+    ], [2.1 * inch, W - 2.1 * inch]))
+
+    # 12 ---------------------------------------------------------------
+    chapter(s, 12, "Files and formats", "Reference")
+    h2(s, "The recording folder")
+    s.append(code("""
+2026-12-05 Riverside Hall/
+  session.json              takes, markers, a copy of the show
+  Audio/
+    T001/  Kick In_001.wav  Kick Out_001.wav  ...
+    T002/  Kick In_002.wav  ...
+  Exports/                  stems you export
+  Peaks/                    waveform cache, rebuilt when missing
+  Recovery/                 autosave while recording
+"""))
+    h2(s, "Audio files")
+    s += bullets([
+        "Mono Broadcast WAV (BWF), 24-bit PCM or 32-bit float, one file per track per "
+        "take. Files over 4 GB switch to RF64 automatically.",
+        "The BWF time reference holds each take's position, so DAWs line files up; the "
+        "description holds the track name and take number. Markers are stored as WAV "
+        "cue points too.",
+        "File names are <i>&lt;track name&gt;_&lt;take&gt;.wav</i>. Characters not allowed "
+        "on some systems (/ \\ : * ? \" &lt; &gt; |) become a dash, and two tracks with "
+        "the same name become <i>Vocal_001.wav</i> and <i>Vocal 2_001.wav</i>.",
+        "<i>session.json</i> and <i>.osmt</i> show files are plain JSON. The "
+        "<i>Peaks</i> folder only speeds up waveforms and can be deleted.",
+    ])
+    h2(s, "Disk space per hour")
+    s.append(table([
+        ["Tracks", "48 kHz, 24-bit", "48 kHz, 32-bit float", "96 kHz, 24-bit"],
+        ["1", "0.52 GB", "0.69 GB", "1.04 GB"],
+        ["16", "8.3 GB", "11.1 GB", "16.6 GB"],
+        ["32", "16.6 GB", "22.1 GB", "33.2 GB"],
+        ["64", "33.2 GB", "44.2 GB", "66.4 GB"],
+        ["128", "66.4 GB", "88.5 GB", "133 GB"],
+    ], [1.0 * inch] + [(W - 1.0 * inch) / 3] * 3))
+    s.append(p("The transport shows how much recording time the free space holds for "
+               "the armed tracks."))
+    h2(s, "Settings and log")
+    s.append(p("Settings (last device, recent shows and folders, auto-splice) are kept "
+               "in your user configuration folder under <i>Open Soundcheck MT</i>. The "
+               "log of the last run is <i>osmt.log</i> in the app's local data folder: on "
+               "Windows <i>%LOCALAPPDATA%\\CraftedAudio\\Open Soundcheck MT\\data</i>, on "
+               "macOS under <i>~/Library/Application Support</i>, on Linux under "
+               "<i>~/.local/share</i>."))
+
+    # 13 ---------------------------------------------------------------
+    chapter(s, 13, "Command-line tool", "Reference",
+            "osmt-cli does the same jobs without a window, for scripts, headless "
+            "machines and quick checks.")
+    s.append(code("""
+osmt-cli devices                          hosts, devices, channels, rates
+osmt-cli meter --device "Dante"           live text meter bridge
+osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min 10
+osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
+osmt-cli export --folder "D:/Shows/2026-12-05" --sections
+osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
+"""))
+    s += bullets([
+        "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
+        "marker, <i>stop</i> + Enter to stop. Running it again on the same folder adds "
+        "takes.",
+        "<b>play</b>: Enter or <i>p</i> play/pause, <i>0</i> start, <i>n</i>/<i>b</i> "
+        "next/previous marker, <i>l</i> loop, <i>seek 1:23</i>, <i>mute 3</i>, "
+        "<i>solo 3</i>, <i>q</i> quit. <i>--show</i> plays into another console's "
+        "channel layout.",
+        "<b>export</b>: <i>--range A-B</i>, <i>--take N</i> or <i>--sections</i>, with "
+        "<i>--name</i> for the folder.",
+        "<b>meter</b>, <b>record</b> and <b>play</b> take <i>--host</i> and "
+        "<i>--device</i>; <i>--host fake</i> needs no hardware. "
+        "<i>osmt-cli help &lt;command&gt;</i> lists all options.",
+    ])
+
+    # 14 ---------------------------------------------------------------
+    chapter(s, 14, "Troubleshooting", "Reference")
+    rows = [
+        ["Problem", "What to do"],
+        ["No ASIO device in the list", "Install the interface's ASIO driver and click "
+         "<b>Rescan</b>. Close other programs that hold the ASIO driver; most drivers "
+         "serve one program at a time."],
+        ["Inputs are silent on macOS", "Allow microphone access: <i>System Settings → "
+         "Privacy &amp; Security → Microphone</i>, then restart the app."],
+        ["The sample rate changed by itself", "The device does not support the show's "
+         "rate, so the show switched to one it does. Set the device (or its control "
+         "panel) to the rate you want."],
+        ["<i>Dropouts</i> is not 0", "The computer did not keep up with the device. Use "
+         "a larger buffer, record to an SSD, close other programs, and turn off power "
+         "saving. The recording stays in sync: missing frames are silence."],
+        ["<i>Underruns</i> during playback", "The disk did not deliver audio fast "
+         "enough. Play from a faster disk or a larger buffer."],
+        ["A track shows N/A", "Its channel is higher than the device's channel count. "
+         "Lower the channel number or use a device with more channels."],
+        ["The device stopped after changing driver settings", "When not recording, the "
+         "app reopens the device by itself; press Play again. While recording it only "
+         "warns, so the take is never touched."],
+        ["Recording into a folder is refused", "The folder's takes were recorded at "
+         "another sample rate. Set the device to that rate or start a new recording "
+         "folder."],
+    ]
+    s.append(table(rows, [1.9 * inch, W - 1.9 * inch]))
+    s.append(p("If something else goes wrong, the log (chapter 12) usually says why. "
+               "Please report problems at github.com/CraftedAudio/open-soundcheck."))
+
+    # 15 ---------------------------------------------------------------
+    chapter(s, 15, "About", "Reference")
+    s.append(picture("about", None, width=3.4 * inch))
+    s.append(p(f"<b>Open Soundcheck MT</b> version {VERSION}, by Crafted Audio. "
+               "Copyright © Crafted Audio and contributors."))
+    s.append(p("Open Soundcheck MT is free software: you can redistribute it and/or "
+               "modify it under the terms of the GNU General Public License as published "
+               "by the Free Software Foundation, either version 3 of the License, or (at "
+               "your option) any later version. It comes with ABSOLUTELY NO WARRANTY. "
+               "The source code is at github.com/CraftedAudio/open-soundcheck."))
+    s.append(p("The Crafted Audio name and logo are trademarks of Crafted Audio and are "
+               "not licensed under the GPL; see TRADEMARKS.md. ASIO is a trademark and "
+               "software of Steinberg Media Technologies GmbH. Other names are "
+               "trademarks of their owners."))
+    s.append(p("This manual is part of Open Soundcheck MT and is licensed under the GPL "
+               "as well, except for the Crafted Audio name and logo. It is set in Inter "
+               "(SIL Open Font License) and DejaVu Sans Mono.", "small"))
+    return s
+
+
+# ------------------------------------------------------------------- main
+
+def brand_images(tmp: Path):
+    """Crops the brand lockups (dark versions) to their content."""
+    def crop(src, box, name):
+        im = PILImage.open(src).convert("RGBA").crop(box)
+        out = tmp / name
+        im.save(out)
+        return str(out), im.size
+    logo, logo_size = crop(REPO / "assets/brand/osmt-logo-dark.png",
+                           (190, 220, 1910, 500), "logo.png")
+    ca, ca_size = crop(REPO / "assets/brand/crafted-audio/crafted-audio-dark.png",
+                       (245, 222, 1515, 498), "ca.png")
+    hero = IMG / "hero.png"
+    return {
+        "logo": logo, "logo_size": logo_size,
+        "ca": ca, "ca_size": ca_size,
+        "hero": str(hero), "hero_size": PILImage.open(hero).size,
+        "icon": str(REPO / "assets/icon-64.png"),
+        "mark": str(REPO / "assets/brand/crafted-audio/crafted-audio-mark.png"),
+    }
+
+
+def main(font_dir: Path):
+    global ST
+    register_fonts(font_dir)
+    ST = styles()
+    with tempfile.TemporaryDirectory() as tmp:
+        doc = ManualDoc(OUT, brand_images(Path(tmp)))
+        toc = TableOfContents()
+        toc.levelStyles = [ST["toc1"], ST["toc2"]]
+        toc.dotsMinLevel = 0
+        story = [Spacer(1, 1), NextPageTemplate("content"), PageBreak(),
+                 p("CONTENTS", "kicker"), Paragraph("Contents", ST["h1"]), Rule(space=4),
+                 toc, PageBreak()]
+        story += keep_headings_with_pictures(content())
+        doc.multiBuild(story)
+    print("wrote", OUT)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))
