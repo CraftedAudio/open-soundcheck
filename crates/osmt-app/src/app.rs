@@ -1057,7 +1057,7 @@ impl OsmtApp {
         // with the lit R/M/S buttons.
         let strip = Rect::from_min_size(header.min, vec2(6.0, LANE_H));
         if let Some(c) = color {
-            paint_fade(&painter, header, c, 0.35);
+            paint_fade(&painter, header, c, 0.35, Fade::LeftToRight);
             painter.rect_filled(strip, CornerRadius::ZERO, c);
         } else {
             painter.rect_filled(strip, CornerRadius::ZERO, v.widgets.inactive.weak_bg_fill);
@@ -1419,6 +1419,9 @@ impl OsmtApp {
                         let color = t.color.as_deref().and_then(parse_color);
                         p.rect_filled(rect, CornerRadius::same(3), v.faint_bg_color);
                         if let Some(c) = color {
+                            // Same look as the lane headers, turned upright:
+                            // a solid bar on top and a fade down the block.
+                            paint_fade(&p, rect, c, 0.35, Fade::TopToBottom);
                             p.rect_filled(
                                 Rect::from_min_size(rect.min, vec2(rect.width(), 5.0)),
                                 CornerRadius::ZERO,
@@ -1985,16 +1988,31 @@ fn color_choices(ui: &mut Ui, custom: &mut [u8; 3], count: usize) -> Option<Opti
     apply
 }
 
-/// Paints `color` over `rect` fading from `alpha` at the left edge to
-/// nothing at the right (the lane header's color wash, FR-25).
-fn paint_fade(p: &egui::Painter, rect: Rect, color: Color32, alpha: f32) {
+/// Direction of a [`paint_fade`] color wash.
+#[derive(Clone, Copy)]
+enum Fade {
+    /// Strongest at the left edge (lane headers).
+    LeftToRight,
+    /// Strongest at the top edge (meter-bridge blocks).
+    TopToBottom,
+}
+
+/// Paints `color` over `rect` fading from `alpha` at one edge to nothing at
+/// the opposite one: the track-color wash (FR-25) of lane headers and
+/// meter-bridge blocks.
+fn paint_fade(p: &egui::Painter, rect: Rect, color: Color32, alpha: f32, dir: Fade) {
     let solid = color.gamma_multiply(alpha);
     let clear = Color32::TRANSPARENT;
+    // Corners clockwise from the top left.
+    let shades = match dir {
+        Fade::LeftToRight => [solid, clear, clear, solid],
+        Fade::TopToBottom => [solid, solid, clear, clear],
+    };
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.left_top(), solid);
-    mesh.colored_vertex(rect.right_top(), clear);
-    mesh.colored_vertex(rect.right_bottom(), clear);
-    mesh.colored_vertex(rect.left_bottom(), solid);
+    mesh.colored_vertex(rect.left_top(), shades[0]);
+    mesh.colored_vertex(rect.right_top(), shades[1]);
+    mesh.colored_vertex(rect.right_bottom(), shades[2]);
+    mesh.colored_vertex(rect.left_bottom(), shades[3]);
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(mesh);
