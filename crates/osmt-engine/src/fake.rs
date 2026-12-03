@@ -38,6 +38,10 @@ pub enum FakeSignal {
     /// Channel N alternates between +level and -level every frame, so its
     /// peak is exactly `levels[N-1]` (0 for channels beyond the list).
     Levels(Vec<f32>),
+    /// Channel N plays `clips[N-1]` in a loop (silence for channels beyond
+    /// the list or with an empty clip). For demos and screenshots with
+    /// realistic audio.
+    Clips(Arc<Vec<Vec<f32>>>),
 }
 
 /// How fast a fake device delivers audio.
@@ -166,6 +170,10 @@ impl FakeSource {
                             -l
                         }
                     }
+                    FakeSignal::Clips(clips) => match clips.get(c) {
+                        Some(clip) if !clip.is_empty() => clip[(n % clip.len() as u64) as usize],
+                        _ => 0.0,
+                    },
                 };
             }
         }
@@ -305,5 +313,20 @@ mod tests {
         });
         let block = src.next_block();
         assert_eq!(&block[..8], &[0.1, 0.2, 0.0, 0.0, -0.1, -0.2, -0.0, -0.0]);
+    }
+
+    #[test]
+    fn clips_loop_per_channel() {
+        let mut src = FakeSource::new(&FakeConfig {
+            channels: 3,
+            buffer_frames: 5,
+            signal: FakeSignal::Clips(Arc::new(vec![vec![1.0, 2.0], vec![]])),
+            ..FakeConfig::default()
+        });
+        let block = src.next_block();
+        let ch1: Vec<f32> = block.iter().step_by(3).copied().collect();
+        assert_eq!(ch1, [1.0, 2.0, 1.0, 2.0, 1.0]);
+        assert!(block.iter().skip(1).step_by(3).all(|&v| v == 0.0));
+        assert!(block.iter().skip(2).step_by(3).all(|&v| v == 0.0));
     }
 }
