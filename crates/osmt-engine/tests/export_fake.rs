@@ -16,6 +16,8 @@ use osmt_core::{ExportSection, RecordingFolder, SampleFormat, Session, ShowConfi
 use osmt_engine::*;
 use osmt_wav::WavReader;
 
+// Debug builds only: assert_no_alloc compiles the checker out of release.
+#[cfg(debug_assertions)]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 

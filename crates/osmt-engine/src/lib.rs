@@ -67,7 +67,8 @@ pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};
 
 // Unit tests run the callback under assert_no_alloc; this makes any
 // allocation inside it abort the test binary.
-#[cfg(test)]
+// (Debug builds only: assert_no_alloc compiles the checker out of release.)
+#[cfg(all(test, debug_assertions))]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 

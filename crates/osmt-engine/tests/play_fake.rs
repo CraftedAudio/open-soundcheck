@@ -17,6 +17,8 @@ use osmt_engine::*;
 use osmt_wav::peaks::{peaks_from_wav, read_peaks};
 
 // Any allocation inside an audio callback aborts this test binary.
+// Debug builds only: assert_no_alloc compiles the checker out of release.
+#[cfg(debug_assertions)]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 

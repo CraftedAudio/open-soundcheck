@@ -12,6 +12,8 @@ use osmt_engine::*;
 
 // Any allocation inside the audio callback (wrapped in assert_no_alloc)
 // aborts this test binary.
+// Debug builds only: assert_no_alloc compiles the checker out of release.
+#[cfg(debug_assertions)]
 #[global_allocator]
 static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 
