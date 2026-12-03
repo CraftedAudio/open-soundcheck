@@ -26,7 +26,7 @@ use crate::controller::{Controller, Level, MeterSource, Mode};
 use crate::record_safe::StopGuard;
 use crate::selection::{Click, Selection};
 use crate::timeline::{self, format_position, TimelineView};
-use crate::waveforms::wave_height;
+use crate::waveforms::{wave_height, SAMPLES_PER_PEAK};
 use crate::DISPLAY_NAME;
 
 /// Lane height in points.
@@ -1282,13 +1282,14 @@ impl OsmtApp {
             }
         }
 
-        // Waveform, one column per pixel, per take (FR-12).
+        // Waveform, one column per pixel, per take (FR-12), in the track
+        // color (FR-25), muted against the black lane. Recorded audio sits
+        // on a dim fill of the same color, like a clip in a DAW; empty
+        // timeline stays black.
         let base = color.unwrap_or(Color32::from_rgb(110, 160, 200));
-        let wave_color = if available {
-            base
-        } else {
-            base.gamma_multiply(0.3)
-        };
+        let dim = if available { 1.0 } else { 0.4 };
+        let wave_color = base.gamma_multiply(0.7 * dim);
+        let clip_color = base.gamma_multiply(0.16 * dim);
         let mid = wave.center().y;
         let half = wave.height() * 0.45;
         let mut mesh = Mesh::default();
@@ -1296,11 +1297,20 @@ impl OsmtApp {
             let Some(peaks) = self.ctl.waves().get(take, t.id) else {
                 continue;
             };
+            // Only where peaks exist: while recording they trail the take.
+            let recorded = len.min(peaks.len() as u64 * SAMPLES_PER_PEAK);
             let xa = self.view.x_of(start as f64).max(0.0);
-            let xb = self.view.x_of((start + len) as f64).min(width);
+            let xb = self.view.x_of((start + recorded) as f64).min(width);
             if xb <= xa {
                 continue;
             }
+            mesh.add_colored_rect(
+                Rect::from_min_max(
+                    pos2(wave.min.x + xa, wave.min.y + 1.0),
+                    pos2(wave.min.x + xb, wave.max.y - 1.0),
+                ),
+                clip_color,
+            );
             let mut x = xa.floor();
             while x < xb {
                 let s0 = self.view.sample_at(x).max(start);
