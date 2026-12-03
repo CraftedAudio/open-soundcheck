@@ -89,6 +89,8 @@ jobs:
           Copy-Item target\release\osmt-app.exe "$dir\$env:APP.exe"
           Copy-Item target\release\osmt-cli.exe "$dir\osmt-cli.exe"
           Copy-Item LICENSE, TRADEMARKS.md, README.md, THIRD-PARTY-LICENSES.html $dir
+          # User manual next to the exe (Help > User manual finds it there).
+          Copy-Item docs\manual\OpenSoundcheckMT-Manual.pdf $dir
           # SPEC (license): Windows releases include the ASIO SDK license notice.
           Copy-Item "${{ steps.asio.outputs.sdk-dir }}\LICENSE.txt" "$dir\ASIO-SDK-LICENSE.txt"
           @(
@@ -175,6 +177,9 @@ jobs:
           plutil -lint "$app/Contents/Info.plist"
 
           cp LICENSE TRADEMARKS.md README.md THIRD-PARTY-LICENSES.html "$dist/"
+          # User manual: in the bundle for Help > User manual, and beside it.
+          cp docs/manual/OpenSoundcheckMT-Manual.pdf "$app/Contents/Resources/"
+          cp docs/manual/OpenSoundcheckMT-Manual.pdf "$dist/"
           # Ad-hoc signature only, so the bundle is consistent; the
           # maintainer re-signs with a Developer ID and notarizes.
           codesign --force --deep --sign - "$app"
@@ -216,7 +221,7 @@ jobs:
           mkdir -p "$appdir/usr/bin" "$appdir/usr/share/doc/osmt" \
             "$appdir/usr/share/icons/hicolor/256x256/apps" "$appdir/usr/share/applications"
           cp target/release/osmt-app target/release/osmt-cli "$appdir/usr/bin/"
-          cp LICENSE TRADEMARKS.md README.md THIRD-PARTY-LICENSES.html "$appdir/usr/share/doc/osmt/"
+          cp LICENSE TRADEMARKS.md README.md THIRD-PARTY-LICENSES.html docs/manual/OpenSoundcheckMT-Manual.pdf "$appdir/usr/share/doc/osmt/"
           cp assets/icon-256.png "$appdir/usr/share/icons/hicolor/256x256/apps/osmt.png"
           cp assets/icon-256.png "$appdir/osmt.png"
           cat > "$appdir/osmt.desktop" <<EOF

@@ -93,9 +93,11 @@ pub struct OsmtApp {
     pub main_view: View,
     /// Whether the About window is open.
     pub about: bool,
-    follow: bool,
+    /// Follow the playhead while recording or playing.
+    pub follow: bool,
     stop_guard: StopGuard,
-    show_editor: bool,
+    /// Whether the show editor window is open.
+    pub show_editor: bool,
     side_panel: bool,
     paste: Option<String>,
     name_edits: HashMap<u32, String>,
@@ -281,6 +283,11 @@ impl OsmtApp {
         }
     }
 
+    /// Width of the waveform area in the last frame, in points.
+    pub fn lanes_width(&self) -> f32 {
+        self.lanes_width
+    }
+
     fn can_export(&self) -> bool {
         !self.ctl.is_recording() && self.ctl.export_progress().is_none()
     }
@@ -373,6 +380,17 @@ impl OsmtApp {
             });
             ui.menu_button("Options", |ui| self.options_menu(ui));
             ui.menu_button("Help", |ui| {
+                if ui
+                    .button("User manual (PDF)")
+                    .on_hover_text("Opens the manual in your PDF viewer")
+                    .clicked()
+                {
+                    match crate::manual::open() {
+                        Ok(p) => self.ctl.info(format!("Opened {}", p.display())),
+                        Err(e) => self.ctl.error(e),
+                    }
+                }
+                ui.separator();
                 if ui.button(format!("About {DISPLAY_NAME}")).clicked() {
                     self.about = true;
                 }
@@ -1420,10 +1438,14 @@ impl OsmtApp {
             .name_edits
             .entry(t.id)
             .or_insert_with(|| t.name.clone());
-        let r = ui.add_enabled(
-            !recording,
-            egui::TextEdit::singleline(buf).desired_width(width),
-        );
+        // Sized explicitly: inside a grid, `desired_width` alone can leave
+        // the field a few characters wide.
+        let h = ui.spacing().interact_size.y;
+        let r = ui
+            .add_enabled_ui(!recording, |ui| {
+                ui.add_sized(vec2(width, h), egui::TextEdit::singleline(buf))
+            })
+            .inner;
         if r.lost_focus() {
             let name = buf.clone();
             let res = self.ctl.edit_show(|s| s.rename(t.id, &name));
@@ -1737,10 +1759,14 @@ impl OsmtApp {
                                 .hint_text("name")
                                 .desired_width(120.0),
                         );
-                        if r.lost_focus() && Some(buf.as_str()) != t.name.as_deref() {
+                        let current = t.name.as_deref().unwrap_or_default();
+                        if r.lost_focus() && buf.as_str() != current {
                             let name = buf.clone();
                             let res = self.ctl.rename_take(t.id, &name);
                             self.report(res);
+                        } else if !r.has_focus() && buf.as_str() != current {
+                            // Renamed elsewhere: follow it.
+                            *buf = current.to_owned();
                         }
                     });
                 }
@@ -1774,6 +1800,9 @@ impl OsmtApp {
                             let name = buf.clone();
                             let res = self.ctl.rename_marker(m.id, &name);
                             self.report(res);
+                        } else if !r.has_focus() && *buf != m.name {
+                            // Renamed elsewhere: follow it.
+                            *buf = m.name.clone();
                         }
                         if ui.button("✖").on_hover_text("Delete marker").clicked() {
                             delete = Some(m.id);
