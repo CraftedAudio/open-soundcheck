@@ -18,11 +18,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use osmt_core::{
-    naming, rfc3339_utc, DeviceInfo, RecordingFolder, Session, ShowConfig, Take, Track,
+    naming, rfc3339_utc, DeviceInfo, ExportSection, RecordingFolder, Session, ShowConfig, Take,
+    Track,
 };
 use osmt_engine::{
-    AutoSplice, Device, InputConfig, MeterReader, MeterValue, OutputConfig, PeakLoader, Player,
-    PlayerEvent, PlayerOptions, Recorder, RecorderEvent, RecorderOptions, StopReason,
+    AutoSplice, Device, EngineError, ExportEvent, Exporter, InputConfig, MeterReader, MeterValue,
+    OutputConfig, PeakLoader, Player, PlayerEvent, PlayerOptions, Recorder, RecorderEvent,
+    RecorderOptions, StopReason,
 };
 
 use crate::settings::Settings;
@@ -134,6 +136,9 @@ pub struct Controller {
     play_take: Option<u32>,
     playhead: u64,
     loop_range: Option<(u64, u64)>,
+    time_selection: Option<(u64, u64)>,
+    exporter: Option<Exporter>,
+    export_progress: (u64, u64),
     waves: Waveforms,
     peak_loader: Option<PeakLoader>,
     messages: Vec<Message>,
@@ -208,6 +213,9 @@ impl Controller {
             play_take: None,
             playhead: 0,
             loop_range: None,
+            time_selection: None,
+            exporter: None,
+            export_progress: (0, 0),
             waves: Waveforms::default(),
             peak_loader: None,
             messages: Vec::new(),
@@ -664,6 +672,7 @@ impl Controller {
         self.play_take = None;
         self.playhead = 0;
         self.loop_range = None;
+        self.time_selection = None;
         self.disk_checked = None;
         self.dropout_frames = 0;
     }
@@ -720,6 +729,11 @@ impl Controller {
             return msg("Arm at least one available track.");
         }
         self.close_player();
+        if let Some(ex) = self.exporter.take() {
+            // Recording comes first: the disk is needed for the show.
+            ex.cancel();
+            self.warn("Export cancelled: recording started.");
+        }
         let session = match &self.session {
             Some(s) => {
                 let mut s = s.clone();
@@ -1049,6 +1063,17 @@ impl Controller {
         }
     }
 
+    /// L: loops the time selection if there is one, else the section
+    /// between the markers around the playhead; stops looping if a loop is
+    /// on (FR-09, FR-24).
+    pub fn toggle_loop(&mut self) {
+        match (self.loop_range, self.time_selection) {
+            (Some(_), _) => self.set_loop(None),
+            (None, Some(sel)) => self.set_loop(Some(sel)),
+            (None, None) => self.toggle_loop_section(),
+        }
+    }
+
     /// Sets or clears the loop.
     pub fn set_loop(&mut self, range: Option<(u64, u64)>) {
         if self.rec.is_some() {
@@ -1059,6 +1084,202 @@ impl Controller {
             p.set_loop(self.loop_range);
             self.loop_range = p.loop_range();
         }
+    }
+
+    // ------------------------------------------------- selection (FR-24)
+
+    /// The time selection `[start, end)` on the session timeline.
+    pub fn time_selection(&self) -> Option<(u64, u64)> {
+        self.time_selection
+    }
+
+    /// Sets the time selection (ends in any order, clamped to the
+    /// timeline; empty clears it). A loop that was on the old selection
+    /// follows it.
+    pub fn set_time_selection(&mut self, sel: Option<(u64, u64)>) {
+        let len = self.session.as_ref().map_or(0, Session::timeline_length);
+        let sel = sel
+            .map(|(a, b)| (a.min(b).min(len), a.max(b).min(len)))
+            .filter(|(a, b)| b > a);
+        let follow = self.loop_range.is_some() && self.loop_range == self.time_selection;
+        self.time_selection = sel;
+        if follow {
+            self.set_loop(sel);
+        }
+    }
+
+    /// I: selection start at the playhead. The end stays if it is later,
+    /// else it moves to the end of the timeline.
+    pub fn set_selection_in(&mut self) {
+        let pos = self.position();
+        let end = self
+            .time_selection
+            .map(|(_, b)| b)
+            .filter(|&b| b > pos)
+            .unwrap_or_else(|| self.timeline_length());
+        self.set_time_selection(Some((pos, end)));
+    }
+
+    /// O: selection end at the playhead. The start stays if it is earlier,
+    /// else it moves to the start of the timeline.
+    pub fn set_selection_out(&mut self) {
+        let pos = self.position();
+        let start = self
+            .time_selection
+            .map(|(a, _)| a)
+            .filter(|&a| a < pos)
+            .unwrap_or(0);
+        self.set_time_selection(Some((start, pos)));
+    }
+
+    /// Selects the section between the two markers around `pos` (double
+    /// click, FR-24).
+    pub fn select_section_at(&mut self, pos: u64) {
+        if let Some(s) = &self.session {
+            let section = s.marker_section(pos);
+            self.set_time_selection(Some(section));
+        }
+    }
+
+    // ---------------------------------------------------- export (FR-16)
+
+    /// Default name for exporting the selection: the marker at its start,
+    /// else the next free `Export NNN`.
+    pub fn default_export_name(&self) -> String {
+        let at = self.time_selection.map(|(a, _)| a);
+        let marker = self
+            .session
+            .as_ref()
+            .zip(at)
+            .and_then(|(s, a)| s.marker_name_at(a))
+            .map(str::trim)
+            .filter(|n| !n.is_empty());
+        match (marker, &self.folder) {
+            (Some(m), _) => m.to_owned(),
+            (None, Some(f)) => f.next_export_name(),
+            (None, None) => osmt_core::numbered_export_name(1),
+        }
+    }
+
+    /// Every marker-to-marker section, for batch export.
+    pub fn export_sections(&self) -> Vec<ExportSection> {
+        self.session
+            .as_ref()
+            .map(Session::marker_sections)
+            .unwrap_or_default()
+    }
+
+    /// Tracks that would get a stem for `range`.
+    pub fn export_track_count(&self, (a, b): (u64, u64)) -> usize {
+        self.export_session()
+            .map_or(0, |s| s.tracks_with_audio(a, b).len())
+    }
+
+    /// The session with the current show's track names (like playback,
+    /// FR-21), at the recording's rate.
+    fn export_session(&self) -> Option<Session> {
+        let session = self.session.as_ref()?;
+        let mut s = session.clone();
+        s.show = self.show.clone();
+        s.show.sample_rate = session.show.sample_rate;
+        Some(s)
+    }
+
+    /// Exports the time selection as stems named `name` (FR-16).
+    pub fn export_selection(&mut self, name: &str) -> AppResult<()> {
+        let Some((start, end)) = self.time_selection else {
+            return msg("Select a time range first: drag on the ruler.");
+        };
+        self.start_export(vec![ExportSection {
+            name: Some(name.to_owned()),
+            start,
+            end,
+        }])
+    }
+
+    /// Exports every marker-to-marker section, one folder each (FR-16).
+    pub fn export_all_sections(&mut self) -> AppResult<()> {
+        let sections = self.export_sections();
+        if sections.is_empty() {
+            return msg("Add markers first: each marker starts a section.");
+        }
+        self.start_export(sections)
+    }
+
+    fn start_export(&mut self, sections: Vec<ExportSection>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording to export.");
+        }
+        if self.exporter.is_some() {
+            return msg("An export is already running.");
+        }
+        let (Some(folder), Some(session)) = (self.folder.clone(), self.export_session()) else {
+            return msg("Open a recording folder first.");
+        };
+        let n = sections.len();
+        self.exporter = Some(Exporter::spawn(folder, &session, sections)?);
+        self.export_progress = (0, 0);
+        self.info(if n == 1 {
+            "Exporting…".to_owned()
+        } else {
+            format!("Exporting {n} sections…")
+        });
+        Ok(())
+    }
+
+    /// Progress of the running export as (done, total) samples.
+    pub fn export_progress(&self) -> Option<(u64, u64)> {
+        self.exporter.as_ref().map(|_| self.export_progress)
+    }
+
+    /// Stops the running export; its unfinished section is removed.
+    pub fn cancel_export(&mut self) {
+        if let Some(ex) = &self.exporter {
+            ex.cancel();
+        }
+    }
+
+    fn drain_export(&mut self) {
+        let Some(ex) = &self.exporter else {
+            return;
+        };
+        let mut done = None;
+        let mut lines = Vec::new();
+        while let Ok(e) = ex.events().try_recv() {
+            match e {
+                ExportEvent::Progress { done, total } => self.export_progress = (done, total),
+                ExportEvent::Section(r) => lines.push(format!(
+                    "Exported {} stem(s) to {}.",
+                    r.files.len(),
+                    r.dir.display()
+                )),
+                ExportEvent::Done(r) => done = Some(r),
+            }
+        }
+        for l in lines {
+            self.info(l);
+        }
+        match done {
+            None => {}
+            Some(r) => {
+                self.exporter = None;
+                match r {
+                    Ok(()) => self.info("Export finished."),
+                    Err(EngineError::ExportCancelled) => self.info("Export cancelled."),
+                    Err(e) => self.error(format!("Export: {e}")),
+                }
+            }
+        }
+    }
+
+    /// Waits for the running export (tests).
+    pub fn wait_export(&mut self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while self.exporter.is_some() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+            self.drain_export();
+        }
+        self.exporter.is_none()
     }
 
     /// Frames of silence played because the disk reader fell behind.
@@ -1133,6 +1354,7 @@ impl Controller {
         self.drain_recorder();
         self.drain_player();
         self.drain_peaks();
+        self.drain_export();
         let mut input_errors = 0;
         if let Some(r) = &mut self.recorder {
             input_errors = r.input_mut().poll_errors();
@@ -1416,6 +1638,8 @@ impl Controller {
                 self.error(format!("Stopping: {e}"));
             }
         }
+        // Dropping the exporter cancels it; its unfinished section is removed.
+        self.exporter = None;
         self.player = None;
         self.recorder = None;
         self.save_settings();

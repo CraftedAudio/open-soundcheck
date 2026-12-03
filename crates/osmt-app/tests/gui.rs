@@ -506,3 +506,103 @@ fn input_is_reopened_after_a_driver_reset() {
     ctl.step_input(4).unwrap();
     ctl.stop_recording().unwrap();
 }
+
+// ------------------------------------------------- selection and export
+
+/// FR-24 and FR-16 through the controller the GUI uses: select, loop the
+/// selection, set in/out, then export a range across the splice and every
+/// marker section. The stems are checked sample by sample.
+#[test]
+fn selection_loop_and_export_through_the_controller() {
+    let dir = TestDir::new("export");
+    let rec = show_capture(&dir.0); // marker at 20 blocks, splice at 30, end at 50
+    let mut ctl = Controller::with_device(Settings::default(), fake(8, FakeSpeed::Manual)).unwrap();
+    ctl.open_folder(&rec).unwrap();
+    let b = B as u64;
+
+    // Double-click between markers: from the marker to the end.
+    ctl.select_section_at(25 * b);
+    assert_eq!(ctl.time_selection(), Some((20 * b, 50 * b)));
+    // L loops the selection; the loop follows the selection when it changes.
+    ctl.toggle_loop();
+    assert_eq!(ctl.loop_range(), Some((20 * b, 50 * b)));
+    ctl.set_time_selection(Some((40 * b, 10 * b)));
+    assert_eq!(ctl.time_selection(), Some((10 * b, 40 * b)));
+    assert_eq!(ctl.loop_range(), Some((10 * b, 40 * b)));
+    ctl.toggle_loop();
+    assert_eq!(ctl.loop_range(), None);
+    // No selection: L loops the marker section, as before.
+    ctl.set_time_selection(None);
+    ctl.seek(5 * b);
+    ctl.toggle_loop();
+    assert_eq!(ctl.loop_range(), Some((0, 20 * b)));
+    ctl.toggle_loop();
+
+    // I / O at the playhead.
+    ctl.set_selection_in();
+    assert_eq!(ctl.time_selection(), Some((5 * b, 50 * b)));
+    ctl.seek(45 * b);
+    ctl.set_selection_out();
+    assert_eq!(ctl.time_selection(), Some((5 * b, 45 * b)));
+    ctl.seek(2 * b);
+    ctl.set_selection_out();
+    assert_eq!(ctl.time_selection(), Some((0, 2 * b)));
+    // Clamped to the timeline; empty clears.
+    ctl.set_time_selection(Some((0, 10_000 * b)));
+    assert_eq!(ctl.time_selection(), Some((0, 50 * b)));
+    ctl.set_time_selection(Some((7, 7)));
+    assert_eq!(ctl.time_selection(), None);
+    assert!(ctl.export_selection("x").is_err(), "nothing selected");
+
+    // Export 20..40 blocks, across the splice at 30. The default name is
+    // the marker at the selection start.
+    ctl.set_time_selection(Some((20 * b, 40 * b)));
+    assert_eq!(ctl.default_export_name(), "Marker 1");
+    assert_eq!(
+        ctl.export_track_count((20 * b, 40 * b)),
+        3,
+        "Vocal 1 has no audio"
+    );
+    ctl.export_selection("Song 1").unwrap();
+    assert!(ctl.export_progress().is_some());
+    assert!(ctl.wait_export(Duration::from_secs(30)), "export finished");
+    let out = rec.join("Exports").join("Song 1");
+    for (ch, name) in [(1, "Kick In"), (2, "Snare Top"), (3, "Bass DI")] {
+        let path = out.join(format!("{name}_Song 1.wav"));
+        let mut r = osmt_wav::WavReader::open(&path).unwrap();
+        assert_eq!(r.info().bext.as_ref().unwrap().time_reference, 20 * b);
+        let mut v = vec![0.0; r.info().num_samples as usize];
+        assert_eq!(r.read_f32(&mut v).unwrap(), (20 * b) as usize);
+        for (k, &x) in v.iter().enumerate() {
+            assert_eq!(
+                x,
+                counter_sample(ch, 20 * b + k as u64),
+                "{name} sample {k}"
+            );
+        }
+    }
+    assert!(!out.join("Vocal 1_Song 1.wav").exists());
+
+    // Every marker section; the second run never reuses the folder.
+    assert_eq!(ctl.export_sections().len(), 1);
+    for want in ["Marker 1", "Marker 1 2"] {
+        ctl.export_all_sections().unwrap();
+        assert!(ctl.wait_export(Duration::from_secs(30)));
+        assert!(rec
+            .join("Exports")
+            .join(want)
+            .join(format!("Kick In_{want}.wav"))
+            .is_file());
+    }
+    let last = ctl.messages().last().unwrap().text.clone();
+    assert_eq!(last, "Export finished.");
+
+    // The export dialogs and the selection draw.
+    let mut app = OsmtApp::new(ctl);
+    let ctx = egui::Context::default();
+    app.open_export_selection();
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+    app.open_export_sections();
+    frame(&ctx, &mut app);
+}

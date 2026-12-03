@@ -92,6 +92,17 @@ impl TimelineView {
     }
 }
 
+/// Snaps `pos` to the nearest of `targets` within `tolerance` samples
+/// (selection edges to markers, FR-24).
+pub fn snap(pos: u64, targets: &[u64], tolerance: u64) -> u64 {
+    targets
+        .iter()
+        .copied()
+        .filter(|&t| t.abs_diff(pos) <= tolerance)
+        .min_by_key(|&t| t.abs_diff(pos))
+        .unwrap_or(pos)
+}
+
 /// A ruler tick.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tick {
@@ -216,6 +227,15 @@ mod tests {
         assert!(!v.follow(5_000, 1000.0));
         assert!(v.follow(9_500, 1000.0));
         assert_eq!(v.x_of(9_500.0), 100.0);
+    }
+
+    #[test]
+    fn snaps_to_the_nearest_marker_in_range() {
+        let m = [1000, 2000, 2100];
+        assert_eq!(snap(1050, &m, 100), 1000);
+        assert_eq!(snap(2060, &m, 100), 2100);
+        assert_eq!(snap(1500, &m, 100), 1500);
+        assert_eq!(snap(5, &[], 100), 5);
     }
 
     #[test]

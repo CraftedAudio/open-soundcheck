@@ -8,7 +8,12 @@
 //! show editor and dialogs are windows.
 //!
 //! Hotkeys (when no text field has focus): Space play/pause, S splice,
-//! M marker, Home start, PageUp/PageDown previous/next marker, L loop.
+//! M marker, Home start, PageUp/PageDown previous/next marker, L loop,
+//! I/O selection in/out at the playhead, Esc clear the selection.
+//!
+//! Time selection (FR-24): drag on the ruler, drag its edges, double-click
+//! between two markers. Export (FR-16) works on the selection or on every
+//! marker section.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -64,6 +69,8 @@ enum Dialog {
     ReduceTracks(usize),
     RemoveSelected,
     Recovery,
+    ExportSelection,
+    ExportSections,
 }
 
 #[derive(Debug, Default)]
@@ -101,6 +108,11 @@ pub struct OsmtApp {
     title: String,
     allow_close: bool,
     lanes_width: f32,
+    /// Snap selection edges to markers (FR-24).
+    pub snap: bool,
+    /// While dragging on the ruler: the fixed end of the selection.
+    ruler_anchor: Option<u64>,
+    export_name: String,
 }
 
 impl OsmtApp {
@@ -129,6 +141,9 @@ impl OsmtApp {
             title: String::new(),
             allow_close: false,
             lanes_width: 800.0,
+            snap: true,
+            ruler_anchor: None,
+            export_name: String::new(),
         }
     }
 
@@ -238,8 +253,36 @@ impl OsmtApp {
             self.ctl.next_marker();
         }
         if pressed(Key::L) {
-            self.ctl.toggle_loop_section();
+            self.ctl.toggle_loop();
         }
+        if pressed(Key::I) {
+            self.ctl.set_selection_in();
+        }
+        if pressed(Key::O) {
+            self.ctl.set_selection_out();
+        }
+        if pressed(Key::Escape) {
+            self.ctl.set_time_selection(None);
+        }
+    }
+
+    /// Opens the export dialog for the time selection (FR-16).
+    pub fn open_export_selection(&mut self) {
+        if self.ctl.time_selection().is_some() {
+            self.export_name = self.ctl.default_export_name();
+            self.dialog = Some(Dialog::ExportSelection);
+        }
+    }
+
+    /// Opens the dialog that exports every marker section (FR-16).
+    pub fn open_export_sections(&mut self) {
+        if !self.ctl.export_sections().is_empty() {
+            self.dialog = Some(Dialog::ExportSections);
+        }
+    }
+
+    fn can_export(&self) -> bool {
+        !self.ctl.is_recording() && self.ctl.export_progress().is_none()
     }
 
     // ---------------------------------------------------------------- menu
@@ -295,6 +338,26 @@ impl OsmtApp {
                         }
                     });
                 });
+                ui.separator();
+                let can = self.can_export();
+                if ui
+                    .add_enabled(
+                        can && self.ctl.time_selection().is_some(),
+                        Button::new("Export selection…"),
+                    )
+                    .clicked()
+                {
+                    self.open_export_selection();
+                }
+                if ui
+                    .add_enabled(
+                        can && !self.ctl.export_sections().is_empty(),
+                        Button::new("Export all sections…"),
+                    )
+                    .clicked()
+                {
+                    self.open_export_sections();
+                }
                 ui.separator();
                 if ui.button("Quit").clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -683,10 +746,12 @@ impl OsmtApp {
                 let looping = self.ctl.loop_range().is_some();
                 if ui
                     .selectable_label(looping, "🔁 Loop")
-                    .on_hover_text("Loop the section between the markers around the playhead (L)")
+                    .on_hover_text(
+                        "Loop the selection, or the section between the markers around the playhead (L)",
+                    )
                     .clicked()
                 {
-                    self.ctl.toggle_loop_section();
+                    self.ctl.toggle_loop();
                 }
             });
 
@@ -759,6 +824,22 @@ impl OsmtApp {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            if let Some((done, total)) = self.ctl.export_progress() {
+                let f = if total > 0 {
+                    done as f32 / total as f32
+                } else {
+                    0.0
+                };
+                ui.add(
+                    egui::ProgressBar::new(f)
+                        .desired_width(180.0)
+                        .text(format!("Exporting {:.0} %", f * 100.0)),
+                );
+                if ui.small_button("Cancel export").clicked() {
+                    self.ctl.cancel_export();
+                }
+                ui.separator();
+            }
             match self.ctl.folder() {
                 Some(f) => ui.label(format!("Recording folder: {}", f.root().display())),
                 None => ui.colored_label(
@@ -837,6 +918,43 @@ impl OsmtApp {
                     .fit(self.ctl.timeline_length().max(1), self.lanes_width);
             }
             ui.checkbox(&mut self.follow, "Follow");
+            ui.checkbox(&mut self.snap, "Snap")
+                .on_hover_text("Selection edges snap to markers");
+            ui.separator();
+            if let Some((a, b)) = self.ctl.time_selection() {
+                let rate = self.ctl.timeline_rate();
+                ui.label(format!(
+                    "Selection {} – {} ({})",
+                    format_position(a, rate),
+                    format_position(b, rate),
+                    format_position(b - a, rate)
+                ))
+                .on_hover_text("I / O: set in / out at the playhead. Esc: clear.");
+            } else {
+                ui.weak("Drag on the ruler to select")
+                    .on_hover_text("Double-click between two markers selects that section; I / O set in / out at the playhead");
+            }
+            let can = self.can_export();
+            if ui
+                .add_enabled(
+                    can && self.ctl.time_selection().is_some(),
+                    Button::new("Export…"),
+                )
+                .on_hover_text("Export the selection as stems")
+                .clicked()
+            {
+                self.open_export_selection();
+            }
+            if ui
+                .add_enabled(
+                    can && !self.ctl.export_sections().is_empty(),
+                    Button::new("Export sections…"),
+                )
+                .on_hover_text("Export every marker-to-marker section, one folder each")
+                .clicked()
+            {
+                self.open_export_sections();
+            }
             ui.separator();
             let dups = self.ctl.show().duplicate_channels();
             if !dups.is_empty() {
@@ -867,17 +985,19 @@ impl OsmtApp {
             self.view.follow(self.ctl.position(), width);
         }
 
-        // Ruler.
+        let markers = self
+            .ctl
+            .session()
+            .map(|s| s.marker_positions())
+            .unwrap_or_default();
+
+        // Ruler: click seeks, drag selects (FR-24).
         let (ruler, ruler_resp) =
             ui.allocate_exact_size(vec2(full.width(), RULER_H), Sense::click_and_drag());
         let wave_left = ruler.min.x + HEADER_W;
         self.draw_ruler(ui, ruler, wave_left, width, rate);
-        if !recording && (ruler_resp.clicked() || ruler_resp.dragged()) {
-            if let Some(p) = ruler_resp.interact_pointer_pos() {
-                if p.x >= wave_left {
-                    self.ctl.seek(self.view.sample_at(p.x - wave_left));
-                }
-            }
+        if !recording {
+            self.ruler_input(ui, &ruler_resp, wave_left, &markers);
         }
 
         // Wheel: Ctrl = zoom, horizontal / Shift = scroll.
@@ -906,11 +1026,7 @@ impl OsmtApp {
 
         // Lanes, only the visible rows are built.
         let takes = self.take_spans();
-        let markers = self
-            .ctl
-            .session()
-            .map(|s| s.marker_positions())
-            .unwrap_or_default();
+        let time_selection = self.ctl.time_selection();
         let pos = self.ctl.position();
         let loop_range = self.ctl.loop_range();
         let scroll_h = (ui.available_height() - 14.0).max(LANE_H);
@@ -927,6 +1043,7 @@ impl OsmtApp {
                         markers: &markers,
                         pos,
                         loop_range,
+                        time_selection,
                         recording,
                     };
                     self.lane_row(ui, &tracks[i], &ctx);
@@ -954,6 +1071,67 @@ impl OsmtApp {
         }
     }
 
+    /// Ruler mouse handling: click seeks; drag selects, or moves the
+    /// nearer selection edge when it starts on one; double-click selects
+    /// the section between the markers around the click.
+    fn ruler_input(&mut self, ui: &Ui, resp: &egui::Response, wave_left: f32, markers: &[u64]) {
+        const EDGE_PX: f32 = 6.0;
+        const SNAP_PX: f64 = 8.0;
+        let view = self.view;
+        let snap = self.snap;
+        let at = |x: f32| {
+            let pos = view.sample_at(x - wave_left);
+            if snap {
+                timeline::snap(pos, markers, (SNAP_PX * view.samples_per_px) as u64)
+            } else {
+                pos
+            }
+        };
+        let near_edge = |x: f32, sel: Option<(u64, u64)>| {
+            sel.and_then(|(a, b)| {
+                let xa = wave_left + view.x_of(a as f64);
+                let xb = wave_left + view.x_of(b as f64);
+                if (x - xa).abs() <= EDGE_PX {
+                    Some(b)
+                } else if (x - xb).abs() <= EDGE_PX {
+                    Some(a)
+                } else {
+                    None
+                }
+            })
+        };
+        let sel = self.ctl.time_selection();
+        if let Some(h) = resp.hover_pos() {
+            if self.ruler_anchor.is_some() || near_edge(h.x, sel).is_some() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        }
+        if resp.drag_started() {
+            let origin = ui
+                .input(|i| i.pointer.press_origin())
+                .or(resp.interact_pointer_pos());
+            if let Some(o) = origin.filter(|o| o.x >= wave_left) {
+                self.ruler_anchor = Some(near_edge(o.x, sel).unwrap_or_else(|| at(o.x)));
+            }
+        }
+        if let (Some(anchor), Some(p)) = (self.ruler_anchor, resp.interact_pointer_pos()) {
+            if resp.dragged() {
+                self.ctl
+                    .set_time_selection(Some((anchor, at(p.x.max(wave_left)))));
+            }
+        }
+        if resp.drag_stopped() {
+            self.ruler_anchor = None;
+        }
+        if let Some(p) = resp.interact_pointer_pos().filter(|p| p.x >= wave_left) {
+            if resp.double_clicked() {
+                self.ctl.select_section_at(view.sample_at(p.x - wave_left));
+            } else if resp.clicked() {
+                self.ctl.seek(view.sample_at(p.x - wave_left));
+            }
+        }
+    }
+
     /// (take id, timeline start, current length) of every take.
     fn take_spans(&self) -> Vec<(u32, u64, u64)> {
         self.ctl
@@ -971,6 +1149,20 @@ impl OsmtApp {
         let p = ui.painter_at(ruler);
         let v = ui.visuals();
         p.rect_filled(ruler, CornerRadius::ZERO, v.faint_bg_color);
+        if let Some((a, b)) = self.ctl.time_selection() {
+            let xa = (wave_left + self.view.x_of(a as f64)).max(wave_left);
+            let xb = (wave_left + self.view.x_of(b as f64)).min(ruler.max.x);
+            if xb >= xa {
+                p.rect_filled(
+                    Rect::from_min_max(pos2(xa, ruler.min.y), pos2(xb, ruler.max.y)),
+                    CornerRadius::ZERO,
+                    SELECTION_RULER,
+                );
+                for x in [xa, xb] {
+                    p.vline(x, ruler.y_range(), Stroke::new(1.5, SELECTION_EDGE));
+                }
+            }
+        }
         let font = FontId::proportional(11.0);
         for t in timeline::ticks(&self.view, width, rate, 70.0) {
             let x = wave_left + self.view.x_of(t.sample as f64);
@@ -1278,6 +1470,19 @@ impl OsmtApp {
                     Rect::from_min_max(pos2(xa, wave.min.y), pos2(xb, wave.max.y)),
                     CornerRadius::ZERO,
                     Color32::from_rgba_unmultiplied(60, 120, 220, 30),
+                );
+            }
+        }
+
+        // Time selection (FR-24).
+        if let Some((a, b)) = lc.time_selection {
+            let xa = wave.min.x + self.view.x_of(a as f64).max(0.0);
+            let xb = wave.min.x + self.view.x_of(b as f64).min(width);
+            if xb > xa {
+                p.rect_filled(
+                    Rect::from_min_max(pos2(xa, wave.min.y), pos2(xb, wave.max.y)),
+                    CornerRadius::ZERO,
+                    SELECTION_FILL,
                 );
             }
         }
@@ -1880,6 +2085,99 @@ impl OsmtApp {
                         }
                     });
                 }
+                Dialog::ExportSelection => {
+                    ui.heading("Export selection");
+                    let rate = self.ctl.timeline_rate();
+                    match self.ctl.time_selection() {
+                        Some((a, b)) => {
+                            ui.label(format!(
+                                "{} – {} ({})",
+                                format_position(a, rate),
+                                format_position(b, rate),
+                                format_position(b - a, rate)
+                            ));
+                            ui.label(format!(
+                                "{} stem(s): one per track with audio in the range, into a new folder in Exports/. Mute and solo do not apply.",
+                                self.ctl.export_track_count((a, b))
+                            ));
+                        }
+                        None => {
+                            ui.label("Nothing is selected.");
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label("Name:");
+                        ui.text_edit_singleline(&mut self.export_name);
+                    });
+                    ui.weak(
+                        "Files are named <track name>_<name>.wav. An existing export is never overwritten.",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(self.ctl.time_selection().is_some(), Button::new("Export"))
+                            .clicked()
+                        {
+                            let name = self.export_name.clone();
+                            let r = self.ctl.export_selection(&name);
+                            self.report(r);
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::ExportSections => {
+                    ui.heading("Export all sections");
+                    let rate = self.ctl.timeline_rate();
+                    let sections = self.ctl.export_sections();
+                    ui.label(format!(
+                        "{} section(s), from each marker to the next, each into its own folder in Exports/:",
+                        sections.len()
+                    ));
+                    ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                        egui::Grid::new("export-sections")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                ui.strong("Name");
+                                ui.strong("Start");
+                                ui.strong("Length");
+                                ui.strong("Stems");
+                                ui.end_row();
+                                for sec in &sections {
+                                    let name = sec
+                                        .name
+                                        .as_deref()
+                                        .map(str::trim)
+                                        .filter(|n| !n.is_empty())
+                                        .unwrap_or("Export NNN");
+                                    ui.label(name);
+                                    ui.monospace(format_position(sec.start, rate));
+                                    ui.monospace(format_position(sec.end - sec.start, rate));
+                                    ui.label(
+                                        self.ctl
+                                            .export_track_count((sec.start, sec.end))
+                                            .to_string(),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                    ui.weak("A section whose folder already exists gets a new name (e.g. \"Song 1 2\"); nothing is overwritten.");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!sections.is_empty(), Button::new("Export all"))
+                            .clicked()
+                        {
+                            let r = self.ctl.export_all_sections();
+                            self.report(r);
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
                 Dialog::Recovery => {
                     ui.heading("Recover recordings?");
                     ui.label("The app was closed while recording to:");
@@ -1935,8 +2233,16 @@ struct LaneCtx<'a> {
     markers: &'a [u64],
     pos: u64,
     loop_range: Option<(u64, u64)>,
+    time_selection: Option<(u64, u64)>,
     recording: bool,
 }
+
+/// Time selection shading over the lanes (FR-24).
+const SELECTION_FILL: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
+/// Time selection on the ruler.
+const SELECTION_RULER: Color32 = Color32::from_rgba_premultiplied(60, 60, 60, 60);
+/// Time selection edges on the ruler.
+const SELECTION_EDGE: Color32 = Color32::from_rgb(230, 230, 230);
 
 fn playhead_color(ctl: &Controller) -> Color32 {
     if ctl.is_recording() {
