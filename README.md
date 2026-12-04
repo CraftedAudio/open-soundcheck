@@ -8,7 +8,7 @@ An open-source, cross-platform multitrack recorder and player for live sound, wr
 
 Open Soundcheck MT (`osmt`) records every console channel to its own WAV file during a show. The next day it plays those files back into the console, so you can do a virtual soundcheck without the band.
 
-> **Status:** version 0.1.0 is the first release. It records, splices gaplessly, plays back for a virtual soundcheck, selects and loops a time range, and exports a selection (or every song between markers) as stems. Download it for Windows (ASIO), macOS or Linux from [GitHub Releases](https://github.com/CraftedAudio/open-soundcheck/releases). OSC and a phone remote are planned for v0.3. See [`SPEC.md`](SPEC.md) for the full specification.
+> **Status:** version 0.1.0 is the first release. It records, splices gaplessly, plays back for a virtual soundcheck, selects and loops a time range, and exports a selection (or every song between markers) as stems. Download it for Windows (ASIO), macOS or Linux from [GitHub Releases](https://github.com/CraftedAudio/open-soundcheck/releases). OSC and a phone remote are planned for v0.2. See [`SPEC.md`](SPEC.md) for the full specification.
 
 ![Open Soundcheck MT recording an 18-track band: live waveforms per track, a marker per song and a meter on every lane](assets/screenshots/hero.png)
 

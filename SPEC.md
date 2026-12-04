@@ -70,7 +70,7 @@ IDs are stable so issues, commits and tests can reference them. MVP = must ship 
 | FR-14 | Session | Multiple takes per session: each record pass and each splice (FR-23) becomes a new take with its own folder and uniquely numbered files; earlier takes are never overwritten or deleted by the app; every track recording in a take shares that take's number and start sample, including newly armed tracks; user picks which take plays back, and can rename a take (e.g. after the song). | MVP |
 | FR-15 | Templates | Folded into FR-21: the show config is the reusable template. | MVP |
 | FR-16 | Export | Export the current selection (FR-24) as a new set of stems in a new folder under Exports/, e.g. one folder per song from a recorded show. Folder name defaults to the marker at the selection start (e.g. Song 1), else Export 001; user can edit it. Files are named \<track name>\_\<export name>.wav, one per track that has audio in the range, sample-exact, same format as the source, with the BWF time reference set to the original position so stems still line up in a DAW. Source recordings are never modified. Export runs on a background thread with progress and can run while not recording. Batch option: export every marker-to-marker section at once, one folder each. | MVP |
-| FR-17 | Remote | Control transport and markers over OSC and a simple local web page for a phone. | v0.3 |
+| FR-17 | Remote | Control transport and markers over OSC and a simple local web page for a phone. | v0.2 |
 
 ## Non-functional requirements
 
@@ -287,7 +287,7 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
 
 ## Roadmap and open questions
 
-**v0.3:** OSC and phone remote (FR-17).
+**v0.2:** OSC and phone remote (FR-17). (The original v0.2 goals, selection and export, shipped in v0.1.)
 
 **After v0.1, not yet planned:** simultaneous record + playback, redundant recording to a second drive, per-track playback gain trims, console channel-name import (e.g. from Yamaha, DiGiCo, Allen & Heath show files).
 

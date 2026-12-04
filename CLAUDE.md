@@ -156,7 +156,7 @@ Each milestone ends when its "Done when" passes. Stop and report after each one.
    *Done when:* fake-device tests show an export spanning a splice is sample-exact with the original BWF time reference, batch export makes one folder per section, sources are untouched and no file is overwritten; human confirms selection, loop and export in the app.
 9. **Release v0.1.** First step: make ASIO unconditional on Windows again (`asio` feature on for every Windows build, CI `OSMT_ASIO: "true"`, ASIO test gated on `cfg(windows)`), add the ASIO control-panel call, and the human confirms meters, record and playback through an ASIO driver from a CI-built release candidate. Then: macOS build, Windows zip with the ASIO SDK license notice, Linux AppImage, via GitHub Releases. Signing is done by the human.
 
-v0.3 (not before v0.1 ships): OSC and phone remote (FR-17). (Waveform track lanes, FR-12, and selection/export, FR-24/FR-16, moved into v0.1.)
+v0.2 (v0.1 shipped on 2026-12-04): OSC and phone remote (FR-17). (Waveform track lanes, FR-12, and selection/export, FR-24/FR-16, moved into v0.1; the next release after v0.1 is therefore v0.2, not v0.3.)
 
 ## Ask the human before
 
