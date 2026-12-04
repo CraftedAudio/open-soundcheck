@@ -160,6 +160,14 @@ cargo run -p osmt-remote --example remote_demo -- 1234    # with this PIN
 
 Open the printed address on a phone on the same network. The first time, your OS may ask whether to allow the program on the network.
 
+To send OSC without an OSC app, e.g. to check the remote in the app (use PowerShell or cmd; in Git Bash set `MSYS_NO_PATHCONV=1`, or `/osmt/...` becomes a file path):
+
+```sh
+cargo run -p osmt-remote --example osc_send -- --to 192.168.1.20:9010 /osmt/status       # prints the status reply
+cargo run -p osmt-remote --example osc_send -- --to 192.168.1.20:9010 /osmt/marker Chorus
+cargo run -p osmt-remote --example osc_send -- --to 192.168.1.20:9010 /osmt/record/stop 1
+```
+
 ### Release builds
 
 The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). It runs by hand only (Actions → Release → Run workflow). Without *Create draft release* it builds a release candidate whose packages stay as workflow artifacts. With it, from `main`, it also creates a draft GitHub Release `v<workspace version>` for that commit, which the maintainer signs and publishes; publishing creates the tag. Pushing a tag does not start a release. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py); on Windows, the `build.rs` of `osmt-app` and `osmt-cli` embeds it in both `.exe` files.
