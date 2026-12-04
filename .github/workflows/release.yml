@@ -1,16 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 name: Release
 
-# Milestone 8 (NFR-06):
-# - Run manually ("Run workflow"): builds a release candidate. The packages
-#   are kept as workflow artifacts only; nothing is published.
-# - Push a tag `v*` (e.g. v0.1.0): builds the same packages and creates a
-#   DRAFT GitHub Release with them. The maintainer reviews, signs and
-#   publishes it (signing is never done here).
+# Milestone 9 (NFR-06). Run by hand only ("Run workflow"); a tag push does
+# not start it.
+# - "Create draft release" off: a release candidate. The packages are kept
+#   as workflow artifacts only; nothing is published.
+# - On: the same packages, named after the workspace version, plus a DRAFT
+#   GitHub Release `v<version>` for the commit that was built. Only from
+#   `main`, and only if no release or tag `v<version>` exists yet. The
+#   maintainer reviews, signs and publishes it (signing is never done here);
+#   publishing creates the tag.
 on:
   workflow_dispatch:
-  push:
-    tags: ["v*"]
+    inputs:
+      draft_release:
+        description: Create draft release (v<workspace version>)
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -30,15 +36,22 @@ jobs:
       - uses: actions/checkout@v7
       - id: v
         shell: bash
+        env:
+          DRAFT: ${{ inputs.draft_release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           crate=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            tag="${GITHUB_REF#refs/tags/v}"
-            if [ "$tag" != "$crate" ]; then
-              echo "::error::tag v$tag does not match the workspace version $crate"
+          if [ "$DRAFT" = true ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::a release is made from main only, not $GITHUB_REF"
               exit 1
             fi
-            echo "version=$tag" >> "$GITHUB_OUTPUT"
+            if git ls-remote --exit-code --tags origin "refs/tags/v$crate" >/dev/null \
+              || gh release view "v$crate" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              echo "::error::v$crate is already released or drafted; raise the version in Cargo.toml first"
+              exit 1
+            fi
+            echo "version=$crate" >> "$GITHUB_OUTPUT"
           else
             echo "version=$crate-rc.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
@@ -256,7 +269,7 @@ jobs:
 
   draft-release:
     name: draft GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: inputs.draft_release
     needs: [version, notices, windows, macos, linux]
     runs-on: ubuntu-latest
     permissions:
@@ -269,7 +282,13 @@ jobs:
       - name: Create a draft release (the maintainer publishes it)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
+          # Drafts are visible to this (write) token only, so check again.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::$TAG is already released or drafted"
+            exit 1
+          fi
+          # The tag is created at this commit when the draft is published.
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
-            --title "$APP $TAG" --generate-notes assets/*
+            --target "$GITHUB_SHA" --title "$APP $TAG" --generate-notes assets/*

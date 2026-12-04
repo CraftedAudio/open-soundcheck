@@ -142,7 +142,7 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 
 ### Release builds
 
-The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). Run it by hand for a release candidate; its packages stay as workflow artifacts. Pushing a tag `vX.Y.Z` that matches the workspace version also creates a draft GitHub Release, which the maintainer signs and publishes. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py); on Windows, the `build.rs` of `osmt-app` and `osmt-cli` embeds it in both `.exe` files.
+The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). It runs by hand only (Actions → Release → Run workflow). Without *Create draft release* it builds a release candidate whose packages stay as workflow artifacts. With it, from `main`, it also creates a draft GitHub Release `v<workspace version>` for that commit, which the maintainer signs and publishes; publishing creates the tag. Pushing a tag does not start a release. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py); on Windows, the `build.rs` of `osmt-app` and `osmt-cli` embeds it in both `.exe` files.
 
 ### User manual
 
