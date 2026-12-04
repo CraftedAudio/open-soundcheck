@@ -6,6 +6,7 @@
 //!   record, splice, a confirmed stop), delivered as a [`RemoteRequest`].
 //! - [`StatusBoard`]: the [`RemoteStatus`] the app publishes for remotes.
 //! - [`OscServer`]: OSC over UDP, on its own thread.
+//! - [`WebServer`]: the phone page and its JSON API over HTTP, with a PIN.
 //!
 //! The app connects this to its controller, so remote commands follow the
 //! same rules as its own buttons. No audio or GUI dependencies; nothing here
@@ -13,10 +14,13 @@
 
 mod command;
 mod error;
+mod lockout;
 pub mod osc;
 mod status;
+pub mod web;
 
 pub use command::{RemoteCommand, RemoteRequest, RemoteSource};
 pub use error::{RemoteError, Result};
 pub use osc::{OscConfig, OscServer, WakeFn, DEFAULT_OSC_PORT};
 pub use status::{MarkerStatus, RemoteStatus, StatusBoard, TransportMode};
+pub use web::{generate_pin, valid_pin, WebConfig, WebServer, DEFAULT_WEB_PORT};

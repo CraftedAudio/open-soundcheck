@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Open Soundcheck MT phone remote (FR-17). Served by osmt-remote's web
+     server; built into the program, loads nothing from the internet. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1B1B1F">
+<meta name="referrer" content="no-referrer">
+<title>Open Soundcheck MT Remote</title>
+<style>
+  :root {
+    --bg: #1B1B1F; --tile: #2A2A30; --tile2: #34343B; --line: #3A3A42;
+    --copper: #A06941; --orange: #D98A50; --cream: #F5EFE6; --grey: #A8A29A;
+    --rec: #E0453A; --ok: #5FB878;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--cream);
+    font: 16px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%; }
+  body { padding: max(12px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom)); }
+  button, input { font: inherit; color: inherit; }
+  button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    touch-action: manipulation; border: 0; border-radius: 14px; background: var(--tile);
+    min-height: 64px; font-weight: 600; cursor: pointer; }
+  button:active { background: var(--tile2); }
+  button:disabled { opacity: .4; }
+  .hidden { display: none !important; }
+  header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+  header .name { font-weight: 700; } header .name b { color: var(--orange); }
+  header .show { color: var(--grey); font-size: 14px; margin-left: auto; text-align: right;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; }
+  .banner { background: var(--rec); color: #fff; border-radius: 10px; padding: 8px 12px;
+    margin-bottom: 10px; font-weight: 600; text-align: center; }
+  .status { background: var(--tile); border-radius: 16px; padding: 12px 14px; margin-bottom: 12px; }
+  .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .mode { font-weight: 700; letter-spacing: .04em; font-size: 14px; padding: 3px 9px;
+    border-radius: 8px; background: var(--tile2); color: var(--grey); }
+  .mode.playing { background: var(--ok); color: #10200F; }
+  .mode.recording { background: var(--rec); color: #fff; }
+  .pos { font: 700 34px/1.1 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-variant-numeric: tabular-nums; margin: 6px 0 4px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--grey); font-size: 14px; }
+  .facts b { color: var(--cream); font-weight: 600; }
+  .facts .bad b { color: var(--rec); }
+  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid button { padding: 0 6px; overflow-wrap: anywhere; }
+  .big { min-height: 76px; font-size: 18px; }
+  .on { background: var(--copper); } .on:active { background: var(--orange); }
+  .rec { color: #fff; background: #5A2220; } .rec.on { background: var(--rec); }
+  .stop { position: relative; overflow: hidden; }
+  .stop .fill { position: absolute; inset: 0; background: var(--rec); transform-origin: left;
+    transform: scaleX(0); opacity: .55; pointer-events: none; }
+  .stop span { position: relative; }
+  .marker { display: flex; gap: 10px; margin-bottom: 10px; }
+  .marker input { flex: 1; min-width: 0; background: var(--tile); border: 1px solid var(--line);
+    border-radius: 14px; padding: 0 14px; min-height: 64px; }
+  .marker button { padding: 0 20px; }
+  .markers { background: var(--tile); border-radius: 16px; padding: 8px 14px; font-size: 15px; }
+  .markers h2 { font-size: 13px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--orange); margin: 4px 0 6px; }
+  .markers li { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0;
+    border-top: 1px solid var(--line); }
+  .markers li:first-child { border-top: 0; }
+  .markers ol { list-style: none; margin: 0; padding: 0; max-height: 30vh; overflow: auto; }
+  .markers time { font-family: ui-monospace, Menlo, Consolas, monospace; color: var(--grey); }
+  .toast { position: fixed; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
+    transform: translateX(-50%); background: var(--cream); color: var(--bg); padding: 10px 16px;
+    border-radius: 12px; font-weight: 600; box-shadow: 0 4px 20px #0008; max-width: 90vw; }
+  .pin { max-width: 320px; margin: 18vh auto 0; text-align: center; }
+  .pin h1 { font-size: 22px; margin: 0 0 6px; } .pin h1 b { color: var(--orange); }
+  .pin p { color: var(--grey); margin: 0 0 18px; }
+  .pin input { width: 100%; text-align: center; font-size: 34px; letter-spacing: .4em;
+    background: var(--tile); border: 1px solid var(--line); border-radius: 14px;
+    padding: 12px; margin-bottom: 12px; }
+  .pin button { width: 100%; background: var(--copper); }
+  .pin .err { color: var(--rec); min-height: 1.3em; margin: 0 0 12px; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<section id="pin" class="pin hidden">
+  <h1>Open Soundcheck <b>MT</b></h1>
+  <p>Enter the PIN shown in the app under Options &rarr; Remote.</p>
+  <input id="pin-input" type="tel" inputmode="numeric" maxlength="4" autocomplete="off"
+    aria-label="PIN">
+  <div id="pin-err" class="err"></div>
+  <button id="pin-ok">Connect</button>
+</section>
+
+<main id="remote" class="hidden">
+  <header>
+    <span class="name">Open Soundcheck <b>MT</b></span>
+    <span id="show" class="show"></span>
+  </header>
+  <div id="offline" class="banner hidden">Not connected</div>
+
+  <div class="status">
+    <div class="row">
+      <span id="mode" class="mode">STOPPED</span>
+      <span id="take" class="facts"></span>
+    </div>
+    <div id="pos" class="pos">0:00:00.0</div>
+    <div class="facts">
+      <span id="rec-time" class="hidden">Rec <b></b></span>
+      <span id="disk">Disk <b>&ndash;</b></span>
+      <span id="drops">Dropouts <b>0</b></span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <button id="b-start" aria-label="Go to start">&#9198; Start</button>
+    <button id="b-prev" aria-label="Previous marker">&#9664; Prev</button>
+    <button id="b-next" aria-label="Next marker">Next &#9654;</button>
+  </div>
+  <div class="grid two">
+    <button id="b-play" class="big">&#9654; Play</button>
+    <button id="b-loop" class="big">&#10227; Loop</button>
+  </div>
+  <div class="grid">
+    <button id="b-record" class="big rec">&#9679; Record</button>
+    <button id="b-splice" class="big">Splice</button>
+    <button id="b-stop" class="big stop"><div class="fill"></div><span>&#9632; Stop</span></button>
+  </div>
+  <div class="marker">
+    <input id="marker-name" type="text" placeholder="Marker name (optional)"
+      enterkeyhint="done" autocomplete="off" maxlength="80">
+    <button id="b-marker" aria-label="Add marker">&#9873; Add</button>
+  </div>
+  <div class="markers">
+    <h2>Markers</h2>
+    <ol id="markers"></ol>
+  </div>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const KEY = "osmt-pin";
+  const HOLD_MS = 1000;
+  const POLL_MS = 250;
+  let pin = null;
+  let status = null;
+  let polling = false;
+
+  // PIN from the link (#pin=1234, as in the app's QR code), else remembered.
+  // The part after # never reaches the server; it is removed from the
+  // address bar at once.
+  const m = /(?:^#|&)pin=(\d{4})(?:&|$)/.exec(location.hash);
+  if (m) {
+    pin = m[1];
+    try { localStorage.setItem(KEY, pin); } catch (e) {}
+    history.replaceState(null, "", location.pathname + location.search);
+  } else {
+    try { pin = localStorage.getItem(KEY); } catch (e) {}
+  }
+
+  function showPin(message) {
+    pin = null;
+    try { localStorage.removeItem(KEY); } catch (e) {}
+    $("remote").classList.add("hidden");
+    $("pin").classList.remove("hidden");
+    $("pin-err").textContent = message || "";
+    $("pin-input").value = "";
+    $("pin-input").focus();
+  }
+
+  function showRemote() {
+    $("pin").classList.add("hidden");
+    $("remote").classList.remove("hidden");
+    if (!polling) { polling = true; poll(); }
+  }
+
+  $("pin-ok").addEventListener("click", () => {
+    const v = $("pin-input").value.trim();
+    if (!/^\d{4}$/.test(v)) { $("pin-err").textContent = "The PIN has 4 digits."; return; }
+    pin = v;
+    try { localStorage.setItem(KEY, pin); } catch (e) {}
+    $("pin-err").textContent = "";
+    showRemote();
+  });
+  $("pin-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pin-ok").click(); });
+
+  let toastTimer = 0;
+  function toast(text) {
+    const t = $("toast");
+    t.textContent = text;
+    t.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), 2200);
+  }
+
+  // Answers that send the user back to the PIN screen. Returns true if handled.
+  async function authFailed(res) {
+    if (res.status === 401) { polling = false; showPin("Wrong PIN."); return true; }
+    if (res.status === 429) {
+      let s = 60;
+      try { s = (await res.json()).retry_after || s; } catch (e) {}
+      polling = false;
+      showPin("Too many wrong PINs. Try again in " + s + " s.");
+      return true;
+    }
+    return false;
+  }
+
+  async function poll() {
+    if (!polling || !pin) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2000);
+    try {
+      const res = await fetch("/api/status", {
+        headers: { "X-OSMT-PIN": pin }, cache: "no-store", signal: ctrl.signal,
+      });
+      if (await authFailed(res)) return;
+      if (res.ok) {
+        render(await res.json());
+        $("offline").classList.add("hidden");
+      }
+    } catch (e) {
+      $("offline").classList.remove("hidden");
+    } finally {
+      clearTimeout(timer);
+    }
+    setTimeout(poll, POLL_MS);
+  }
+
+  async function cmd(command, extra) {
+    if (!pin) return false;
+    if (navigator.vibrate) navigator.vibrate(25);
+    try {
+      const res = await fetch("/api/command", {
+        method: "POST",
+        headers: { "X-OSMT-PIN": pin, "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({ command: command }, extra || {})),
+        cache: "no-store",
+      });
+      if (await authFailed(res)) return false;
+      if (!res.ok) {
+        let msg = "Not accepted";
+        try { msg = (await res.json()).message || msg; } catch (e) {}
+        toast(msg);
+        return false;
+      }
+      return true;
+    } catch (e) {
+      toast("Not connected");
+      return false;
+    }
+  }
+
+  function clock(s) {
+    if (s == null || !isFinite(s) || s < 0) s = 0;
+    const t = Math.floor(s * 10);
+    const h = Math.floor(t / 36000), mi = Math.floor(t / 600) % 60;
+    const se = Math.floor(t / 10) % 60, d = t % 10;
+    return h + ":" + String(mi).padStart(2, "0") + ":" + String(se).padStart(2, "0") + "." + d;
+  }
+
+  function duration(s) {
+    if (s == null) return "–";
+    const min = Math.floor(s / 60);
+    if (min < 60) return min + " min";
+    return Math.floor(min / 60) + " h " + String(min % 60).padStart(2, "0") + " min";
+  }
+
+  function text(el, value) { if (el.textContent !== value) el.textContent = value; }
+
+  let lastMarkers = "";
+  function render(s) {
+    status = s;
+    const mode = $("mode");
+    mode.className = "mode " + s.mode;
+    text(mode, s.mode === "recording" ? "● REC" : s.mode.toUpperCase());
+    text($("show"), s.show || "");
+    text($("pos"), clock(s.position));
+    text($("take"), s.take ? "Take " + String(s.take).padStart(3, "0") : "");
+    const rec = s.mode === "recording";
+    $("rec-time").classList.toggle("hidden", !rec);
+    text($("rec-time").querySelector("b"), clock(s.recording_time).replace(/\.\d$/, ""));
+    text($("disk").querySelector("b"), duration(s.disk_time_left));
+    $("drops").classList.toggle("bad", s.dropouts > 0);
+    text($("drops").querySelector("b"), String(s.dropouts));
+    text($("b-play"), s.mode === "playing" ? "❚❚ Pause" : "▶ Play");
+    $("b-play").disabled = rec;
+    $("b-loop").classList.toggle("on", !!s.looping);
+    $("b-record").classList.toggle("on", rec);
+    $("b-splice").disabled = !rec;
+    const key = JSON.stringify(s.markers);
+    if (key !== lastMarkers) {
+      lastMarkers = key;
+      const ol = $("markers");
+      ol.textContent = "";
+      for (const mk of s.markers) {
+        const li = document.createElement("li");
+        const name = document.createElement("span");
+        name.textContent = mk.name;
+        const time = document.createElement("time");
+        time.textContent = clock(mk.time).replace(/\.\d$/, "");
+        li.append(name, time);
+        ol.append(li);
+      }
+      if (!s.markers.length) {
+        const li = document.createElement("li");
+        li.textContent = "No markers yet";
+        li.style.color = "var(--grey)";
+        ol.append(li);
+      }
+    }
+  }
+
+  $("b-start").addEventListener("click", () => cmd("start"));
+  $("b-prev").addEventListener("click", () => cmd("prev_marker"));
+  $("b-next").addEventListener("click", () => cmd("next_marker"));
+  $("b-play").addEventListener("click", () => cmd("toggle"));
+  $("b-loop").addEventListener("click", () => cmd("loop"));
+  $("b-record").addEventListener("click", () => cmd("record"));
+  $("b-splice").addEventListener("click", () => cmd("splice"));
+  $("b-marker").addEventListener("click", async () => {
+    const name = $("marker-name").value.trim();
+    if (await cmd("marker", name ? { name: name } : {})) {
+      $("marker-name").value = "";
+      toast(name ? "Marker “" + name + "” added" : "Marker added");
+    }
+  });
+  $("marker-name").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("marker-name").blur(); $("b-marker").click(); }
+  });
+
+  // Stop: while recording it must be held for 1 s (record-safe stop, as at
+  // the desk). Otherwise it pauses playback.
+  const stop = $("b-stop");
+  const fill = stop.querySelector(".fill");
+  let holdStart = 0, holdFrame = 0, holdDone = false;
+  function holdTick(now) {
+    const p = Math.min(1, (now - holdStart) / HOLD_MS);
+    fill.style.transform = "scaleX(" + p + ")";
+    if (p >= 1) {
+      holdDone = true;
+      fill.style.transform = "scaleX(0)";
+      cmd("stop_recording", { confirm: true });
+      return;
+    }
+    holdFrame = requestAnimationFrame(holdTick);
+  }
+  function holdEnd() {
+    if (!holdStart) return;
+    cancelAnimationFrame(holdFrame);
+    fill.style.transform = "scaleX(0)";
+    if (!holdDone) toast("Hold Stop for 1 second to stop recording");
+    holdStart = 0;
+  }
+  stop.addEventListener("pointerdown", (e) => {
+    if (!status || status.mode !== "recording") return;
+    e.preventDefault();
+    holdDone = false;
+    holdStart = performance.now();
+    holdFrame = requestAnimationFrame(holdTick);
+  });
+  stop.addEventListener("pointerup", holdEnd);
+  stop.addEventListener("pointerleave", holdEnd);
+  stop.addEventListener("pointercancel", holdEnd);
+  stop.addEventListener("contextmenu", (e) => e.preventDefault());
+  stop.addEventListener("click", () => {
+    if (status && status.mode === "playing") cmd("pause");
+  });
+
+  if (pin) showRemote(); else showPin("");
+})();
+</script>
+</body>
+</html>

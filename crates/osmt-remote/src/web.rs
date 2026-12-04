@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Phone web remote (FR-17, SPEC "Remote control"): a small HTTP server on
+//! its own thread serving the built-in page and a JSON API.
+//!
+//! | Request | Answer |
+//! | --- | --- |
+//! | `GET /` | the phone page (no PIN: it holds no show data) |
+//! | `GET /api/status` | [`RemoteStatus`](crate::RemoteStatus) as JSON |
+//! | `POST /api/command` | `{"command": "splice"}`, `{"command": "marker", "name": "Song 3"}`, `{"command": "stop_recording", "confirm": true}` |
+//!
+//! The API needs the PIN in the `X-OSMT-PIN` header. Answers: 204 done,
+//! 400 bad request (also a stop without `confirm`), 401 missing or wrong
+//! PIN, 429 locked out after 5 wrong PINs (`Retry-After`), 413 body too
+//! large, 404 / 405. A custom header also means a page from another site
+//! cannot send commands: browsers only send it to sites that allow it, and
+//! this server never does.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::io::{Cursor, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+use crossbeam_channel::Sender;
+use serde::{Deserialize, Serialize};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+use crate::command::{RemoteCommand, RemoteRequest, RemoteSource};
+use crate::error::{RemoteError, Result};
+use crate::lockout::Lockout;
+use crate::osc::WakeFn;
+use crate::status::StatusBoard;
+
+/// Default web remote port (TCP).
+pub const DEFAULT_WEB_PORT: u16 = 8010;
+/// Header carrying the PIN.
+pub const PIN_HEADER: &str = "X-OSMT-PIN";
+/// The phone page.
+pub const PAGE: &str = include_str!("page.html");
+
+/// Largest accepted request body.
+const MAX_BODY: usize = 4096;
+/// How long the server thread waits for a request before checking for stop.
+const POLL: Duration = Duration::from_millis(50);
+
+/// Web remote settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebConfig {
+    /// Address to listen on: all IPv4 interfaces by default.
+    pub bind: IpAddr,
+    /// TCP port; 0 picks a free one (tests).
+    pub port: u16,
+    /// The 4-digit PIN (see [`valid_pin`], [`generate_pin`]).
+    pub pin: String,
+    /// How long an address is refused after 5 wrong PINs.
+    pub lockout: Duration,
+}
+
+impl WebConfig {
+    /// Default settings with this PIN.
+    pub fn new(pin: impl Into<String>) -> Self {
+        WebConfig {
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            port: DEFAULT_WEB_PORT,
+            pin: pin.into(),
+            lockout: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Whether `pin` is a valid PIN: exactly 4 ASCII digits.
+pub fn valid_pin(pin: &str) -> bool {
+    pin.len() == 4 && pin.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// A random 4-digit PIN. Uses the standard library's randomly seeded
+/// hasher, so it needs no random-number crate.
+pub fn generate_pin() -> String {
+    let mut h = RandomState::new().build_hasher();
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    h.write_u128(nanos);
+    format!("{:04}", h.finish() % 10_000)
+}
+
+/// A running web remote. Dropping it stops the thread and frees the port.
+pub struct WebServer {
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for WebServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebServer")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WebServer {
+    /// Opens the TCP port and starts the server thread. Commands go to
+    /// `requests`, then `wake` is called. The status API reads `status`.
+    pub fn start(
+        config: &WebConfig,
+        requests: Sender<RemoteRequest>,
+        status: StatusBoard,
+        wake: WakeFn,
+    ) -> Result<Self> {
+        if !valid_pin(&config.pin) {
+            return Err(RemoteError::InvalidPin);
+        }
+        let want = SocketAddr::new(config.bind, config.port);
+        let listener =
+            TcpListener::bind(want).map_err(|source| RemoteError::Bind { addr: want, source })?;
+        let addr = listener.local_addr()?;
+        let server = Server::from_listener(listener, None)
+            .map_err(|e| RemoteError::Io(std::io::Error::other(e.to_string())))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut worker = Worker {
+            requests,
+            status,
+            wake,
+            pin: config.pin.clone(),
+            lockout: Lockout::new(config.lockout),
+        };
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("osmt-remote-web".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    match server.recv_timeout(POLL) {
+                        Ok(Some(req)) => worker.handle(req),
+                        Ok(None) => {}
+                        Err(e) => tracing::debug!("web remote: {e}"),
+                    }
+                }
+            })?;
+        tracing::info!("web remote listening on {addr}");
+        Ok(WebServer {
+            addr,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    /// The address the server listens on (with the real port if 0 was asked).
+    pub fn local_addr(&self) -> SocketAddr {
+        self.addr
+    }
+}
+
+impl Drop for WebServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        // tiny_http closes the listening socket on its own accept thread,
+        // which it does not wait for. It wakes that thread by connecting
+        // to the listening address, which fails for 0.0.0.0 on Windows and
+        // macOS. Wake it through loopback and wait until the port is closed,
+        // so the remote can be switched on again at once.
+        let wake = wake_addr(self.addr);
+        let t0 = Instant::now();
+        while t0.elapsed() < Duration::from_secs(2) {
+            match TcpStream::connect_timeout(&wake, Duration::from_millis(200)) {
+                Ok(s) => {
+                    let _ = s.shutdown(Shutdown::Both);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                // Refused: nothing listens there any more.
+                Err(_) => break,
+            }
+        }
+        tracing::info!("web remote stopped");
+    }
+}
+
+/// Where to connect to reach a server listening on `addr`: loopback for
+/// the "all interfaces" address, else `addr` itself.
+fn wake_addr(addr: SocketAddr) -> SocketAddr {
+    let ip = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip => ip,
+    };
+    SocketAddr::new(ip, addr.port())
+}
+
+/// JSON body of `POST /api/command`.
+#[derive(Debug, Deserialize)]
+struct CommandBody {
+    command: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// JSON body of an error answer.
+#[derive(Debug, Serialize)]
+struct ErrorBody<'a> {
+    error: &'a str,
+    message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after: Option<u64>,
+}
+
+/// Command names of the API, for [`command_from`].
+pub const COMMAND_NAMES: [&str; 11] = [
+    "play",
+    "pause",
+    "toggle",
+    "start",
+    "prev_marker",
+    "next_marker",
+    "loop",
+    "marker",
+    "record",
+    "splice",
+    "stop_recording",
+];
+
+/// Maps an API command to a [`RemoteCommand`]. `Err` has the error code and
+/// a message for the page.
+fn command_from(
+    body: CommandBody,
+) -> std::result::Result<RemoteCommand, (&'static str, &'static str)> {
+    use RemoteCommand as C;
+    Ok(match body.command.as_str() {
+        "play" => C::Play,
+        "pause" => C::Pause,
+        "toggle" => C::TogglePlay,
+        "start" => C::GoToStart,
+        "prev_marker" => C::PrevMarker,
+        "next_marker" => C::NextMarker,
+        "loop" => C::ToggleLoop,
+        "marker" => C::AddMarker(
+            body.name
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty()),
+        ),
+        "record" => C::Record,
+        "splice" => C::Splice,
+        "stop_recording" if body.confirm => C::StopRecording,
+        "stop_recording" => return Err(("confirm", "Hold Stop for 1 second to stop recording")),
+        _ => return Err(("command", "Unknown command")),
+    })
+}
+
+type Answer = Response<Cursor<Vec<u8>>>;
+
+fn with_header(r: Answer, name: &str, value: &str) -> Answer {
+    match Header::from_bytes(name.as_bytes(), value.as_bytes()) {
+        Ok(h) => r.with_header(h),
+        Err(()) => r,
+    }
+}
+
+fn answer(code: u16, content_type: &str, body: Vec<u8>) -> Answer {
+    let r = Response::from_data(body).with_status_code(code);
+    let r = with_header(r, "Content-Type", content_type);
+    let r = with_header(r, "Cache-Control", "no-store");
+    with_header(r, "X-Content-Type-Options", "nosniff")
+}
+
+fn json(code: u16, value: &impl Serialize) -> Answer {
+    let body = serde_json::to_vec(value).unwrap_or_default();
+    answer(code, "application/json; charset=utf-8", body)
+}
+
+fn error(code: u16, error: &str, message: &str) -> Answer {
+    json(
+        code,
+        &ErrorBody {
+            error,
+            message,
+            retry_after: None,
+        },
+    )
+}
+
+fn page() -> Answer {
+    let r = answer(200, "text/html; charset=utf-8", PAGE.as_bytes().to_vec());
+    let r = with_header(
+        r,
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
+         connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; \
+         frame-ancestors 'none'",
+    );
+    with_header(r, "Referrer-Policy", "no-referrer")
+}
+
+struct Worker {
+    requests: Sender<RemoteRequest>,
+    status: StatusBoard,
+    wake: WakeFn,
+    pin: String,
+    lockout: Lockout,
+}
+
+impl Worker {
+    fn handle(&mut self, mut req: Request) {
+        let Some(from) = req.remote_addr().copied() else {
+            let _ = req.respond(error(400, "request", "No sender address"));
+            return;
+        };
+        let path = req.url().split(['?', '#']).next().unwrap_or("").to_owned();
+        let method = req.method().clone();
+        let resp = match (path.as_str(), &method) {
+            ("/" | "/index.html", Method::Get | Method::Head) => page(),
+            ("/api/status", Method::Get) => match self.auth(&req, from.ip()) {
+                Ok(()) => json(200, &self.status.get()),
+                Err(r) => r,
+            },
+            ("/api/command", Method::Post) => match self.auth(&req, from.ip()) {
+                Ok(()) => self.command(&mut req, from),
+                Err(r) => r,
+            },
+            ("/" | "/index.html" | "/api/status" | "/api/command", _) => {
+                error(405, "method", "Method not allowed")
+            }
+            _ => error(404, "path", "Not found"),
+        };
+        if let Err(e) = req.respond(resp) {
+            tracing::debug!("web remote: answer to {from}: {e}");
+        }
+    }
+
+    /// Checks the lockout and the PIN.
+    fn auth(&mut self, req: &Request, ip: IpAddr) -> std::result::Result<(), Answer> {
+        let now = Instant::now();
+        if let Some(left) = self.lockout.locked(ip, now) {
+            return Err(locked(left));
+        }
+        let given = req
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv(PIN_HEADER))
+            .map(|h| h.value.as_str().trim());
+        match given {
+            None => Err(error(401, "pin", "PIN needed")),
+            Some(p) if p == self.pin => {
+                self.lockout.right(ip);
+                Ok(())
+            }
+            Some(_) => {
+                tracing::info!("web remote: wrong PIN from {ip}");
+                match self.lockout.wrong(ip, now) {
+                    Some(left) => {
+                        tracing::warn!("web remote: {ip} locked out after wrong PINs");
+                        Err(locked(left))
+                    }
+                    None => Err(error(401, "pin", "Wrong PIN")),
+                }
+            }
+        }
+    }
+
+    fn command(&mut self, req: &mut Request, from: SocketAddr) -> Answer {
+        if req.body_length().is_some_and(|n| n > MAX_BODY) {
+            return error(413, "size", "Request too large");
+        }
+        let mut body = Vec::new();
+        if req
+            .as_reader()
+            .take(MAX_BODY as u64 + 1)
+            .read_to_end(&mut body)
+            .is_err()
+        {
+            return error(400, "request", "Could not read the request");
+        }
+        if body.len() > MAX_BODY {
+            return error(413, "size", "Request too large");
+        }
+        let parsed: CommandBody = match serde_json::from_slice(&body) {
+            Ok(b) => b,
+            Err(_) => return error(400, "json", "Not a valid command"),
+        };
+        match command_from(parsed) {
+            Ok(command) => {
+                tracing::debug!("web remote {from}: {command:?}");
+                let request = RemoteRequest {
+                    command,
+                    from: RemoteSource::Web(from),
+                };
+                if self.requests.send(request).is_ok() {
+                    (self.wake)();
+                }
+                answer(204, "text/plain", Vec::new())
+            }
+            Err((code, message)) => error(400, code, message),
+        }
+    }
+}
+
+fn locked(left: Duration) -> Answer {
+    // Round up, so the page never says "0 s".
+    let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+    let r = json(
+        429,
+        &ErrorBody {
+            error: "locked",
+            message: "Too many wrong PINs",
+            retry_after: Some(secs),
+        },
+    );
+    with_header(r, "Retry-After", &secs.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pins() {
+        assert!(valid_pin("0042"));
+        for bad in ["", "123", "12345", "12a4", " 123", "١٢٣٤"] {
+            assert!(!valid_pin(bad), "{bad:?}");
+        }
+        for _ in 0..50 {
+            assert!(valid_pin(&generate_pin()));
+        }
+    }
+
+    #[test]
+    fn shutdown_wakes_through_loopback() {
+        let a = |s: &str| s.parse::<SocketAddr>().unwrap();
+        assert_eq!(wake_addr(a("0.0.0.0:8010")), a("127.0.0.1:8010"));
+        assert_eq!(wake_addr(a("[::]:8010")), a("[::1]:8010"));
+        assert_eq!(wake_addr(a("192.168.1.20:8010")), a("192.168.1.20:8010"));
+    }
+
+    #[test]
+    fn every_command_name_maps() {
+        for name in COMMAND_NAMES {
+            let body = CommandBody {
+                command: name.into(),
+                name: None,
+                confirm: true,
+            };
+            assert!(command_from(body).is_ok(), "{name}");
+        }
+    }
+}

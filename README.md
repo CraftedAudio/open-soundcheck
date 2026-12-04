@@ -141,6 +141,17 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --range 12:30-1
 cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 ```
 
+### Remote control (v0.2, in development)
+
+`osmt-remote` controls the transport and markers over OSC (UDP 9010) and from a phone web page (TCP 8010, with a 4-digit PIN); see SPEC "Remote control". It is not in the app yet. To try it on its own, with a pretend show that prints every command it gets:
+
+```sh
+cargo run -p osmt-remote --example remote_demo            # prints the phone address and a random PIN
+cargo run -p osmt-remote --example remote_demo -- 1234    # with this PIN
+```
+
+Open the printed address on a phone on the same network. The first time, your OS may ask whether to allow the program on the network.
+
 ### Release builds
 
 The [Release workflow](.github/workflows/release.yml) builds the Windows zip (ASIO), a universal macOS app and a Linux AppImage, plus the third-party license notices ([`about.toml`](about.toml)). It runs by hand only (Actions → Release → Run workflow). Without *Create draft release* it builds a release candidate whose packages stay as workflow artifacts. With it, from `main`, it also creates a draft GitHub Release `v<workspace version>` for that commit, which the maintainer signs and publishes; publishing creates the tag. Pushing a tag does not start a release. The app icon is drawn by [`assets/make_icon.py`](assets/make_icon.py); on Windows, the `build.rs` of `osmt-app` and `osmt-cli` embeds it in both `.exe` files.
