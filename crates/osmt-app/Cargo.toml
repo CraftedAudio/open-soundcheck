@@ -21,6 +21,7 @@ path = "src/main.rs"
 # The fake device is enabled so the "Fake" host works without hardware.
 osmt-engine = { workspace = true, features = ["fake-device"] }
 osmt-core.workspace = true
+osmt-remote.workspace = true
 assert_no_alloc.workspace = true
 eframe.workspace = true
 egui.workspace = true
@@ -39,6 +40,8 @@ winresource.workspace = true
 
 [dev-dependencies]
 osmt-wav.workspace = true
+rosc.workspace = true
+hound.workspace = true
 
 [lints]
 workspace = true

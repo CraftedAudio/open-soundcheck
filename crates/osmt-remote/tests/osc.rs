@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_remote::osc::STOP_NEEDS_CONFIRM;
 use osmt_remote::{
-    MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteRequest, RemoteSource, RemoteStatus,
-    StatusBoard, TransportMode,
+    MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage, RemoteRequest, RemoteSource,
+    RemoteStatus, StatusBoard, TransportMode,
 };
 use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
 
@@ -244,6 +244,10 @@ fn status_reply_matches_the_board() {
                 time: 106.0,
             },
         ],
+        message: Some(RemoteMessage {
+            id: 7,
+            text: "Record refused: arm at least one track.".into(),
+        }),
     });
     r.send(&msg("/osmt/status", vec![]));
     let s = r.reply().expect("no status reply");
@@ -258,6 +262,10 @@ fn status_reply_matches_the_board() {
     assert_eq!(
         arg(&s, "/osmt/status/show"),
         [String("Riverside Hall".into())]
+    );
+    assert_eq!(
+        arg(&s, "/osmt/status/message"),
+        [String("Record refused: arm at least one track.".into())]
     );
     assert_eq!(arg(&s, "/osmt/status/markers"), [Int(2)]);
     let markers: Vec<_> = s
@@ -279,6 +287,10 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/mode"), [String("stopped".into())]);
     assert_eq!(arg(&s, "/osmt/status/take"), [Int(0)]);
     assert_eq!(arg(&s, "/osmt/status/disk"), [Float(-1.0)]);
+    assert_eq!(
+        arg(&s, "/osmt/status/message"),
+        [String(std::string::String::new())]
+    );
     // Status queries are not commands.
     r.assert_nothing_before_sentinel();
 }

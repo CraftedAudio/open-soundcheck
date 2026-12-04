@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The remote (FR-17, SPEC "Remote control") inside the controller: starts
+//! and stops the OSC and phone servers, runs their commands through the same
+//! controller methods as the app's buttons, logs them with the sender and
+//! publishes the status they read. Nothing here touches the audio callback
+//! or the disk writer (NFR-01): the servers run on their own threads and
+//! the commands run in [`Controller::tick`].
+
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use crossbeam_channel::{unbounded, Receiver};
+use osmt_remote::{
+    generate_pin, valid_pin, MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage,
+    RemoteRequest, RemoteStatus, StatusBoard, TransportMode, WakeFn, WebConfig, WebServer,
+};
+
+use super::{msg, AppResult, Controller, Mode};
+use crate::settings::RemoteSettings;
+
+/// How often the status for remotes is refreshed (the phone polls 4 times
+/// a second, OSC subscribers get updates every 250 ms).
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(100);
+/// How long a note (e.g. a refused command) stays in the remote status.
+const NOTE_FOR: Duration = Duration::from_secs(5);
+/// Most remote commands run in one tick; the rest wait for the next.
+const MAX_PER_TICK: usize = 64;
+/// Longest marker name taken from a remote, in characters.
+const MAX_MARKER_NAME: usize = 100;
+
+/// Whether the remote is listening, for the Options window and status bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteState {
+    /// Switched off: no port is open.
+    Off,
+    /// Listening.
+    On {
+        /// OSC address and port (UDP).
+        osc: SocketAddr,
+        /// Phone page address and port (TCP).
+        web: SocketAddr,
+    },
+    /// Switched on, but it could not start (e.g. a port is in use).
+    Failed(String),
+}
+
+struct Link {
+    // Dropped first: the servers stop before the channel goes away.
+    osc: OscServer,
+    web: WebServer,
+    rx: Receiver<RemoteRequest>,
+    board: StatusBoard,
+}
+
+/// The controller's remote part.
+pub(super) struct RemoteCtl {
+    link: Option<Link>,
+    error: Option<String>,
+    bind: IpAddr,
+    wake: Arc<OnceLock<WakeFn>>,
+    note: Option<(RemoteMessage, Instant)>,
+    next_note: u64,
+    published: Option<Instant>,
+}
+
+impl Default for RemoteCtl {
+    fn default() -> Self {
+        RemoteCtl {
+            link: None,
+            error: None,
+            bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            wake: Arc::new(OnceLock::new()),
+            note: None,
+            next_note: 1,
+            published: None,
+        }
+    }
+}
+
+impl Controller {
+    /// Sets what wakes the window when a remote command arrives (the app
+    /// passes its repaint request). Only the first call counts.
+    pub fn set_remote_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.remote.wake.set(Arc::new(wake));
+    }
+
+    /// The address the remote listens on: all IPv4 interfaces (SPEC), or
+    /// loopback in tests. Takes effect at the next start.
+    pub fn set_remote_bind(&mut self, ip: IpAddr) {
+        self.remote.bind = ip;
+    }
+
+    /// Whether the remote is listening.
+    pub fn remote_state(&self) -> RemoteState {
+        match (&self.remote.link, &self.remote.error) {
+            (Some(l), _) => RemoteState::On {
+                osc: l.osc.local_addr(),
+                web: l.web.local_addr(),
+            },
+            (None, Some(e)) => RemoteState::Failed(e.clone()),
+            (None, None) => RemoteState::Off,
+        }
+    }
+
+    /// Switches the remote on or off and remembers it. Switching on makes a
+    /// PIN if there is none. A start failure (e.g. a port in use) is shown
+    /// by [`remote_state`](Self::remote_state) and as an error message.
+    pub fn set_remote_enabled(&mut self, on: bool) {
+        self.edit_settings(|s| s.remote.enabled = on);
+        self.restart_remote();
+    }
+
+    /// Changes the remote settings (ports, PIN, phone address), saves them
+    /// and restarts the remote if it is on. A PIN must be 4 digits.
+    pub fn edit_remote(&mut self, f: impl FnOnce(&mut RemoteSettings)) -> AppResult<()> {
+        let mut r = self.settings.remote.clone();
+        f(&mut r);
+        if let Some(pin) = &r.pin {
+            if !valid_pin(pin) {
+                return msg("The PIN must be 4 digits.");
+            }
+        }
+        if r == self.settings.remote {
+            return Ok(());
+        }
+        let restart = r.enabled != self.settings.remote.enabled
+            || r.osc_port != self.settings.remote.osc_port
+            || r.web_port != self.settings.remote.web_port
+            || r.pin != self.settings.remote.pin;
+        self.edit_settings(|s| s.remote = r);
+        if restart {
+            self.restart_remote();
+        }
+        Ok(())
+    }
+
+    /// Starts the remote if the settings say it is on, else stops it.
+    /// Called at startup and after every change.
+    pub fn restart_remote(&mut self) {
+        // Stop first, so the ports are free for the new servers.
+        self.remote.link = None;
+        self.remote.error = None;
+        self.remote.published = None;
+        if !self.settings.remote.enabled {
+            return;
+        }
+        if !self.settings.remote.pin.as_deref().is_some_and(valid_pin) {
+            let pin = generate_pin();
+            self.edit_settings(|s| s.remote.pin = Some(pin));
+        }
+        let r = self.settings.remote.clone();
+        let pin = r.pin.clone().unwrap_or_default();
+        let (tx, rx) = unbounded();
+        let board = StatusBoard::new();
+        let cell = Arc::clone(&self.remote.wake);
+        let wake: WakeFn = Arc::new(move || {
+            if let Some(w) = cell.get() {
+                w();
+            }
+        });
+        let osc = OscServer::start(
+            &OscConfig {
+                bind: self.remote.bind,
+                port: r.osc_port,
+                ..OscConfig::default()
+            },
+            tx.clone(),
+            board.clone(),
+            Arc::clone(&wake),
+        );
+        let started = osc.and_then(|osc| {
+            let web = WebServer::start(
+                &WebConfig {
+                    bind: self.remote.bind,
+                    port: r.web_port,
+                    ..WebConfig::new(&pin)
+                },
+                tx,
+                board.clone(),
+                wake,
+            )?;
+            Ok((osc, web))
+        });
+        match started {
+            Ok((osc, web)) => {
+                self.info(format!(
+                    "Remote on: phone page on TCP port {}, OSC on UDP port {}.",
+                    web.local_addr().port(),
+                    osc.local_addr().port()
+                ));
+                self.remote.link = Some(Link {
+                    osc,
+                    web,
+                    rx,
+                    board,
+                });
+                self.publish_remote(Instant::now());
+            }
+            Err(e) => {
+                let text = format!("Remote could not start: {e}");
+                self.error(text.clone());
+                self.remote.error = Some(text);
+            }
+        }
+    }
+
+    /// Runs waiting remote commands and refreshes the remote status
+    /// (called from [`tick`](Self::tick)).
+    pub(super) fn remote_tick(&mut self, now: Instant) {
+        let Some(link) = &self.remote.link else {
+            return;
+        };
+        let requests: Vec<RemoteRequest> = link.rx.try_iter().take(MAX_PER_TICK).collect();
+        let ran = !requests.is_empty();
+        for req in requests {
+            self.run_remote(req);
+        }
+        if self
+            .remote
+            .note
+            .as_ref()
+            .is_some_and(|(_, at)| now.duration_since(*at) >= NOTE_FOR)
+        {
+            self.remote.note = None;
+        }
+        let due = self
+            .remote
+            .published
+            .is_none_or(|t| now.duration_since(t) >= PUBLISH_INTERVAL);
+        if ran || due {
+            self.publish_remote(now);
+        }
+    }
+
+    /// Runs one remote command like the matching button and logs it with
+    /// the sender. A refused command is also shown on the remotes.
+    fn run_remote(&mut self, req: RemoteRequest) {
+        use RemoteCommand as C;
+        let recording = self.is_recording();
+        // The transport buttons are greyed out while recording; so are
+        // their remote versions.
+        let not_recording = || -> AppResult<()> {
+            if recording {
+                msg("not while recording.")
+            } else {
+                Ok(())
+            }
+        };
+        let label = command_label(&req.command);
+        let result = match req.command {
+            C::Play => not_recording().and_then(|()| self.play()),
+            C::Pause => not_recording().map(|()| self.pause()),
+            C::TogglePlay => not_recording().and_then(|()| self.toggle_play()),
+            C::GoToStart => not_recording().map(|()| self.return_to_start()),
+            C::PrevMarker => not_recording().map(|()| self.prev_marker()),
+            C::NextMarker => not_recording().map(|()| self.next_marker()),
+            C::ToggleLoop => not_recording().map(|()| self.toggle_loop()),
+            C::AddMarker(name) => self.add_marker_named(name.as_deref()),
+            C::Record => self.record().map(|_| ()),
+            C::Splice => self.splice(),
+            // Confirmed by the remote (phone: held 1 s; OSC: argument 1).
+            C::StopRecording => self.stop_recording(),
+        };
+        match result {
+            Ok(()) => self.info(format!("Remote ({}): {label}.", req.from)),
+            Err(e) => {
+                let why = lower_first(&e.to_string());
+                self.warn(format!("Remote ({}): {label} refused: {why}", req.from));
+                self.remote_note(format!("{label} refused: {why}"));
+            }
+        }
+    }
+
+    /// Shows `text` on every remote for a few seconds.
+    fn remote_note(&mut self, text: String) {
+        let id = self.remote.next_note;
+        self.remote.next_note += 1;
+        self.remote.note = Some((RemoteMessage { id, text }, Instant::now()));
+    }
+
+    fn publish_remote(&mut self, now: Instant) {
+        let Some(link) = &self.remote.link else {
+            return;
+        };
+        link.board.set(self.remote_status());
+        self.remote.published = Some(now);
+    }
+
+    /// What remotes see now.
+    pub fn remote_status(&self) -> RemoteStatus {
+        let rate = f64::from(self.timeline_rate().max(1));
+        let pos = self.position();
+        let mode = match self.mode() {
+            Mode::Idle => TransportMode::Stopped,
+            Mode::Playing => TransportMode::Playing,
+            Mode::Recording => TransportMode::Recording,
+        };
+        let take = self.session.as_ref().and_then(|s| {
+            if self.is_recording() {
+                s.takes.last()
+            } else {
+                s.take_at(pos.min(s.timeline_length().saturating_sub(1)))
+            }
+            .map(|t| t.id)
+        });
+        let mut markers: Vec<MarkerStatus> = self
+            .session
+            .as_ref()
+            .map(|s| {
+                s.markers
+                    .iter()
+                    .filter_map(|m| {
+                        let at = s.marker_timeline_position(m)?;
+                        Some(MarkerStatus {
+                            name: m.name.clone(),
+                            time: at as f64 / rate,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        RemoteStatus {
+            mode,
+            position: pos as f64 / rate,
+            take,
+            recording_time: self.record_elapsed().map(|d| d.as_secs_f64()),
+            disk_time_left: self.disk.map(|d| d.seconds_left),
+            dropouts: self.dropout_frames,
+            looping: self.loop_range.is_some(),
+            show: self.show.name.clone(),
+            markers,
+            message: self.remote.note.as_ref().map(|(m, _)| m.clone()),
+        }
+    }
+}
+
+/// A marker name from a remote: trimmed and capped; empty means none.
+pub(super) fn clean_marker_name(name: Option<&str>) -> Option<String> {
+    let n: String = name?.trim().chars().take(MAX_MARKER_NAME).collect();
+    let n = n.trim_end().to_string();
+    (!n.is_empty()).then_some(n)
+}
+
+/// How a command is named in the log, e.g. `Add marker "Chorus"`.
+fn command_label(c: &RemoteCommand) -> String {
+    use RemoteCommand as C;
+    match c {
+        C::Play => "Play".into(),
+        C::Pause => "Pause".into(),
+        C::TogglePlay => "Play/pause".into(),
+        C::GoToStart => "Go to start".into(),
+        C::PrevMarker => "Previous marker".into(),
+        C::NextMarker => "Next marker".into(),
+        C::ToggleLoop => "Loop".into(),
+        C::AddMarker(None) => "Add marker".into(),
+        C::AddMarker(Some(n)) => match clean_marker_name(Some(n)) {
+            Some(n) => format!("Add marker \"{n}\""),
+            None => "Add marker".into(),
+        },
+        C::Record => "Record".into(),
+        C::Splice => "Splice".into(),
+        C::StopRecording => "Stop recording".into(),
+    }
+}
+
+fn lower_first(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_lowercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_names_from_remotes_are_cleaned() {
+        assert_eq!(clean_marker_name(None), None);
+        assert_eq!(clean_marker_name(Some("   ")), None);
+        assert_eq!(clean_marker_name(Some("  Chorus ")), Some("Chorus".into()));
+        let long = "x".repeat(300);
+        assert_eq!(clean_marker_name(Some(&long)).map(|n| n.len()), Some(100));
+        assert_eq!(
+            command_label(&RemoteCommand::AddMarker(Some(" Solo ".into()))),
+            "Add marker \"Solo\""
+        );
+        assert_eq!(lower_first("Not recording."), "not recording.");
+    }
+}

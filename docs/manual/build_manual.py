@@ -430,6 +430,8 @@ def content():
         "track, sample-exact, ready for a mix or for the artist.",
         "Built not to lose audio: file headers are updated every 5 seconds, the session "
         "is autosaved every 10 seconds, and after a crash the recording is recovered.",
+        "Remote control from a phone or an OSC controller: transport, markers, record "
+        "and splice from the stage or the monitor desk.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
     ])
     h2(s, "About this manual")
@@ -457,7 +459,7 @@ def content():
     s.append(p("Record to a fast internal or USB 3 SSD with plenty of free space. One "
                "track at 48 kHz, 24-bit uses about 0.52 GB per hour, so 32 tracks need "
                "about 17 GB per hour and 64 tracks about 33 GB per hour (see "
-               "chapter 12)."))
+               "chapter 13)."))
     h2(s, "Install")
     s.append(Paragraph("Windows", ST["h3"]))
     s += steps([
@@ -481,7 +483,7 @@ def content():
         "<i>audio</i> group).",
     ])
     s.append(p("Each package also contains <b>osmt-cli</b>, the command-line tool "
-               "(chapter 13), this manual, and the license files. The manual opens from "
+               "(chapter 14), this manual, and the license files. The manual opens from "
                "<b>Help → User manual (PDF)</b>."))
 
     # 3 ----------------------------------------------------------------
@@ -647,7 +649,7 @@ def content():
         "Markers can be renamed after the recording, in the takes and markers panel.",
         "<b>Dropouts</b> counts audio frames the computer could not take from the device "
         "in time. It should stay 0. If it does not, the missing frames are filled with "
-        "silence so every track stays in sync; see chapter 14.",
+        "silence so every track stays in sync; see chapter 15.",
         "Quitting while recording asks first, then stops cleanly.",
     ])
     h2(s, "Splice and auto-splice")
@@ -777,7 +779,94 @@ def content():
     ])
 
     # 11 ---------------------------------------------------------------
-    chapter(s, 11, "Keyboard shortcuts", "Reference")
+    chapter(s, 11, "Remote control", "From the stage",
+            "Run the transport, drop markers, record and splice from a phone or an OSC "
+            "controller, e.g. while you walk the room or stand at the monitor desk.")
+    s.append(p("The remote is <b>off</b> until you switch it on, and while it is off the "
+               "app opens no network port. Mute, solo, arming, track settings, recording "
+               "folders and export stay at the computer."))
+    h2(s, "Switch it on")
+    s += steps([
+        "Choose <b>Options → Remote control…</b> and tick <b>Remote on</b>. The first "
+        "time, the app makes a 4-digit PIN.",
+        "Windows and macOS may ask whether the app may use the network. Allow it for "
+        "private networks, or phones cannot connect.",
+        "The status bar shows <b>Remote on</b> in green. Click it to open the window "
+        "again.",
+    ])
+    s.append(picture("remote", "Options → Remote control, with the phone's QR code.",
+                     width=3.7 * inch))
+    s.append(p("The setting is remembered: if the remote was on when you quit, it is on "
+               "again at the next start."))
+    h2(s, "Connect a phone")
+    s += steps([
+        "Join the phone to the same network as the computer (the venue or console "
+        "Wi-Fi, not a guest network that keeps devices apart).",
+        "Scan the QR code with the phone's camera and open the link. The code contains "
+        "the PIN, so the phone logs in at once and remembers it.",
+        "Or type the address shown under <b>Phone</b> (e.g. "
+        "<i>http://192.168.1.20:8010</i>) into the phone's browser and enter the PIN.",
+    ])
+    s.append(p("If the computer is on several networks (Dante, the console network, "
+               "Wi-Fi), pick the phone's network under <b>Network</b>; the address and "
+               "the QR code follow your choice."))
+    s.append(picture("phone", "The phone page while recording.", width=2.5 * inch))
+    s += bullets([
+        "The top shows the mode, the position, the take, recording time, disk time "
+        "left and dropouts, about four times a second.",
+        "<b>Start</b>, <b>Prev</b>, <b>Next</b>, <b>Play</b> and <b>Loop</b> work like "
+        "the buttons in the app. Like there, they are off while recording.",
+        "<b>Record</b> and <b>Splice</b> work at once: they never lose audio.",
+        "<b>Stop</b> stops a recording only when you <b>hold it for 1 second</b>; a "
+        "tap does nothing. During playback a tap pauses.",
+        "Type a name and tap <b>Add</b> to drop a marker at the playhead, or leave the "
+        "name empty for <i>Marker N</i>.",
+        "When the app refuses a command (no recording folder, nothing armed), the "
+        "phone shows why for a few seconds.",
+        "<i>Not connected</i> means the phone cannot reach the computer: check the "
+        "network and that the remote is still on.",
+    ])
+    h2(s, "OSC controllers")
+    s.append(p("TouchOSC, Bitfocus Companion or a console's OSC output can send these "
+               "messages to the computer's address on UDP port 9010:"))
+    s.append(table([
+        ["Message", "Action"],
+        ["/osmt/play, /osmt/pause, /osmt/toggle", "Play, pause, play/pause"],
+        ["/osmt/start", "Go to the start"],
+        ["/osmt/marker/prev, /osmt/marker/next", "Previous / next marker"],
+        ["/osmt/loop", "Loop on / off (selection, else the section around the playhead)"],
+        ["/osmt/marker [name]", "Add a marker, with an optional name"],
+        ["/osmt/record", "Record"],
+        ["/osmt/splice", "Splice"],
+        ["/osmt/record/stop 1", "Stop recording. Without the 1 it is ignored, and the "
+         "sender is told so."],
+        ["/osmt/status", "One status reply"],
+        ["/osmt/subscribe", "Status updates for 60 seconds; send it again to renew"],
+    ], [2.6 * inch, W - 2.6 * inch]))
+    s += bullets([
+        "Buttons that send 1 when pressed and 0 when released run once: a message "
+        "whose only value is 0 is a release and is ignored.",
+        "Replies go to the address and port the message came from, as "
+        "<i>/osmt/status/...</i> messages: <i>mode</i>, <i>position</i>, <i>take</i>, "
+        "<i>recording</i>, <i>disk</i>, <i>dropouts</i>, <i>loop</i>, <i>show</i>, "
+        "<i>message</i> (why a command was refused), <i>markers</i> and one "
+        "<i>marker</i> per marker.",
+    ])
+    h2(s, "Safety")
+    s += bullets([
+        "The phone page needs the PIN. After 5 wrong PINs, that phone is refused for 60 "
+        "seconds. <b>New PIN</b> logs every phone out.",
+        "<b>OSC has no PIN</b>: anyone on the network who knows the port can start and "
+        "stop recordings. Switch the remote on only on a network you trust, and off when "
+        "you do not need it.",
+        "Every remote action is listed in the status line and the log with the sender's "
+        "address, e.g. <i>Remote (phone 192.168.1.23): Splice.</i>",
+        "Ports can be changed under <b>Ports</b> if 8010 or 9010 is taken. If a port is "
+        "in use, the status bar shows <i>Remote: error</i>; the app keeps working.",
+    ])
+
+    # 12 ---------------------------------------------------------------
+    chapter(s, 12, "Keyboard shortcuts", "Reference")
     s.append(p("Shortcuts work whenever no text field is being edited.", "body", keep=True))
     s.append(table([
         ["Key", "Action"],
@@ -794,8 +883,8 @@ def content():
         ["Hold Stop 1 s, or double-click", "Stop recording"],
     ], [2.1 * inch, W - 2.1 * inch]))
 
-    # 12 ---------------------------------------------------------------
-    chapter(s, 12, "Files and formats", "Reference")
+    # 13 ---------------------------------------------------------------
+    chapter(s, 13, "Files and formats", "Reference")
     h2(s, "The recording folder")
     s.append(code("""
 2026-12-05 Riverside Hall/
@@ -839,8 +928,8 @@ def content():
                "macOS under <i>~/Library/Application Support</i>, on Linux under "
                "<i>~/.local/share</i>."))
 
-    # 13 ---------------------------------------------------------------
-    chapter(s, 13, "Command-line tool", "Reference",
+    # 14 ---------------------------------------------------------------
+    chapter(s, 14, "Command-line tool", "Reference",
             "osmt-cli does the same jobs without a window, for scripts, headless "
             "machines and quick checks.")
     s.append(code("""
@@ -866,8 +955,8 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 
         "<i>osmt-cli help &lt;command&gt;</i> lists all options.",
     ])
 
-    # 14 ---------------------------------------------------------------
-    chapter(s, 14, "Troubleshooting", "Reference")
+    # 15 ---------------------------------------------------------------
+    chapter(s, 15, "Troubleshooting", "Reference")
     rows = [
         ["Problem", "What to do"],
         ["No ASIO device in the list", "Install the interface's ASIO driver and click "
@@ -891,13 +980,19 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 
         ["Recording into a folder is refused", "The folder's takes were recorded at "
          "another sample rate. Set the device to that rate or start a new recording "
          "folder."],
+        ["The phone shows <i>Not connected</i> or never loads", "Check that the remote "
+         "is on and the phone is on the computer's network (not a guest Wi-Fi). Allow "
+         "the app through the firewall: on Windows, <i>Windows Security → Firewall → "
+         "Allow an app</i>. Pick the right network in the Remote window."],
+        ["<i>Remote: error</i> in the status bar", "Another program uses the port. "
+         "Change it under <i>Options → Remote control → Ports</i>."],
     ]
     s.append(table(rows, [1.9 * inch, W - 1.9 * inch]))
-    s.append(p("If something else goes wrong, the log (chapter 12) usually says why. "
+    s.append(p("If something else goes wrong, the log (chapter 13) usually says why. "
                "Please report problems at github.com/CraftedAudio/open-soundcheck."))
 
-    # 15 ---------------------------------------------------------------
-    chapter(s, 15, "About", "Reference")
+    # 16 ---------------------------------------------------------------
+    chapter(s, 16, "About", "Reference")
     s.append(picture("about", None, width=3.4 * inch))
     s.append(p(f"<b>Open Soundcheck MT</b> version {VERSION}, by Crafted Audio. "
                "Copyright © Crafted Audio and contributors."))

@@ -16,6 +16,7 @@
 
 use std::f64::consts::TAU;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -500,9 +501,32 @@ impl Shots {
                     self.next();
                 }
             }
+            // Options → Remote control, with a made-up network address.
             10 => {
                 self.app.about = false;
                 if t < 0.1 {
+                    let ctl = &mut self.app.ctl;
+                    ctl.set_remote_bind(IpAddr::V4(Ipv4Addr::LOCALHOST));
+                    ctl.edit_remote(|r| {
+                        r.enabled = true;
+                        r.pin = Some("0427".into());
+                    })
+                    .unwrap();
+                    self.app.remote.fixed_addresses = Some(vec![
+                        Ipv4Addr::new(192, 168, 1, 20),
+                        Ipv4Addr::new(10, 0, 0, 5),
+                    ]);
+                    self.app.remote.open = true;
+                }
+                if t > 1.5 {
+                    self.shoot(ctx, "remote");
+                    self.next();
+                }
+            }
+            11 => {
+                self.app.remote.open = false;
+                if t < 0.1 {
+                    self.app.ctl.set_remote_enabled(false);
                     self.app.open_export_selection();
                 }
                 if t > 1.0 {
@@ -510,7 +534,7 @@ impl Shots {
                     self.next();
                 }
             }
-            11 => {
+            12 => {
                 if t < 0.1 {
                     self.app.open_export_sections();
                 }

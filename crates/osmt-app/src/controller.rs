@@ -13,6 +13,11 @@
 //!   and dropped when recording starts or routing changes.
 //! - Meters show the input while recording or idle, and each track's
 //!   playback level while playing (maintainer decision).
+//! - The remote (FR-17, [`remote`]) runs its commands through the same
+//!   methods as the buttons, in [`Controller::tick`].
+
+mod remote;
+pub use remote::RemoteState;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -148,6 +153,7 @@ pub struct Controller {
     pending_recovery: Vec<PathBuf>,
     input_reopened: Option<Instant>,
     input_errors_handled: u64,
+    remote: remote::RemoteCtl,
 }
 
 impl std::fmt::Debug for Controller {
@@ -176,6 +182,10 @@ impl Controller {
             .filter(|p| RecordingFolder::open(p).is_ok_and(|f| osmt_engine::needs_recovery(&f)))
             .cloned()
             .collect();
+        // The remote comes back on if it was on when the app quit (FR-17).
+        if c.settings.remote.enabled {
+            c.restart_remote();
+        }
         c
     }
 
@@ -225,6 +235,7 @@ impl Controller {
             pending_recovery: Vec::new(),
             input_reopened: None,
             input_errors_handled: 0,
+            remote: remote::RemoteCtl::default(),
         }
     }
 
@@ -797,8 +808,14 @@ impl Controller {
     /// recording, else at the playback position. Markers added after
     /// recording go into `session.json` only (WAVs are never rewritten).
     pub fn add_marker(&mut self) -> AppResult<()> {
+        self.add_marker_named(None)
+    }
+
+    /// [`add_marker`](Self::add_marker) with a name (from a remote); no
+    /// name, or a blank one, gives `Marker N`.
+    pub fn add_marker_named(&mut self, name: Option<&str>) -> AppResult<()> {
         let n = self.session.as_ref().map_or(0, |s| s.markers.len()) + 1;
-        let name = format!("Marker {n}");
+        let name = remote::clean_marker_name(name).unwrap_or_else(|| format!("Marker {n}"));
         if self.rec.is_some() {
             if let Some(r) = &self.recorder {
                 r.add_marker(name)?;
@@ -1377,6 +1394,7 @@ impl Controller {
             }
         }
         self.check_disk(now);
+        self.remote_tick(now);
     }
 
     /// The input stream reported errors. A driver reset (e.g. after a change

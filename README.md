@@ -42,7 +42,7 @@ Dante Virtual Soundcard, MADI cards and console USB interfaces work as ordinary 
 | `crates/osmt-engine` | Audio devices (cpal), ring buffers, disk threads, transport, fake test device. |
 | `crates/osmt-cli` | Headless binary `osmt-cli`: devices, meter, record, play. |
 | `crates/osmt-app` | Desktop GUI "Open Soundcheck MT" (eframe/egui). |
-| `crates/osmt-remote` | Remote control over OSC and a phone web page (v0.2, in development). No audio or GUI deps. |
+| `crates/osmt-remote` | Remote control over OSC and a phone web page (v0.2, in development): servers, phone page, network addresses and QR code. No audio or GUI deps. |
 
 ## Building
 
@@ -143,7 +143,15 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 
 ### Remote control (v0.2, in development)
 
-`osmt-remote` controls the transport and markers over OSC (UDP 9010) and from a phone web page (TCP 8010, with a 4-digit PIN); see SPEC "Remote control". It is not in the app yet. To try it on its own, with a pretend show that prints every command it gets:
+Run the transport, add markers, record, splice and stop from a phone or an OSC controller (SPEC "Remote control", manual chapter 11). It is off until you switch it on:
+
+1. In the app, choose **Options → Remote control…** and tick **Remote on**. The status bar shows *Remote on*.
+2. Scan the QR code with a phone on the same network. The code includes the 4-digit PIN, so the phone logs in at once. Or open the address shown (e.g. `http://192.168.1.20:8010`) and type the PIN.
+3. For OSC (TouchOSC, Bitfocus Companion, a console), send to UDP port 9010: `/osmt/play`, `/osmt/marker "Chorus"`, `/osmt/record`, `/osmt/splice`, … Stopping a recording needs `/osmt/record/stop 1`; on the phone, hold Stop for 1 second.
+
+The first time, your OS may ask whether to allow the app on the network. OSC has no PIN, so use the remote only on a network you trust. Every remote action is logged with the sender's address.
+
+To try the remote without the app, with a pretend show that prints every command it gets:
 
 ```sh
 cargo run -p osmt-remote --example remote_demo            # prints the phone address and a random PIN

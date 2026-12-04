@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Per-user app settings: last device choice (FR-02) and recent show
-//! configs and recording folders (FR-13). Stored as JSON in the OS config
+//! Per-user app settings: last device choice (FR-02), recent show
+//! configs and recording folders (FR-13) and the remote (FR-17). Stored as JSON in the OS config
 //! directory. A missing or unreadable file gives the defaults; this file
 //! never holds anything that cannot be recreated.
 
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,38 @@ pub struct Settings {
     pub auto_splice_minutes: Option<f64>,
     /// Auto-splice when files reach N GB (off when `None`).
     pub auto_splice_gb: Option<f64>,
+    /// OSC and phone remote (FR-17).
+    pub remote: RemoteSettings,
+}
+
+/// Remote control settings (FR-17, SPEC "Remote control").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteSettings {
+    /// Listening (off by default, NFR-08). Remembered across restarts.
+    pub enabled: bool,
+    /// OSC UDP port.
+    pub osc_port: u16,
+    /// Phone page TCP port.
+    pub web_port: u16,
+    /// The phone page's 4-digit PIN; made when the remote is first
+    /// switched on.
+    pub pin: Option<String>,
+    /// The address shown for the phone when the computer has several
+    /// (`None`: the first one found).
+    pub address: Option<Ipv4Addr>,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        RemoteSettings {
+            enabled: false,
+            osc_port: osmt_remote::DEFAULT_OSC_PORT,
+            web_port: osmt_remote::DEFAULT_WEB_PORT,
+            pin: None,
+            address: None,
+        }
+    }
 }
 
 impl Settings {
@@ -94,6 +127,13 @@ mod tests {
         let mut s = Settings {
             host: Some("Fake".into()),
             buffer_frames: Some(256),
+            remote: RemoteSettings {
+                enabled: true,
+                osc_port: 9100,
+                web_port: 8100,
+                pin: Some("0427".into()),
+                address: Some(Ipv4Addr::new(192, 168, 1, 20)),
+            },
             ..Settings::default()
         };
         for i in 0..12 {
@@ -109,5 +149,19 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_is_off_by_default_and_old_files_load() {
+        let r = Settings::default().remote;
+        assert!(!r.enabled);
+        assert_eq!((r.osc_port, r.web_port), (9010, 8010));
+        assert_eq!(r.pin, None);
+        // A v0.1 settings file has no "remote".
+        let old: Settings = serde_json::from_str(r#"{"host": "ASIO"}"#).unwrap();
+        assert_eq!(old.remote, RemoteSettings::default());
+        let partial: Settings = serde_json::from_str(r#"{"remote": {"enabled": true}}"#).unwrap();
+        assert!(partial.remote.enabled);
+        assert_eq!(partial.remote.web_port, 8010);
     }
 }

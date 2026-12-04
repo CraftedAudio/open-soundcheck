@@ -187,12 +187,12 @@
   $("pin-input").addEventListener("keydown", (e) => { if (e.key === "Enter") $("pin-ok").click(); });
 
   let toastTimer = 0;
-  function toast(text) {
+  function toast(text, ms) {
     const t = $("toast");
     t.textContent = text;
     t.classList.remove("hidden");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.add("hidden"), 2200);
+    toastTimer = setTimeout(() => t.classList.add("hidden"), ms || 2200);
   }
 
   // Answers that send the user back to the PIN screen. Returns true if handled.
@@ -271,7 +271,12 @@
   function text(el, value) { if (el.textContent !== value) el.textContent = value; }
 
   let lastMarkers = "";
+  let lastMessage = null;
   function render(s) {
+    // A note from the app (e.g. why a command was refused): each one once.
+    const note = s.message;
+    if (note && lastMessage !== null && note.id !== lastMessage) toast(note.text, 4000);
+    if (note || lastMessage === null) lastMessage = note ? note.id : 0;
     status = s;
     const mode = $("mode");
     mode.className = "mode " + s.mode;

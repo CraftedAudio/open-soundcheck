@@ -14,6 +14,10 @@
 //! Time selection (FR-24): drag on the ruler, drag its edges, double-click
 //! between two markers. Export (FR-16) works on the selection or on every
 //! marker section.
+//!
+//! Options → Remote control (FR-17) is in [`remote_window`].
+
+pub mod remote_window;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -115,6 +119,9 @@ pub struct OsmtApp {
     /// While dragging on the ruler: the fixed end of the selection.
     ruler_anchor: Option<u64>,
     export_name: String,
+    /// Options → Remote control.
+    pub remote: remote_window::RemoteWindow,
+    remote_wake_set: bool,
 }
 
 impl OsmtApp {
@@ -146,6 +153,8 @@ impl OsmtApp {
             snap: true,
             ruler_anchor: None,
             export_name: String::new(),
+            remote: remote_window::RemoteWindow::default(),
+            remote_wake_set: false,
         }
     }
 
@@ -154,6 +163,12 @@ impl OsmtApp {
         let now = Instant::now();
         self.ctl.tick(now);
         let ctx = ui.ctx().clone();
+        if !self.remote_wake_set {
+            // A remote command redraws the window at once.
+            let c = ctx.clone();
+            self.ctl.set_remote_wake(move || c.request_repaint());
+            self.remote_wake_set = true;
+        }
         self.handle_close(&ctx);
         self.hotkeys(&ctx);
 
@@ -174,6 +189,7 @@ impl OsmtApp {
 
         self.show_editor_window(&ctx);
         self.paste_window(&ctx);
+        self.remote_window(&ctx, now);
         crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
         self.update_title(&ctx);
@@ -437,6 +453,15 @@ impl OsmtApp {
             });
             let r = self.ctl.reopen_input();
             self.report(r);
+        }
+        ui.separator();
+        if ui
+            .button("Remote control…")
+            .on_hover_text("Phone and OSC remote (FR-17)")
+            .clicked()
+        {
+            self.remote.open = true;
+            ui.close();
         }
     }
 
@@ -858,6 +883,7 @@ impl OsmtApp {
                 }
                 ui.separator();
             }
+            self.remote_indicator(ui);
             match self.ctl.folder() {
                 Some(f) => ui.label(format!("Recording folder: {}", f.root().display())),
                 None => ui.colored_label(

@@ -39,6 +39,16 @@ pub struct MarkerStatus {
     pub time: f64,
 }
 
+/// A short note for every remote, e.g. why a command was refused. Remotes
+/// show each `id` once, for a few seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct RemoteMessage {
+    /// Goes up with every new message.
+    pub id: u64,
+    /// The text, e.g. "Record refused: arm at least one track."
+    pub text: String,
+}
+
 /// Snapshot of the app's state for remotes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct RemoteStatus {
@@ -60,6 +70,8 @@ pub struct RemoteStatus {
     pub show: String,
     /// Markers on the timeline, in time order.
     pub markers: Vec<MarkerStatus>,
+    /// The latest note for remotes, while it is recent (the app clears it).
+    pub message: Option<RemoteMessage>,
 }
 
 /// Shared [`RemoteStatus`]: cheap to clone, safe to use from any thread

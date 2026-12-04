@@ -119,7 +119,7 @@ Breaking any of these is a bug, even if tests pass.
 - Logging with `tracing`, never from the audio callback.
 - Paths: use `std::path` / `directories`; never hard-code separators or user paths.
 - Keep public APIs small and documented (`///` on every public item).
-- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode` (approved 2026-12-04). Ask before adding others.
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04). Ask before adding others.
 
 ## Testing
 

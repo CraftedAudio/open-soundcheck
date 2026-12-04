@@ -34,6 +34,7 @@ CROPS = {
     "export-selection": ("export-selection", (700, 516, 1300, 732)),
     "export-sections": ("export-sections", (700, 494, 1300, 752)),
     "about": ("about", (812, 18, 1346, 384)),
+    "remote": ("remote", (18, 24, 596, 738)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
@@ -61,7 +62,7 @@ def main(shots: Path, fonts: Path):
     OUT.mkdir(exist_ok=True)
     full = {}
     for name in ["hero", "soundcheck", "meter-bridge", "show-editor",
-                 "export-selection", "export-sections", "about"]:
+                 "export-selection", "export-sections", "about", "remote"]:
         src = shots / f"{name}.png"
         if not src.exists():
             src = shots / f"{name}.ppm"
@@ -81,6 +82,13 @@ def main(shots: Path, fonts: Path):
     for n, xy in CALLOUTS.items():
         badge(d, xy, n, font)
     tour.resize((1600, 1000), Image.LANCZOS).save(OUT / "tour.png", optimize=True)
+
+    # The phone page (FR-17), shot separately from the remote demo:
+    #   cargo run -p osmt-remote --example remote_demo -- 0427 --local
+    # then Record from the page, and a 500 x 640 px browser window at 2x.
+    phone = shots / "phone.png"
+    if phone.exists():
+        Image.open(phone).convert("RGB").save(OUT / "phone.png", optimize=True)
 
     readme = REPO / "assets" / "screenshots"
     readme.mkdir(parents=True, exist_ok=True)

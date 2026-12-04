@@ -156,6 +156,12 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
         msg("dropouts", vec![OscType::Int(int(s.dropouts))]),
         msg("loop", vec![OscType::Int(i32::from(s.looping))]),
         msg("show", vec![OscType::String(s.show.clone())]),
+        msg(
+            "message",
+            vec![OscType::String(
+                s.message.as_ref().map_or(String::new(), |m| m.text.clone()),
+            )],
+        ),
         msg("markers", vec![OscType::Int(int(markers.len() as u64))]),
     ];
     content.extend(markers.iter().enumerate().map(|(i, m)| {

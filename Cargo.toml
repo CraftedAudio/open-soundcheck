@@ -23,6 +23,7 @@ publish = false
 osmt-core = { path = "crates/osmt-core" }
 osmt-wav = { path = "crates/osmt-wav" }
 osmt-engine = { path = "crates/osmt-engine" }
+osmt-remote = { path = "crates/osmt-remote" }
 
 # External crates (see CLAUDE.md "Preferred crates"; ask before adding others)
 cpal = "0.18.2"
@@ -60,6 +61,11 @@ winresource = { version = "0.1.34", default-features = false }
 rosc = "0.11.4"
 # v0.2 remote: the phone page's HTTP server (no async runtime).
 tiny_http = "0.12.0"
+# v0.2 remote: QR code of the phone address (matrix only; no image crates).
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+# v0.2 remote: list the computer's IPv4 addresses for the phone link
+# (maintainer-approved 2026-12-04; MIT OR BSD-3-Clause).
+if-addrs = "0.15.0"
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 

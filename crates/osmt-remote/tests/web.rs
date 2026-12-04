@@ -14,8 +14,8 @@ use std::time::Duration;
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_remote::web::{COMMAND_NAMES, PAGE, PIN_HEADER};
 use osmt_remote::{
-    MarkerStatus, RemoteCommand, RemoteError, RemoteRequest, RemoteSource, RemoteStatus,
-    StatusBoard, TransportMode, WebConfig, WebServer,
+    MarkerStatus, RemoteCommand, RemoteError, RemoteMessage, RemoteRequest, RemoteSource,
+    RemoteStatus, StatusBoard, TransportMode, WebConfig, WebServer,
 };
 use serde_json::{json, Value};
 
@@ -182,6 +182,10 @@ fn status_json_matches_the_board() {
             name: "Ballad".into(),
             time: 106.0,
         }],
+        message: Some(RemoteMessage {
+            id: 3,
+            text: "Splice refused: not recording.".into(),
+        }),
     });
     let a = r.get("/api/status", Some(PIN));
     assert_eq!(a.code, 200);
@@ -202,6 +206,7 @@ fn status_json_matches_the_board() {
             "looping": true,
             "show": "Riverside Hall",
             "markers": [{"name": "Ballad", "time": 106.0}],
+            "message": {"id": 3, "text": "Splice refused: not recording."},
         })
     );
 }

@@ -13,14 +13,14 @@
 //! OSC to port 9010. Stop with Ctrl+C. The pretend transport follows the
 //! commands (play, record, markers), roughly like the app.
 
-use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::unbounded;
 use osmt_remote::{
-    generate_pin, valid_pin, MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteStatus,
-    StatusBoard, TransportMode, WebConfig, WebServer,
+    generate_pin, lan_addresses, phone_url, valid_pin, MarkerStatus, OscConfig, OscServer,
+    RemoteCommand, RemoteStatus, StatusBoard, TransportMode, WebConfig, WebServer,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -59,14 +59,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         wake,
     )?;
 
-    let ip = if local {
-        "127.0.0.1".into()
+    let ips: Vec<IpAddr> = if local {
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]
     } else {
-        lan_ip().map_or("<this computer's IP>".into(), |ip| ip.to_string())
+        lan_addresses().into_iter().map(IpAddr::V4).collect()
     };
-    println!("Phone:  http://{ip}:{}/#pin={pin}", web.local_addr().port());
+    if ips.is_empty() {
+        println!("No network address found: is this computer on a network?");
+    }
+    for ip in &ips {
+        println!("Phone:  {}", phone_url(*ip, web.local_addr().port(), &pin));
+    }
     println!("PIN:    {pin}");
-    println!("OSC:    UDP {ip}:{}", osc.local_addr().port());
+    for ip in &ips {
+        println!("OSC:    UDP {ip}:{}", osc.local_addr().port());
+    }
     println!("Waiting for commands (Ctrl+C to stop)...");
 
     let mut s = RemoteStatus {
@@ -153,13 +160,4 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => println!("{:<22} (ignored in this state)", ""),
         }
     }
-}
-
-/// This computer's address on the local network, if it has one: the
-/// interface a packet to a public address would leave from (nothing is sent).
-fn lan_ip() -> Option<IpAddr> {
-    let s = UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?; // TEST-NET-1, never routed
-    let ip = s.local_addr().ok()?.ip();
-    (!ip.is_unspecified()).then_some(ip)
 }

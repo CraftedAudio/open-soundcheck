@@ -125,6 +125,7 @@ Recording and playback use separate cpal input and output streams. v0.1 runs rec
 | `rosc` | v0.2 remote: OSC message encoding and decoding (MIT/Apache-2.0). |
 | `tiny_http` | v0.2 remote: the phone page's small HTTP server, no async runtime (MIT/Apache-2.0). |
 | `qrcode` | v0.2 remote: QR code of the phone address in Options (MIT/Apache-2.0). |
+| `if-addrs` | v0.2 remote: list the computer's IPv4 addresses for the phone link (MIT/BSD-3-Clause). |
 
 WAV/RF64/BWF writing and reading is our own small crate (`osmt-wav`), because we need RF64, cue chunks and periodic header rewrites.
 
@@ -255,14 +256,14 @@ A phone or an OSC controller (TouchOSC, Bitfocus Companion, a console's OSC outp
 
 **Button releases.** Many OSC buttons send `1` when pressed and `0` when released. A message whose only argument is `0` (or false) is therefore a release and is ignored, so each press runs its command once; `/osmt/record/stop 0` gets no warning reply either.
 
-**Status** (OSC replies under `/osmt/status/...`, JSON for the web page): mode (stopped, playing, recording), position in seconds, current take, recording time, disk time left, dropout count, loop on/off, the show name and the markers (name and time).
+**Status** (OSC replies under `/osmt/status/...`, JSON for the web page): mode (stopped, playing, recording), position in seconds, current take, recording time, disk time left, dropout count, loop on/off, the show name, the markers (name and time), and a short message when the app refused a remote command (e.g. "Record refused: arm at least one available track."), shown on the phone for a few seconds and sent over OSC as `/osmt/status/message`.
 
 **Network and safety.**
 - The remote is off by default and opens no port until it is switched on in Options (NFR-08). The setting is remembered.
 - When on, it listens on all IPv4 interfaces: OSC on UDP port 9010, the web page on TCP port 8010 (both changeable).
 - The web page and its API need a 4-digit PIN, generated when the remote is first switched on and shown in Options (changeable). After 5 wrong PINs from one address, that address is refused for 60 s.
 - OSC has no authentication: anyone on the network who knows the port can send commands. Options says so next to the switch.
-- Options shows the phone address (e.g. `http://192.168.1.20:8010`) as text and as a QR code; the status bar shows that the remote is on.
+- Options shows the phone address (e.g. `http://192.168.1.20:8010`) as text and as a QR code; the status bar shows that the remote is on. When the computer is on several networks, Options lists its addresses and the user picks the phone's network.
 - Remote actions are logged in the app's messages with the sender's address.
 - The audio callback and the disk writer are not involved (NFR-01); the servers run on their own threads.
 - The page is built into the program (one HTML file with its script and styles), needs no internet access and works in current Safari and Chrome on a phone.

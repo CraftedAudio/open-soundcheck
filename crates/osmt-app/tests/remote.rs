@@ -1,0 +1,588 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Milestone 12 acceptance tests: the remote (FR-17) driving the app's
+//! controller on the fake device, over real OSC (UDP) and HTTP on loopback.
+//! Record, splice, markers, the refused unconfirmed stop, playback, status,
+//! refused commands, start failures and the Remote window.
+
+// Test-only crate: helpers may unwrap (CLAUDE.md allows it in tests).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use osmt_app::controller::{Mode, RemoteState};
+use osmt_app::settings::{RemoteSettings, Settings};
+use osmt_app::{Controller, OsmtApp};
+use osmt_engine::{Device, FakeConfig, FakeSignal, FakeSpeed};
+use rosc::{OscMessage, OscPacket, OscType};
+use serde_json::{json, Value};
+
+// Any allocation inside an audio callback aborts this test binary (debug
+// builds; the crate compiles the checker out of release builds).
+#[cfg(debug_assertions)]
+#[global_allocator]
+static ALLOC: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+const B: u64 = 64; // frames per fake block
+const PIN: &str = "2468";
+const WAIT: Duration = Duration::from_secs(10);
+
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(name: &str) -> Self {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "osmt-remote-{name}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TestDir(dir)
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn fake() -> Device {
+    Device::fake(FakeConfig {
+        channels: 8,
+        buffer_frames: B as u32,
+        signal: FakeSignal::Counter,
+        speed: FakeSpeed::Manual,
+        ..FakeConfig::default()
+    })
+}
+
+/// Remote settings for tests: on, any free ports, a known PIN.
+fn remote_on() -> RemoteSettings {
+    RemoteSettings {
+        enabled: true,
+        osc_port: 0,
+        web_port: 0,
+        pin: Some(PIN.into()),
+        address: None,
+    }
+}
+
+/// A controller with a 4-track armed show, a recording folder in `dir`
+/// and, if `remote`, the remote listening on loopback.
+fn controller(dir: &Path, remote: bool) -> Controller {
+    let mut ctl = Controller::with_device(Settings::default(), fake()).unwrap();
+    ctl.new_show(4).unwrap();
+    ctl.edit_show(|s| s.rename_from_list("Kick\nSnare\nBass\nVocal"));
+    ctl.arm_all();
+    ctl.new_folder(&dir.join("rec")).unwrap();
+    ctl.set_remote_bind(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    if remote {
+        ctl.edit_remote(|r| *r = remote_on()).unwrap();
+        assert!(matches!(ctl.remote_state(), RemoteState::On { .. }));
+    }
+    ctl
+}
+
+fn addrs(ctl: &Controller) -> (SocketAddr, SocketAddr) {
+    match ctl.remote_state() {
+        RemoteState::On { osc, web } => (osc, web),
+        s => panic!("remote not on: {s:?}"),
+    }
+}
+
+/// Ticks (and feeds the fake input if `step`) until `done` holds.
+fn tick_until(
+    ctl: &mut Controller,
+    what: &str,
+    step: bool,
+    mut done: impl FnMut(&Controller) -> bool,
+) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if step && ctl.is_recording() {
+            ctl.step_input(1).unwrap();
+        }
+        ctl.tick(Instant::now());
+        if done(ctl) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn logged(ctl: &Controller, text: &str) -> bool {
+    ctl.messages().iter().any(|m| m.text.contains(text))
+}
+
+// ------------------------------------------------------------------ OSC
+
+struct Osc {
+    sock: UdpSocket,
+    server: SocketAddr,
+}
+
+impl Osc {
+    fn new(server: SocketAddr) -> Self {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        Osc { sock, server }
+    }
+
+    fn me(&self) -> SocketAddr {
+        self.sock.local_addr().unwrap()
+    }
+
+    fn send(&self, addr: &str, args: Vec<OscType>) {
+        let p = OscPacket::Message(OscMessage {
+            addr: addr.into(),
+            args,
+        });
+        self.sock
+            .send_to(&rosc::encoder::encode(&p).unwrap(), self.server)
+            .unwrap();
+    }
+
+    /// Every message of the next reply, bundles unpacked.
+    fn reply(&self) -> Option<Vec<OscMessage>> {
+        let mut buf = [0u8; 65_536];
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            if let Ok(n) = self.sock.recv(&mut buf) {
+                let (_, p) = rosc::decoder::decode_udp(&buf[..n]).unwrap();
+                let mut out = Vec::new();
+                osmt_remote::osc::flatten(p, &mut out);
+                return Some(out);
+            }
+        }
+        None
+    }
+
+    /// Asks for the status and returns the args at `addr`.
+    fn status(&self, addr: &str) -> Vec<OscType> {
+        // Drain stale replies first.
+        let _ = self.sock.set_read_timeout(Some(Duration::from_millis(10)));
+        let mut buf = [0u8; 65_536];
+        while self.sock.recv(&mut buf).is_ok() {}
+        let _ = self.sock.set_read_timeout(Some(Duration::from_millis(200)));
+        self.send("/osmt/status", vec![]);
+        let r = self.reply().expect("no status reply");
+        r.into_iter()
+            .find(|m| m.addr == addr)
+            .unwrap_or_else(|| panic!("no {addr}"))
+            .args
+    }
+}
+
+// ------------------------------------------------------------------ web
+
+struct Http {
+    code: u16,
+    body: Vec<u8>,
+}
+
+fn http(server: SocketAddr, method: &str, path: &str, body: &str) -> Http {
+    let mut s = TcpStream::connect(server).unwrap();
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nX-OSMT-PIN: {PIN}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    s.write_all(body.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let code = String::from_utf8_lossy(&raw[..split])
+        .split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap();
+    Http {
+        code,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+/// Posts a phone command; the server answers 204 once it is queued.
+fn phone(web: SocketAddr, body: Value) {
+    let a = http(web, "POST", "/api/command", &body.to_string());
+    assert_eq!(a.code, 204, "{body}: {}", String::from_utf8_lossy(&a.body));
+}
+
+fn phone_status(web: SocketAddr) -> Value {
+    let a = http(web, "GET", "/api/status", "");
+    assert_eq!(a.code, 200);
+    serde_json::from_slice(&a.body).unwrap()
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn remote_is_off_by_default_and_opens_no_port() {
+    let dir = TestDir::new("off");
+    let mut ctl = controller(&dir.0, false);
+    assert_eq!(ctl.remote_state(), RemoteState::Off);
+    assert!(!ctl.settings().remote.enabled);
+    ctl.tick(Instant::now()); // nothing to run, nothing to publish
+                              // Off again after being on: the ports are closed.
+    ctl.edit_remote(|r| *r = remote_on()).unwrap();
+    let (osc, web) = addrs(&ctl);
+    ctl.set_remote_enabled(false);
+    assert_eq!(ctl.remote_state(), RemoteState::Off);
+    TcpListener::bind(web).expect("web port still in use");
+    UdpSocket::bind(osc).expect("OSC port still in use");
+}
+
+#[test]
+fn osc_records_splices_marks_and_stops_only_when_confirmed() {
+    let dir = TestDir::new("osc");
+    let mut ctl = controller(&dir.0, true);
+    let (osc_addr, _) = addrs(&ctl);
+    let osc = Osc::new(osc_addr);
+    let from = format!("Remote (OSC {})", osc.me());
+
+    // Splice before recording: refused, logged and shown on remotes.
+    osc.send("/osmt/splice", vec![OscType::Int(1)]);
+    tick_until(&mut ctl, "refused splice", false, |c| {
+        logged(c, "Splice refused")
+    });
+    assert!(logged(
+        &ctl,
+        &format!("{from}: Splice refused: splice works while recording.")
+    ));
+    let note = ctl.remote_status().message.unwrap();
+    assert_eq!(note.text, "Splice refused: splice works while recording.");
+    assert_eq!(
+        osc.status("/osmt/status/message"),
+        [OscType::String(note.text.clone())]
+    );
+
+    // Record.
+    osc.send("/osmt/record", vec![]);
+    tick_until(&mut ctl, "recording", false, |c| {
+        c.mode() == Mode::Recording
+    });
+    assert!(logged(&ctl, &format!("{from}: Record.")));
+    ctl.step_input(20).unwrap();
+
+    // A named marker at the exact frame.
+    osc.send("/osmt/marker", vec![OscType::String("Chorus".into())]);
+    // The command runs at 20 blocks; the writer reports the marker once
+    // the input moves on.
+    tick_until(&mut ctl, "marker command", false, |c| {
+        logged(c, "Add marker \"Chorus\".")
+    });
+    tick_until(&mut ctl, "marker", true, |c| {
+        c.session().is_some_and(|s| s.markers.len() == 1)
+    });
+    let s = ctl.session().unwrap();
+    assert_eq!(s.markers[0].name, "Chorus");
+    assert_eq!(s.marker_timeline_position(&s.markers[0]), Some(20 * B));
+
+    // Splice: a new take, gapless.
+    let at = ctl.position() / B;
+    ctl.step_input(30 - at as usize).unwrap();
+    osc.send("/osmt/splice", vec![]);
+    tick_until(&mut ctl, "take 2", false, |c| {
+        c.session().is_some_and(|s| s.takes.len() == 2)
+    });
+    assert_eq!(ctl.session().unwrap().takes[1].start_sample, 30 * B);
+    assert!(logged(&ctl, &format!("{from}: Splice.")));
+
+    // Transport commands are refused while recording, like the greyed
+    // buttons.
+    osc.send("/osmt/play", vec![]);
+    tick_until(&mut ctl, "refused play", false, |c| {
+        logged(c, "Play refused: not while recording.")
+    });
+    assert_eq!(ctl.mode(), Mode::Recording);
+
+    // Status while recording.
+    assert_eq!(
+        osc.status("/osmt/status/mode"),
+        [OscType::String("recording".into())]
+    );
+    assert_eq!(osc.status("/osmt/status/take"), [OscType::Int(2)]);
+
+    // An unconfirmed stop is answered and ignored; a release (0) is silent.
+    osc.send("/osmt/record/stop", vec![]);
+    let reply = osc.reply().expect("no reply to an unconfirmed stop");
+    assert_eq!(reply[0].addr, "/osmt/status/message");
+    osc.send("/osmt/record/stop", vec![OscType::Int(0)]);
+    ctl.step_input(10).unwrap();
+    for _ in 0..20 {
+        ctl.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(ctl.mode(), Mode::Recording, "an unconfirmed stop stopped");
+
+    // The confirmed stop.
+    osc.send("/osmt/record/stop", vec![OscType::Int(1)]);
+    tick_until(&mut ctl, "stopped", false, |c| c.mode() == Mode::Idle);
+    assert!(logged(&ctl, &format!("{from}: Stop recording.")));
+    assert_eq!(ctl.dropout_frames(), 0);
+    let s = ctl.session().unwrap().clone();
+    assert_eq!(s.takes.len(), 2);
+    assert_eq!(s.takes[1].length_samples, 10 * B);
+    let audio = dir.0.join("rec/Audio");
+    for f in ["T001/Kick_001.wav", "T002/Vocal_002.wav"] {
+        assert!(audio.join(f).is_file(), "{f}");
+    }
+    // The marker is in session.json and in take 1's WAV cue list.
+    let json = std::fs::read_to_string(dir.0.join("rec/session.json")).unwrap();
+    assert!(json.contains("\"Chorus\""));
+    let wav = std::fs::read(audio.join("T001/Kick_001.wav")).unwrap();
+    assert!(wav.windows(6).any(|w| w == b"Chorus"), "no cue label");
+    let r = hound::WavReader::open(audio.join("T001/Kick_001.wav")).unwrap();
+    assert_eq!(u64::from(r.duration()), 30 * B);
+}
+
+/// Records two takes with markers through the controller, then stops.
+fn recorded(dir: &Path) -> Controller {
+    let mut ctl = controller(dir, false);
+    ctl.record().unwrap();
+    ctl.step_input(20).unwrap();
+    ctl.add_marker_named(Some("Verse")).unwrap();
+    ctl.step_input(20).unwrap();
+    ctl.add_marker_named(Some("  Chorus  ")).unwrap();
+    ctl.step_input(20).unwrap();
+    ctl.stop_recording().unwrap();
+    assert_eq!(ctl.session().unwrap().markers.len(), 2);
+    ctl
+}
+
+#[test]
+fn the_phone_drives_playback_and_reads_the_status() {
+    let dir = TestDir::new("phone");
+    let mut ctl = recorded(&dir.0);
+    ctl.edit_remote(|r| *r = remote_on()).unwrap();
+    let (_, web) = addrs(&ctl);
+    let rate = f64::from(ctl.timeline_rate());
+    ctl.tick(Instant::now());
+
+    let s = phone_status(web);
+    assert_eq!(s["mode"], "stopped");
+    assert_eq!(s["show"], ctl.show().name.as_str());
+    assert_eq!(s["take"], 1);
+    assert_eq!(s["message"], Value::Null);
+    assert_eq!(
+        s["markers"],
+        json!([
+            {"name": "Verse", "time": (20 * B) as f64 / rate},
+            {"name": "Chorus", "time": (40 * B) as f64 / rate},
+        ])
+    );
+
+    // Next marker twice, back to the start.
+    phone(web, json!({"command": "next_marker"}));
+    tick_until(&mut ctl, "first marker", false, |c| c.position() == 20 * B);
+    phone(web, json!({"command": "next_marker"}));
+    tick_until(&mut ctl, "second marker", false, |c| c.position() == 40 * B);
+    // Status follows (it is published at least every 100 ms).
+    let deadline = Instant::now() + WAIT;
+    while phone_status(web)["position"] != json!((40 * B) as f64 / rate) {
+        assert!(
+            Instant::now() < deadline,
+            "status never showed the playhead"
+        );
+        ctl.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    phone(web, json!({"command": "start"}));
+    tick_until(&mut ctl, "start", false, |c| c.position() == 0);
+    phone(web, json!({"command": "prev_marker"}));
+    phone(web, json!({"command": "next_marker"}));
+    tick_until(&mut ctl, "prev then next", false, |c| {
+        c.position() == 20 * B
+    });
+
+    // Loop on and off.
+    phone(web, json!({"command": "loop"}));
+    tick_until(&mut ctl, "loop on", false, |c| c.loop_range().is_some());
+    phone(web, json!({"command": "loop"}));
+    tick_until(&mut ctl, "loop off", false, |c| c.loop_range().is_none());
+
+    // Play and pause.
+    phone(web, json!({"command": "toggle"}));
+    tick_until(&mut ctl, "playing", false, |c| c.mode() == Mode::Playing);
+    let deadline = Instant::now() + WAIT;
+    while phone_status(web)["mode"] != "playing" {
+        assert!(Instant::now() < deadline, "status never said playing");
+        ctl.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    phone(web, json!({"command": "pause"}));
+    tick_until(&mut ctl, "paused", false, |c| c.mode() == Mode::Idle);
+
+    // A named marker after recording goes into session.json.
+    ctl.seek(50 * B);
+    phone(web, json!({"command": "marker", "name": "Encore"}));
+    tick_until(&mut ctl, "third marker", false, |c| {
+        c.session().is_some_and(|s| s.markers.len() == 3)
+    });
+    let json = std::fs::read_to_string(dir.0.join("rec/session.json")).unwrap();
+    assert!(json.contains("\"Encore\""));
+    assert!(logged(&ctl, "): Add marker \"Encore\"."));
+
+    // A confirmed stop when not recording: refused, and the phone sees why.
+    phone(web, json!({"command": "stop_recording", "confirm": true}));
+    tick_until(&mut ctl, "refused stop", false, |c| {
+        logged(c, "Stop recording refused: not recording.")
+    });
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let s = phone_status(web);
+        if s["message"]["text"] == "Stop recording refused: not recording." {
+            assert!(s["message"]["id"].as_u64().unwrap() > 0);
+            break;
+        }
+        assert!(Instant::now() < deadline, "the phone never saw the note");
+        ctl.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Phone actions are logged with the phone's address.
+    assert!(logged(&ctl, "Remote (phone 127.0.0.1): Next marker."));
+}
+
+#[test]
+fn phone_records_and_stops_with_the_hold() {
+    let dir = TestDir::new("phone-rec");
+    let mut ctl = controller(&dir.0, true);
+    let (_, web) = addrs(&ctl);
+    phone(web, json!({"command": "record"}));
+    tick_until(&mut ctl, "recording", false, |c| c.is_recording());
+    ctl.step_input(10).unwrap();
+    phone(web, json!({"command": "splice"}));
+    tick_until(&mut ctl, "take 2", true, |c| {
+        c.session().is_some_and(|s| s.takes.len() == 2)
+    });
+    // Without the hold's confirmation the server refuses the stop.
+    let a = http(
+        web,
+        "POST",
+        "/api/command",
+        r#"{"command": "stop_recording"}"#,
+    );
+    assert_eq!(a.code, 400);
+    ctl.tick(Instant::now());
+    assert!(ctl.is_recording());
+    phone(web, json!({"command": "stop_recording", "confirm": true}));
+    tick_until(&mut ctl, "stopped", false, |c| !c.is_recording());
+    assert_eq!(ctl.session().unwrap().takes.len(), 2);
+}
+
+#[test]
+fn record_with_nothing_armed_is_refused_and_shown() {
+    let dir = TestDir::new("unarmed");
+    let mut ctl = controller(&dir.0, true);
+    ctl.disarm_all();
+    let (osc_addr, _) = addrs(&ctl);
+    let osc = Osc::new(osc_addr);
+    osc.send("/osmt/record", vec![OscType::Int(1)]);
+    tick_until(&mut ctl, "refusal", false, |c| logged(c, "Record refused"));
+    assert!(!ctl.is_recording());
+    assert_eq!(
+        osc.status("/osmt/status/message"),
+        [OscType::String(
+            "Record refused: arm at least one available track.".into()
+        )]
+    );
+}
+
+#[test]
+fn a_port_in_use_is_an_error_not_a_crash() {
+    let dir = TestDir::new("busy");
+    let mut ctl = controller(&dir.0, false);
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    ctl.edit_remote(|r| {
+        *r = RemoteSettings {
+            web_port: port,
+            ..remote_on()
+        }
+    })
+    .unwrap();
+    let RemoteState::Failed(e) = ctl.remote_state() else {
+        panic!("started on a busy port");
+    };
+    assert!(e.starts_with("Remote could not start"), "{e}");
+    assert!(logged(&ctl, "Remote could not start"));
+    // Still switched on in the settings, so it is tried again later.
+    assert!(ctl.settings().remote.enabled);
+    ctl.tick(Instant::now());
+    // Another port works.
+    ctl.edit_remote(|r| r.web_port = 0).unwrap();
+    assert!(matches!(ctl.remote_state(), RemoteState::On { .. }));
+    // A bad PIN is refused before anything changes.
+    assert!(ctl.edit_remote(|r| r.pin = Some("12a4".into())).is_err());
+    assert_eq!(ctl.settings().remote.pin.as_deref(), Some(PIN));
+}
+
+#[test]
+fn switching_on_without_a_pin_makes_one() {
+    let dir = TestDir::new("pin");
+    let mut ctl = controller(&dir.0, false);
+    ctl.edit_remote(|r| {
+        r.osc_port = 0;
+        r.web_port = 0;
+    })
+    .unwrap();
+    assert_eq!(ctl.settings().remote.pin, None);
+    ctl.set_remote_enabled(true);
+    let pin = ctl.settings().remote.pin.clone().unwrap();
+    assert!(osmt_remote::valid_pin(&pin), "{pin}");
+    // Switching off and on keeps it.
+    ctl.set_remote_enabled(false);
+    ctl.set_remote_enabled(true);
+    assert_eq!(ctl.settings().remote.pin.as_deref(), Some(pin.as_str()));
+}
+
+fn frame(ctx: &egui::Context, app: &mut OsmtApp) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+    out.textures_delta.clear(); // no GPU here
+    assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+}
+
+#[test]
+fn the_remote_window_draws_on_off_and_failed() {
+    let dir = TestDir::new("window");
+    let ctl = controller(&dir.0, true);
+    let mut app = OsmtApp::new(ctl);
+    app.remote.open = true;
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut app);
+    }
+    app.ctl.set_remote_enabled(false);
+    frame(&ctx, &mut app);
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    app.ctl
+        .edit_remote(|r| {
+            *r = RemoteSettings {
+                web_port: port,
+                ..remote_on()
+            }
+        })
+        .unwrap();
+    assert!(matches!(app.ctl.remote_state(), RemoteState::Failed(_)));
+    frame(&ctx, &mut app);
+    assert!(app.remote.open);
+}
