@@ -1,0 +1,26 @@
+[package]
+name = "osmt-remote"
+description = "Open Soundcheck MT: remote control over OSC and a phone web page (FR-17)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Must never depend on cpal, egui or osmt-engine (CLAUDE.md crate boundaries):
+# the app connects the remote to its controller.
+[dependencies]
+rosc.workspace = true
+crossbeam-channel.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+rosc.workspace = true
+crossbeam-channel.workspace = true
+
+[lints]
+workspace = true

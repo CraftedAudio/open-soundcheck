@@ -42,6 +42,7 @@ Dante Virtual Soundcard, MADI cards and console USB interfaces work as ordinary 
 | `crates/osmt-engine` | Audio devices (cpal), ring buffers, disk threads, transport, fake test device. |
 | `crates/osmt-cli` | Headless binary `osmt-cli`: devices, meter, record, play. |
 | `crates/osmt-app` | Desktop GUI "Open Soundcheck MT" (eframe/egui). |
+| `crates/osmt-remote` | Remote control over OSC and a phone web page (v0.2, in development). No audio or GUI deps. |
 
 ## Building
 

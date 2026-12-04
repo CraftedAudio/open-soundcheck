@@ -253,6 +253,8 @@ A phone or an OSC controller (TouchOSC, Bitfocus Companion, a console's OSC outp
 
 **Record-safe stop.** As at the desk, stopping a recording needs a confirmation: on the phone, Stop must be held for 1 s (a tap does nothing); over OSC, `/osmt/record/stop` without the argument `1` is ignored and answered with a status message saying so. Record and splice need no confirmation: they never lose audio. Stopping playback needs none either.
 
+**Button releases.** Many OSC buttons send `1` when pressed and `0` when released. A message whose only argument is `0` (or false) is therefore a release and is ignored, so each press runs its command once; `/osmt/record/stop 0` gets no warning reply either.
+
 **Status** (OSC replies under `/osmt/status/...`, JSON for the web page): mode (stopped, playing, recording), position in seconds, current take, recording time, disk time left, dropout count, loop on/off, the show name and the markers (name and time).
 
 **Network and safety.**
