@@ -260,7 +260,13 @@ jobs:
           curl -fsSL -o appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
-          ARCH=x86_64 ./appimagetool "$appdir" "dist/OpenSoundcheckMT-$VERSION-linux-x86_64.AppImage"
+          # Validate the AppStream metadata offline: its URLs (homepage,
+          # screenshot) only resolve once the repository is public, and the
+          # build must not depend on the network. appimagetool's own check
+          # fetches them, so it is skipped (--no-appstream).
+          appstreamcli validate-tree --no-net "$appdir"
+          ARCH=x86_64 ./appimagetool --no-appstream "$appdir" \
+            "dist/OpenSoundcheckMT-$VERSION-linux-x86_64.AppImage"
       - uses: actions/upload-artifact@v7
         with:
           name: linux
