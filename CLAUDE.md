@@ -40,11 +40,13 @@ open-soundcheck/
     osmt-engine/        # cpal devices, ring buffers, writer/reader threads, transport, fake device
     osmt-cli/           # headless binary: devices, meter, record, play
     osmt-app/           # eframe/egui GUI binary "Open Soundcheck MT"
+    osmt-remote/        # v0.2: OSC + phone web remote (commands, status, servers). No audio/GUI deps.
   .github/workflows/ci.yml
 ```
 
 - `osmt-core` and `osmt-wav` must **not** depend on `cpal`, `egui` or any audio/GUI crate.
 - `osmt-engine` must not depend on `egui`.
+- `osmt-remote` must not depend on `cpal`, `egui` or `osmt-engine`; the app connects it to its controller. Remote commands go through the same controller methods as the app's buttons.
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
 
 ## Non-negotiable rules
@@ -117,7 +119,7 @@ Breaking any of these is a bug, even if tests pass.
 - Logging with `tracing`, never from the audio callback.
 - Paths: use `std::path` / `directories`; never hard-code separators or user paths.
 - Keep public APIs small and documented (`///` on every public item).
-- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only. Ask before adding others.
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode` (approved 2026-12-04). Ask before adding others.
 
 ## Testing
 
@@ -156,7 +158,19 @@ Each milestone ends when its "Done when" passes. Stop and report after each one.
    *Done when:* fake-device tests show an export spanning a splice is sample-exact with the original BWF time reference, batch export makes one folder per section, sources are untouched and no file is overwritten; human confirms selection, loop and export in the app.
 9. **Release v0.1.** First step: make ASIO unconditional on Windows again (`asio` feature on for every Windows build, CI `OSMT_ASIO: "true"`, ASIO test gated on `cfg(windows)`), add the ASIO control-panel call, and the human confirms meters, record and playback through an ASIO driver from a CI-built release candidate. Then: macOS build, Windows zip with the ASIO SDK license notice, Linux AppImage, via GitHub Releases. Signing is done by the human.
 
-v0.2 (v0.1 shipped on 2026-12-04): OSC and phone remote (FR-17). (Waveform track lanes, FR-12, and selection/export, FR-24/FR-16, moved into v0.1; the next release after v0.1 is therefore v0.2, not v0.3.)
+### v0.2: remote control (FR-17; v0.1 shipped on 2026-12-04)
+
+See SPEC "Remote control". Off by default; record-safe stop applies to remotes too (phone: hold Stop 1 s; OSC: `/osmt/record/stop 1`).
+
+10. **osmt-remote: commands and OSC.** New crate: command and status types, OSC server on UDP (`rosc`), replies and subscriptions, record-safe stop rule.
+    *Done when:* loopback-UDP tests map every OSC address to its command, ignore malformed messages and unconfirmed stops, and deliver status replies and subscription updates.
+11. **Web remote.** `tiny_http` server with the built-in phone page and a JSON status/command API; 4-digit PIN with a 60 s lockout after 5 wrong tries.
+    *Done when:* local-TCP tests show the page loads, wrong/missing PINs are refused and locked out, and every button's command arrives.
+12. **Remote in the app.** Options → Remote (on/off, ports, PIN, phone address + QR code), status-bar indicator, commands through the controller, remote actions logged; manual chapter, README.
+    *Done when:* fake-device controller tests drive record, splice, markers, refused unconfirmed stop and playback via remote commands; human confirms with a phone and an OSC app.
+13. **Release v0.2.** Version 0.2.0, release candidate, human checks, draft release from the Release workflow.
+
+(Waveform track lanes, FR-12, and selection/export, FR-24/FR-16, moved into v0.1; the release after v0.1 is therefore v0.2, not v0.3.)
 
 ## Ask the human before
 

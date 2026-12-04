@@ -70,7 +70,7 @@ IDs are stable so issues, commits and tests can reference them. MVP = must ship 
 | FR-14 | Session | Multiple takes per session: each record pass and each splice (FR-23) becomes a new take with its own folder and uniquely numbered files; earlier takes are never overwritten or deleted by the app; every track recording in a take shares that take's number and start sample, including newly armed tracks; user picks which take plays back, and can rename a take (e.g. after the song). | MVP |
 | FR-15 | Templates | Folded into FR-21: the show config is the reusable template. | MVP |
 | FR-16 | Export | Export the current selection (FR-24) as a new set of stems in a new folder under Exports/, e.g. one folder per song from a recorded show. Folder name defaults to the marker at the selection start (e.g. Song 1), else Export 001; user can edit it. Files are named \<track name>\_\<export name>.wav, one per track that has audio in the range, sample-exact, same format as the source, with the BWF time reference set to the original position so stems still line up in a DAW. Source recordings are never modified. Export runs on a background thread with progress and can run while not recording. Batch option: export every marker-to-marker section at once, one folder each. | MVP |
-| FR-17 | Remote | Control transport and markers over OSC and a simple local web page for a phone. | v0.2 |
+| FR-17 | Remote | Control transport and markers from another device: over OSC (UDP) and from a simple web page for a phone on the local network. Play, pause, go to start, previous/next marker, loop, add a marker, record, splice, and stop recording with a confirmation; live status back. Off by default; the web page asks for a PIN. Details in "Remote control". | v0.2 |
 
 ## Non-functional requirements
 
@@ -122,8 +122,13 @@ Recording and playback use separate cpal input and output streams. v0.1 runs rec
 | `thiserror`, `anyhow` | Errors in libraries and the app. |
 | `assert_no_alloc` | Tests and debug builds: panic if the audio callback allocates. |
 | `hound` | Tests only, to check that our WAV files read correctly in a third-party parser. |
+| `rosc` | v0.2 remote: OSC message encoding and decoding (MIT/Apache-2.0). |
+| `tiny_http` | v0.2 remote: the phone page's small HTTP server, no async runtime (MIT/Apache-2.0). |
+| `qrcode` | v0.2 remote: QR code of the phone address in Options (MIT/Apache-2.0). |
 
 WAV/RF64/BWF writing and reading is our own small crate (`osmt-wav`), because we need RF64, cue chunks and periodic header rewrites.
+
+The v0.2 remote is a sixth crate, `osmt-remote`: the command and status model and the OSC and web servers. It has no audio or GUI dependencies; the app connects it to its controller.
 
 ## Data formats
 
@@ -228,6 +233,39 @@ Playback maps files to tracks by `track_id`, then routes each track to its **cur
 
 Both files carry a required `version`; the loader refuses versions newer than it knows and migrates older ones.
 
+## Remote control (FR-17, v0.2)
+
+A phone or an OSC controller (TouchOSC, Bitfocus Companion, a console's OSC output) can run the transport and add markers, so the engineer can work from the stage or the monitor desk. Everything else (mute, solo, arming, track and show settings, recording folders, export) stays at the computer.
+
+**Scope.** Commands go through the same controller as the app's buttons and hotkeys and follow the same rules:
+
+| Action | OSC address | Phone page |
+| --- | --- | --- |
+| Play, pause, toggle | `/osmt/play`, `/osmt/pause`, `/osmt/toggle` | Play/Pause button |
+| Go to start | `/osmt/start` | button |
+| Previous / next marker | `/osmt/marker/prev`, `/osmt/marker/next` | buttons |
+| Loop on/off (selection, else the section around the playhead) | `/osmt/loop` | button |
+| Add a marker at the playhead or record position, optional name | `/osmt/marker` with an optional string | button and name field |
+| Record | `/osmt/record` | button |
+| Splice | `/osmt/splice` | button |
+| Stop recording | `/osmt/record/stop` with int or float `1` | Stop held for 1 s |
+| Status | `/osmt/status` (one reply), `/osmt/subscribe` (updates for 60 s, renewed by sending it again) | updates about 4 times a second |
+
+**Record-safe stop.** As at the desk, stopping a recording needs a confirmation: on the phone, Stop must be held for 1 s (a tap does nothing); over OSC, `/osmt/record/stop` without the argument `1` is ignored and answered with a status message saying so. Record and splice need no confirmation: they never lose audio. Stopping playback needs none either.
+
+**Status** (OSC replies under `/osmt/status/...`, JSON for the web page): mode (stopped, playing, recording), position in seconds, current take, recording time, disk time left, dropout count, loop on/off, the show name and the markers (name and time).
+
+**Network and safety.**
+- The remote is off by default and opens no port until it is switched on in Options (NFR-08). The setting is remembered.
+- When on, it listens on all IPv4 interfaces: OSC on UDP port 9010, the web page on TCP port 8010 (both changeable).
+- The web page and its API need a 4-digit PIN, generated when the remote is first switched on and shown in Options (changeable). After 5 wrong PINs from one address, that address is refused for 60 s.
+- OSC has no authentication: anyone on the network who knows the port can send commands. Options says so next to the switch.
+- Options shows the phone address (e.g. `http://192.168.1.20:8010`) as text and as a QR code; the status bar shows that the remote is on.
+- Remote actions are logged in the app's messages with the sender's address.
+- The audio callback and the disk writer are not involved (NFR-01); the servers run on their own threads.
+- The page is built into the program (one HTML file with its script and styles), needs no internet access and works in current Safari and Chrome on a phone.
+- v0.2 has the remote in the app only, not in `osmt-cli`.
+
 ## Repo, license and tooling
 
 A Cargo workspace keeps the real-time engine separate from the GUI, so the engine can be tested headless.
@@ -285,9 +323,19 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
    - Done when: on the fake device, an export spanning a splice boundary is sample-exact against the source, with the BWF time reference at the original position; batch export makes one folder per section; source recordings are unchanged and no existing file is overwritten; a selection loop is sample-continuous.
 9. **Release v0.1.** First, enable ASIO in every Windows build and CI (FR-01), and the human confirms meters, record and playback through an ASIO driver (deferred here from Milestone 4). Then: signed/notarized macOS build, Windows zip, Linux AppImage via GitHub Releases. First real-show test.
 
+**v0.2: remote control (FR-17)**
+
+10. **osmt-remote: commands and OSC.** New crate `osmt-remote` (no audio or GUI dependencies): remote command and status types, OSC server on UDP (`rosc`) with replies and subscriptions, record-safe stop rule.
+   - Done when: tests over a loopback UDP socket map every OSC address to its command, ignore malformed messages and `/osmt/record/stop` without `1`, and deliver status replies and subscription updates.
+11. **Web remote.** HTTP server (`tiny_http`) serving the built-in phone page plus a JSON status and command API; PIN check with the 5-tries lockout.
+   - Done when: tests over local TCP show the page loads, a wrong or missing PIN is refused and locked out after 5 tries, and every button's command arrives.
+12. **Remote in the app.** Options → Remote (on/off, ports, PIN, phone address and QR code), status-bar indicator, remote commands routed through the controller, remote actions logged; manual chapter and README.
+   - Done when: controller tests on the fake device record, splice, add markers, refuse an unconfirmed stop and play back via remote commands; the human confirms with a phone and an OSC app on real hardware.
+13. **Release v0.2.** Version 0.2.0, release candidate, human checks, draft release from the Release workflow.
+
 ## Roadmap and open questions
 
-**v0.2:** OSC and phone remote (FR-17). (The original v0.2 goals, selection and export, shipped in v0.1.)
+**v0.2:** OSC and phone remote (FR-17, "Remote control"; milestones 10 to 13). (The original v0.2 goals, selection and export, shipped in v0.1.)
 
 **After v0.1, not yet planned:** simultaneous record + playback, redundant recording to a second drive, per-track playback gain trims, console channel-name import (e.g. from Yamaha, DiGiCo, Allen & Heath show files).
 
