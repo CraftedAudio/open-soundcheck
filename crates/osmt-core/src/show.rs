@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automark::AutoMarkerSettings;
+use crate::click::ClickSettings;
 use crate::console::ConsoleSettings;
 use crate::error::{CoreError, Result};
 use crate::segment::{Anchor, Segment, Unplaced};
@@ -129,6 +130,9 @@ pub struct ShowConfig {
     /// The setlist (FR-29, v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setlist: Option<Setlist>,
+    /// The click (FR-30, v2): its track, sound, accent and level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click: Option<ClickSettings>,
     /// Audio files on play tracks (FR-31, v2).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     segments: Vec<Segment>,
@@ -171,6 +175,7 @@ impl ShowConfig {
             auto_markers: None,
             console: None,
             setlist: None,
+            click: None,
             segments: Vec::new(),
             play_offset_ms: 0,
         };
@@ -359,6 +364,17 @@ impl ShowConfig {
             .collect()
     }
 
+    /// Why the click cannot sound (FR-30): its track is gone or is not a
+    /// play track. The settings are kept.
+    pub fn click_problem(&self) -> Option<&'static str> {
+        let c = self.click.as_ref()?;
+        match self.track(c.track_id) {
+            None => Some("The click's track no longer exists."),
+            Some(t) if !t.is_play() => Some("The click's track is not a play track."),
+            Some(_) => None,
+        }
+    }
+
     /// Whether the show has any play track.
     pub fn has_play_tracks(&self) -> bool {
         self.tracks.iter().any(Track::is_play)
@@ -534,6 +550,9 @@ impl ShowConfig {
         }
         if let Some(s) = &mut self.setlist {
             s.repair();
+        }
+        if let Some(c) = &mut self.click {
+            c.repair();
         }
         // Segments: finite anchors, unique IDs (duplicates get new ones).
         let mut ids = HashSet::new();

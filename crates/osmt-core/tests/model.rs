@@ -580,7 +580,7 @@ fn v1_shows_have_auto_markers_off_and_bad_values_are_repaired() {
 
 #[test]
 fn v2_play_tracks_segments_and_show_folder_round_trip() {
-    // The SPEC v2 example's play-track parts (Milestone 18).
+    // The SPEC v2 example's play-track and click parts (Milestones 18, 19).
     let show_json = r#"{
   "format": "osmt-show",
   "version": 2,
@@ -593,6 +593,7 @@ fn v2_play_tracks_segments_and_show_folder_round_trip() {
     { "id": 41, "name": "Click", "channel": 43, "armed": false, "mode": "play" }
   ],
   "setlist": { "changeover_s": 30, "songs": [ { "id": 1, "name": "Opener", "target_s": 245 } ] },
+  "click": { "track_id": 41, "sound": "woodblock", "accent": true, "level_db": -6.0 },
   "segments": [
     { "id": 1, "track_id": 40, "file": "MyTour Media/Intro Stem.wav",
       "anchor": { "song": 1, "offset_s": 0.0 } },
@@ -620,6 +621,12 @@ fn v2_play_tracks_segments_and_show_folder_round_trip() {
         Anchor::Fixed { time_s: 0.0 }
     );
     assert_eq!(show.play_offset_ms, 12);
+    let click = show.click.as_ref().unwrap();
+    assert_eq!(
+        (click.track_id, click.sound, click.accent, click.level_db),
+        (41, ClickSound::Woodblock, true, -6.0)
+    );
+    assert_eq!(show.click_problem(), None);
     let a: Value = serde_json::from_str(show_json).unwrap();
     let b: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
     assert_eq!(a, b);
@@ -632,6 +639,7 @@ fn v2_play_tracks_segments_and_show_folder_round_trip() {
         "segments",
         "play_offset_ms",
         "show_folder",
+        "click",
     ] {
         assert!(!plain.contains(key), "{key} in {plain}");
     }

@@ -12,6 +12,7 @@
 //! - [`automark`]: auto-marker settings and the song start/end detector (FR-27).
 //! - [`ConsoleSettings`]: which console channel names are read from (FR-28).
 //! - [`setlist`]: setlist, pacing and tap tempo (FR-29, FR-30).
+//! - [`click`]: click settings, tempo and the beat grid (FR-30).
 //! - [`segment`]: play-track segments and where they play (FR-31).
 //!
 //! Both file types carry a `format` and a `version`; newer versions are
@@ -20,6 +21,7 @@
 //! This crate has no audio or GUI dependencies.
 
 pub mod automark;
+pub mod click;
 mod console;
 mod error;
 mod export;
@@ -32,6 +34,7 @@ pub mod setlist;
 mod show;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
+pub use click::{ClickSettings, ClickSound, Tempo};
 pub use console::{ConsoleKind, ConsoleSettings};
 pub use error::{CoreError, Result};
 pub use export::{
