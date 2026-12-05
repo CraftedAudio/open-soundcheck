@@ -83,7 +83,7 @@ Breaking any of these is a bug, even if tests pass.
 - Show config and session are format **version 2** from Milestone 14; v1 files load and migrate. v2 fields may change until v0.3 ships.
 - Every marker has a `source` (manual, remote, auto, console, go). Auto-markers are detected from levels measured on the disk writer, with the state machine in `osmt-core`. Retroactive markers in an already closed take go in `session.json` only: never reopen a finished WAV to add a cue.
 - Media for play tracks is converted once into the show's media folder (`<show> Media/`); the original file is never changed and no media file is overwritten.
-- Where each tied segment actually started is saved in `session.json` (`segment_starts`) and used for playback.
+- Playback places segments from their current positions (fixed: from each recording run's start; tied: song start markers + offset); nothing about where they played is stored. A locked play track blocks hand edits of its segments, never automatic tied starts.
 
 ### Waveforms (FR-12, NFR-10)
 - Peaks are computed on the disk-writer thread (recording) or a background thread (playback), **never in the audio callback**.
@@ -192,7 +192,7 @@ See SPEC "Auto-markers", "Setlist and pacing", "Console connection" and "Play tr
 16. **Console scene recalls.** Scene-recall markers, reconnects.
 17. **Setlist, pacing, tap tempo.** Setlist panel, song names on markers, ahead/behind in app and phone, Go, tap (timed on the phone).
 18. **Play tracks: engine and media.** Track mode, output while recording, fixed segments, media conversion (`symphonia`, `rubato`), lanes, playback.
-19. **Tied segments, Go and click.** Pre-loaded starts mixed in the callback, late-start skip, `segment_starts`, click generator.
+19. **Tied segments, Go and click.** Pre-loaded starts mixed in the callback, late-start skip, click generator.
 20. **Release v0.3.** Version 0.3.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
