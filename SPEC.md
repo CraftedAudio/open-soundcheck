@@ -312,7 +312,7 @@ Session v2 adds to each marker a `source` (`"manual"`, `"remote"`, `"auto"`, `"c
 ]
 ```
 
-`position_samples` is on the session timeline (take 1 starts at 0, takes line up end to end). `skip_samples` is the part of the file skipped because the segment started late (an auto-marker start, FR-31).
+Marker `position_samples` stays relative to the start of its take, as in v1 (the same offset as the WAV cue point). `segment_starts[].position_samples` is on the session timeline (take 1 starts at 0, takes line up end to end). `skip_samples` is the part of the file skipped because the segment started late (an auto-marker start, FR-31).
 
 **Console CSV** (FR-28). One row per channel: `channel,name[,color]`. Comma, semicolon or tab separated; quotes allowed around names; a first row that does not start with a number is a header and is skipped; colors as `#RRGGBB` or a preset name (red, orange, yellow, green, cyan, blue, purple, pink, …). Rows with a channel number of 0 or above 256 are reported and skipped.
 
