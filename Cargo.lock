@@ -2125,6 +2125,7 @@ dependencies = [
  "assert_no_alloc",
  "clap",
  "crossbeam-channel",
+ "osmt-console",
  "osmt-core",
  "osmt-engine",
  "tracing",

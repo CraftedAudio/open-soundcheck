@@ -12,7 +12,10 @@
 //!   loop, markers, mute/solo (FR-08, FR-09, FR-14, FR-21).
 //! - `osmt-cli export`: export a time range, a take or every marker
 //!   section to stems (FR-16).
+//! - `osmt-cli console-names`: read channel names and colors from an
+//!   X32/M32, Wing or Yamaha console, read-only (FR-28).
 
+mod console;
 mod export;
 mod play;
 mod record;
@@ -162,6 +165,22 @@ enum Command {
         #[arg(long)]
         show: Option<PathBuf>,
     },
+    /// Read input channel names and colors from a console (read-only: only
+    /// queries are sent).
+    ConsoleNames {
+        /// Console: x32 (also M32), wing or yamaha (TF, QL, CL, DM3, DM7).
+        #[arg(long)]
+        kind: String,
+        /// Console IP address or host name, optionally with :port.
+        #[arg(long)]
+        address: String,
+        /// Print a CSV channel list (channel,name,color) for Tracks → Import names.
+        #[arg(long)]
+        csv: bool,
+        /// Wait for each reply this long, in milliseconds.
+        #[arg(long, default_value_t = 1500)]
+        timeout_ms: u64,
+    },
 }
 
 fn main() -> Result<()> {
@@ -242,6 +261,12 @@ fn main() -> Result<()> {
             sections,
             name,
         }),
+        Command::ConsoleNames {
+            kind,
+            address,
+            csv,
+            timeout_ms,
+        } => console::console_names(&kind, &address, csv, Duration::from_millis(timeout_ms)),
     }
 }
 
