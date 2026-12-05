@@ -177,6 +177,7 @@ fn status_json_matches_the_board() {
         disk_time_left: Some(7200.0),
         dropouts: 0,
         looping: true,
+        auto_markers: true,
         show: "Riverside Hall".into(),
         markers: vec![MarkerStatus {
             name: "Ballad".into(),
@@ -204,6 +205,7 @@ fn status_json_matches_the_board() {
             "disk_time_left": 7200.0,
             "dropouts": 0,
             "looping": true,
+            "auto_markers": true,
             "show": "Riverside Hall",
             "markers": [{"name": "Ballad", "time": 106.0}],
             "message": {"id": 3, "text": "Splice refused: not recording."},
@@ -269,6 +271,14 @@ fn every_command_arrives_from_the_phone() {
             json!({"command": "stop_recording", "confirm": true}),
             RemoteCommand::StopRecording,
         ),
+        (
+            json!({"command": "automark_on"}),
+            RemoteCommand::AutoMarkers(true),
+        ),
+        (
+            json!({"command": "automark_off"}),
+            RemoteCommand::AutoMarkers(false),
+        ),
     ];
     let n = cases.len();
     for (body, want) in cases {
@@ -279,7 +289,7 @@ fn every_command_arrives_from_the_phone() {
         assert_eq!(got.from, RemoteSource::Web(a.me));
     }
     assert_eq!(r.wakes.load(Ordering::SeqCst), n);
-    assert_eq!(COMMAND_NAMES.len(), 11);
+    assert_eq!(COMMAND_NAMES.len(), 13);
 }
 
 #[test]
@@ -299,6 +309,8 @@ fn every_command_the_page_sends_is_accepted() {
         "splice",
         "stop_recording",
         "marker",
+        "automark_on",
+        "automark_off",
     ] {
         assert!(used.contains(&want), "the page never sends {want}");
     }

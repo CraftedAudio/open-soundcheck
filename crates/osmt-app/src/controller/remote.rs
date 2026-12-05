@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver};
+use osmt_core::MarkerSource;
 use osmt_remote::{
     generate_pin, valid_pin, MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage,
     RemoteRequest, RemoteStatus, StatusBoard, TransportMode, WakeFn, WebConfig, WebServer,
@@ -257,11 +258,15 @@ impl Controller {
             C::PrevMarker => not_recording().map(|()| self.prev_marker()),
             C::NextMarker => not_recording().map(|()| self.next_marker()),
             C::ToggleLoop => not_recording().map(|()| self.toggle_loop()),
-            C::AddMarker(name) => self.add_marker_named(name.as_deref()),
+            C::AddMarker(name) => self.add_marker_from(name.as_deref(), MarkerSource::Remote),
             C::Record => self.record().map(|_| ()),
             C::Splice => self.splice(),
             // Confirmed by the remote (phone: held 1 s; OSC: argument 1).
             C::StopRecording => self.stop_recording(),
+            C::AutoMarkers(on) => {
+                self.set_auto_markers_on(on);
+                Ok(())
+            }
         };
         match result {
             Ok(()) => self.info(format!("Remote ({}): {label}.", req.from)),
@@ -330,6 +335,7 @@ impl Controller {
             disk_time_left: self.disk.map(|d| d.seconds_left),
             dropouts: self.dropout_frames,
             looping: self.loop_range.is_some(),
+            auto_markers: self.auto_markers_on(),
             show: self.show.name.clone(),
             markers,
             message: self.remote.note.as_ref().map(|(m, _)| m.clone()),
@@ -363,6 +369,8 @@ fn command_label(c: &RemoteCommand) -> String {
         C::Record => "Record".into(),
         C::Splice => "Splice".into(),
         C::StopRecording => "Stop recording".into(),
+        C::AutoMarkers(true) => "Auto-markers on".into(),
+        C::AutoMarkers(false) => "Auto-markers off".into(),
     }
 }
 

@@ -16,6 +16,7 @@
 //! - The remote (FR-17, [`remote`]) runs its commands through the same
 //!   methods as the buttons, in [`Controller::tick`].
 
+mod automark;
 mod remote;
 pub use remote::RemoteState;
 
@@ -23,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use osmt_core::{
-    naming, rfc3339_utc, DeviceInfo, ExportSection, RecordingFolder, Session, ShowConfig, Take,
-    Track,
+    naming, rfc3339_utc, AutoState, DeviceInfo, ExportSection, MarkerKind, MarkerSource, NewMarker,
+    RecordingFolder, Session, ShowConfig, Take, Track,
 };
 use osmt_engine::{
     AutoSplice, Device, EngineError, ExportEvent, Exporter, InputConfig, MeterReader, MeterValue,
@@ -154,6 +155,7 @@ pub struct Controller {
     input_reopened: Option<Instant>,
     input_errors_handled: u64,
     remote: remote::RemoteCtl,
+    auto_state: Option<AutoState>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -236,6 +238,7 @@ impl Controller {
             input_reopened: None,
             input_errors_handled: 0,
             remote: remote::RemoteCtl::default(),
+            auto_state: None,
         }
     }
 
@@ -797,6 +800,7 @@ impl Controller {
         }
         let result = r.stop();
         self.rec = None;
+        self.auto_state = None;
         let session = result?;
         self.playhead = 0;
         self.session = Some(session);
@@ -814,11 +818,17 @@ impl Controller {
     /// [`add_marker`](Self::add_marker) with a name (from a remote); no
     /// name, or a blank one, gives `Marker N`.
     pub fn add_marker_named(&mut self, name: Option<&str>) -> AppResult<()> {
+        self.add_marker_from(name, MarkerSource::Manual)
+    }
+
+    /// [`add_marker_named`](Self::add_marker_named), saving where the
+    /// marker came from (session v2).
+    pub fn add_marker_from(&mut self, name: Option<&str>, source: MarkerSource) -> AppResult<()> {
         let n = self.session.as_ref().map_or(0, |s| s.markers.len()) + 1;
         let name = remote::clean_marker_name(name).unwrap_or_else(|| format!("Marker {n}"));
         if self.rec.is_some() {
             if let Some(r) = &self.recorder {
-                r.add_marker(name)?;
+                r.add_marker_from(name, source)?;
             }
             return Ok(());
         }
@@ -829,7 +839,14 @@ impl Controller {
         let Some(take) = s.take_at(pos).map(|t| (t.id, t.start_sample)) else {
             return msg("The playhead is not on a take.");
         };
-        s.add_marker(take.0, pos - take.1, &name)?;
+        s.add_marker_with(NewMarker {
+            take: take.0,
+            position_samples: pos - take.1,
+            name,
+            source,
+            kind: None,
+            song: None,
+        })?;
         folder.save_session(s)?;
         Ok(())
     }
@@ -1486,10 +1503,18 @@ impl Controller {
                         .append(take, track_id, usize::try_from(first).unwrap_or(0), &mm);
                 }
                 RecorderEvent::MarkerAdded(m) => {
+                    if m.source == MarkerSource::Auto {
+                        let what = match m.kind {
+                            Some(MarkerKind::SongEnd) => "song end",
+                            _ => "song start",
+                        };
+                        self.info(format!("Auto-marker: {what} \"{}\".", m.name));
+                    }
                     if let Some(s) = &mut self.session {
                         s.markers.push(m);
                     }
                 }
+                RecorderEvent::AutoMarkers(state) => self.auto_state = state,
                 RecorderEvent::Dropout { frames } => {
                     self.dropout_frames += frames;
                     self.error(format!(
@@ -1514,6 +1539,7 @@ impl Controller {
                 }
                 RecorderEvent::Stopped { session, reason } => {
                     let was = self.rec.take().is_some();
+                    self.auto_state = None;
                     self.session = Some(*session);
                     match reason {
                         StopReason::User => {}

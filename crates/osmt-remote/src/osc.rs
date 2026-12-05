@@ -13,6 +13,7 @@
 //! | `/osmt/marker` (optional string) | add a marker |
 //! | `/osmt/record`, `/osmt/splice` | record, splice |
 //! | `/osmt/record/stop 1` | stop recording (needs the `1`) |
+//! | `/osmt/automark/on`, `/osmt/automark/off` | auto-markers on / off (FR-27) |
 //! | `/osmt/status`, `/osmt/subscribe` | one status reply / updates for a while |
 //!
 //! Many OSC buttons send `1` when pressed and `0` when released, so a
@@ -115,6 +116,8 @@ pub fn parse_message(msg: &OscMessage) -> OscAction {
         "/osmt/loop" => C::ToggleLoop,
         "/osmt/record" => C::Record,
         "/osmt/splice" => C::Splice,
+        "/osmt/automark/on" => C::AutoMarkers(true),
+        "/osmt/automark/off" => C::AutoMarkers(false),
         "/osmt/marker" => C::AddMarker(args.iter().find_map(|a| match a {
             OscType::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
             _ => None,
@@ -155,6 +158,7 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
         ),
         msg("dropouts", vec![OscType::Int(int(s.dropouts))]),
         msg("loop", vec![OscType::Int(i32::from(s.looping))]),
+        msg("automark", vec![OscType::Int(i32::from(s.auto_markers))]),
         msg("show", vec![OscType::String(s.show.clone())]),
         msg(
             "message",

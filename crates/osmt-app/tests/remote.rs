@@ -586,3 +586,73 @@ fn the_remote_window_draws_on_off_and_failed() {
     frame(&ctx, &mut app);
     assert!(app.remote.open);
 }
+
+// ------------------------------------------------- auto-markers (FR-27, M14)
+
+#[test]
+fn remotes_switch_auto_markers_and_remote_markers_say_so() {
+    use osmt_core::{AutoState, MarkerSource};
+    let dir = TestDir::new("automark");
+    let mut ctl = controller(&dir.0, true);
+    let (osc_addr, web) = addrs(&ctl);
+    let osc = Osc::new(osc_addr);
+    assert!(!ctl.auto_markers_on());
+    assert_eq!(osc.status("/osmt/status/automark"), [OscType::Int(0)]);
+
+    // On over OSC: a show setting (unsaved change), shown on remotes.
+    osc.send("/osmt/automark/on", vec![]);
+    tick_until(&mut ctl, "auto-markers on", false, |c| c.auto_markers_on());
+    assert!(logged(&ctl, "Auto-markers on."));
+    assert!(ctl.show_dirty());
+    tick_until(&mut ctl, "status", false, |_| true);
+    assert_eq!(osc.status("/osmt/status/automark"), [OscType::Int(1)]);
+    assert_eq!(phone_status(web)["auto_markers"], json!(true));
+
+    // Recording: the detector runs (the counter signal is never silent).
+    osc.send("/osmt/record", vec![]);
+    tick_until(&mut ctl, "recording", true, |c| {
+        c.auto_marker_state() == Some(AutoState::WaitingForSilence)
+    });
+    // A remote marker is saved as such and starts a song for the detector.
+    osc.send("/osmt/marker", vec![OscType::String("Opener".into())]);
+    tick_until(&mut ctl, "marker", true, |c| {
+        c.session().is_some_and(|s| s.markers.len() == 1)
+    });
+    let m = ctl.session().unwrap().markers[0].clone();
+    assert_eq!(
+        (m.name.as_str(), m.source),
+        ("Opener", MarkerSource::Remote)
+    );
+    tick_until(&mut ctl, "in song", true, |c| {
+        c.auto_marker_state() == Some(AutoState::InSong)
+    });
+
+    // Off from the phone, live.
+    phone(web, json!({"command": "automark_off"}));
+    tick_until(&mut ctl, "auto-markers off", true, |c| {
+        !c.auto_markers_on() && c.auto_marker_state().is_none()
+    });
+    assert!(logged(&ctl, "Auto-markers off."));
+
+    osc.send("/osmt/record/stop", vec![OscType::Int(1)]);
+    tick_until(&mut ctl, "stopped", false, |c| c.mode() == Mode::Idle);
+    let json = std::fs::read_to_string(dir.0.join("rec/session.json")).unwrap();
+    assert!(json.contains("\"source\": \"remote\""), "{json}");
+    assert!(json.contains("\"version\": 2"));
+}
+
+#[test]
+fn the_auto_markers_window_and_toggle_draw() {
+    let dir = TestDir::new("automark-window");
+    let mut ctl = controller(&dir.0, false);
+    ctl.set_auto_markers_on(true);
+    let mut app = OsmtApp::new(ctl);
+    app.auto_markers_open = true;
+    let ctx = egui::Context::default();
+    for _ in 0..3 {
+        frame(&ctx, &mut app);
+    }
+    assert!(app.auto_markers_open);
+    app.ctl.set_auto_markers_on(false);
+    frame(&ctx, &mut app);
+}

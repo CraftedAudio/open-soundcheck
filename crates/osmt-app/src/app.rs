@@ -17,6 +17,7 @@
 //!
 //! Options → Remote control (FR-17) is in [`remote_window`].
 
+pub mod automark_window;
 pub mod remote_window;
 
 use std::collections::HashMap;
@@ -122,6 +123,8 @@ pub struct OsmtApp {
     /// Options → Remote control.
     pub remote: remote_window::RemoteWindow,
     remote_wake_set: bool,
+    /// Whether the Auto-markers window is open (FR-27).
+    pub auto_markers_open: bool,
 }
 
 impl OsmtApp {
@@ -155,6 +158,7 @@ impl OsmtApp {
             export_name: String::new(),
             remote: remote_window::RemoteWindow::default(),
             remote_wake_set: false,
+            auto_markers_open: false,
         }
     }
 
@@ -190,6 +194,7 @@ impl OsmtApp {
         self.show_editor_window(&ctx);
         self.paste_window(&ctx);
         self.remote_window(&ctx, now);
+        self.auto_markers_window(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
         self.update_title(&ctx);
@@ -256,6 +261,11 @@ impl OsmtApp {
         if pressed(Key::S) && self.ctl.is_recording() {
             let r = self.ctl.splice();
             self.report(r);
+        }
+        // Shift+M first: consume_key(NONE, M) would also match Shift+M.
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::M)) {
+            let on = self.ctl.auto_markers_on();
+            self.ctl.set_auto_markers_on(!on);
         }
         if pressed(Key::M) {
             let r = self.ctl.add_marker();
@@ -455,6 +465,14 @@ impl OsmtApp {
             self.report(r);
         }
         ui.separator();
+        if ui
+            .button("Auto-markers…")
+            .on_hover_text("Mark song starts and ends by level (FR-27)")
+            .clicked()
+        {
+            self.auto_markers_open = true;
+            ui.close();
+        }
         if ui
             .button("Remote control…")
             .on_hover_text("Phone and OSC remote (FR-17)")
@@ -749,6 +767,7 @@ impl OsmtApp {
                 let r = self.ctl.add_marker();
                 self.report(r);
             }
+            self.auto_markers_toggle(ui);
 
             ui.separator();
             ui.add_enabled_ui(!recording, |ui| {
@@ -1228,14 +1247,15 @@ impl OsmtApp {
                 if let Some(mp) = s.marker_timeline_position(m) {
                     let x = wave_left + self.view.x_of(mp as f64);
                     if x >= wave_left && x <= ruler.max.x {
+                        let color = automark_window::marker_color(m);
                         let flag = Rect::from_min_size(pos2(x, ruler.min.y), vec2(8.0, 10.0));
-                        p.rect_filled(flag, CornerRadius::ZERO, Color32::from_rgb(240, 200, 60));
+                        p.rect_filled(flag, CornerRadius::ZERO, color);
                         p.text(
                             pos2(x + 10.0, ruler.min.y + 11.0),
                             Align2::LEFT_TOP,
                             &m.name,
                             FontId::proportional(10.0),
-                            Color32::from_rgb(240, 200, 60),
+                            color,
                         );
                     }
                 }
@@ -1806,8 +1826,13 @@ impl OsmtApp {
                 ui.label("None yet. Press M to add one at the playhead.");
             }
             let mut delete = None;
-            for m in &session.markers {
-                let pos = session.marker_timeline_position(m).unwrap_or(0);
+            let mut markers: Vec<_> = session
+                .markers
+                .iter()
+                .map(|m| (session.marker_timeline_position(m).unwrap_or(0), m))
+                .collect();
+            markers.sort_by_key(|(pos, m)| (*pos, m.id));
+            for (pos, m) in markers {
                 ui.horizontal(|ui| {
                     if ui
                         .button(RichText::new(format_position(pos, rate)).monospace())
@@ -1834,6 +1859,14 @@ impl OsmtApp {
                             delete = Some(m.id);
                         }
                     });
+                    let tag = automark_window::marker_tag(m);
+                    if !tag.is_empty() {
+                        ui.label(
+                            RichText::new(tag)
+                                .small()
+                                .color(automark_window::marker_color(m)),
+                        );
+                    }
                 });
             }
             if let Some(id) = delete {

@@ -134,6 +134,8 @@ fn every_address_gives_its_command_from_the_sender() {
         ("/osmt/marker", RemoteCommand::AddMarker(None)),
         ("/osmt/record", RemoteCommand::Record),
         ("/osmt/splice", RemoteCommand::Splice),
+        ("/osmt/automark/on", RemoteCommand::AutoMarkers(true)),
+        ("/osmt/automark/off", RemoteCommand::AutoMarkers(false)),
     ];
     let n = cases.len();
     for (addr, want) in cases {
@@ -230,6 +232,7 @@ fn status_reply_matches_the_board() {
         position: 754.5,
         take: Some(3),
         recording_time: Some(46.0),
+        auto_markers: true,
         disk_time_left: Some(3600.0),
         dropouts: 2,
         looping: true,
@@ -259,6 +262,7 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/disk"), [Float(3600.0)]);
     assert_eq!(arg(&s, "/osmt/status/dropouts"), [Int(2)]);
     assert_eq!(arg(&s, "/osmt/status/loop"), [Int(1)]);
+    assert_eq!(arg(&s, "/osmt/status/automark"), [Int(1)]);
     assert_eq!(
         arg(&s, "/osmt/status/show"),
         [String("Riverside Hall".into())]

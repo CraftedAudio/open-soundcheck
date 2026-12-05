@@ -33,6 +33,8 @@ pub enum RemoteCommand {
     /// Stop recording. Only produced after the record-safe confirmation
     /// (OSC argument `1`, or the phone's 1 s hold).
     StopRecording,
+    /// Switch auto-markers on (`true`) or off (FR-27).
+    AutoMarkers(bool),
 }
 
 /// Where a remote command came from, for the app's log.

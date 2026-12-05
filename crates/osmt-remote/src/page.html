@@ -46,6 +46,7 @@
   .facts .bad b { color: var(--rec); }
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
   .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid.one { grid-template-columns: minmax(0, 1fr); }
   .grid button { padding: 0 6px; overflow-wrap: anywhere; }
   .big { min-height: 76px; font-size: 18px; }
   .on { background: var(--copper); } .on:active { background: var(--orange); }
@@ -128,6 +129,9 @@
     <input id="marker-name" type="text" placeholder="Marker name (optional)"
       enterkeyhint="done" autocomplete="off" maxlength="80">
     <button id="b-marker" aria-label="Add marker">&#9873; Add</button>
+  </div>
+  <div class="grid one">
+    <button id="b-auto" aria-pressed="false">Auto-markers: off</button>
   </div>
   <div class="markers">
     <h2>Markers</h2>
@@ -295,6 +299,10 @@
     $("b-loop").classList.toggle("on", !!s.looping);
     $("b-record").classList.toggle("on", rec);
     $("b-splice").disabled = !rec;
+    const auto = !!s.auto_markers;
+    $("b-auto").classList.toggle("on", auto);
+    $("b-auto").setAttribute("aria-pressed", String(auto));
+    text($("b-auto"), auto ? "Auto-markers: on" : "Auto-markers: off");
     const key = JSON.stringify(s.markers);
     if (key !== lastMarkers) {
       lastMarkers = key;
@@ -325,6 +333,10 @@
   $("b-loop").addEventListener("click", () => cmd("loop"));
   $("b-record").addEventListener("click", () => cmd("record"));
   $("b-splice").addEventListener("click", () => cmd("splice"));
+  $("b-auto").addEventListener("click", () => {
+    if (status && status.auto_markers) cmd("automark_off");
+    else cmd("automark_on");
+  });
   $("b-marker").addEventListener("click", async () => {
     const name = $("marker-name").value.trim();
     if (await cmd("marker", name ? { name: name } : {})) {

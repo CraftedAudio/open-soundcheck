@@ -66,6 +66,8 @@ pub struct RemoteStatus {
     pub dropouts: u64,
     /// Whether a loop is on.
     pub looping: bool,
+    /// Whether auto-markers are on (FR-27).
+    pub auto_markers: bool,
     /// Name of the open show.
     pub show: String,
     /// Markers on the timeline, in time order.

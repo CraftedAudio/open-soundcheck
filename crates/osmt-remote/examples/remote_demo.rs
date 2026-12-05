@@ -135,6 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             C::ToggleLoop => s.looping = !s.looping,
+            C::AutoMarkers(on) => s.auto_markers = on,
             C::AddMarker(name) => {
                 let n = s.markers.len() + 1;
                 s.markers.push(MarkerStatus {
