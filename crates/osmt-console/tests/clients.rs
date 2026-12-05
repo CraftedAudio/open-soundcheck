@@ -65,13 +65,14 @@ fn x32_names_and_colors() {
 
 #[test]
 fn wing_names_and_colors() {
-    let sim = OscSim::wing(vec![("Kick", 9), ("Bass DI", 2)]);
+    let sim = OscSim::wing(vec![("Kick", 11), ("Bass DI", 2), ("Gtr", 0)]);
     let r = read(ConsoleKind::Wing, sim.addr).unwrap();
     assert_eq!(r.channels.len(), 40);
     assert_eq!(r.channels[0].name, "Kick");
-    assert_eq!(r.channels[0].color, colors::wing_color(9));
+    assert_eq!(r.channels[0].color, colors::wing_color(11));
     assert_eq!(r.channels[0].color, preset("red"));
     assert_eq!(r.channels[1].color, preset("blue"));
+    assert_eq!(r.channels[2].color, preset("gray"), "0 is gray, not off");
     assert_eq!(r.channels[39].channel, 40);
 
     let allowed: HashSet<String> = WingQuery::all().into_iter().map(|q| q.address()).collect();
