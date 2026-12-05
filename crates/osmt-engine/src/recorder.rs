@@ -16,7 +16,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -24,9 +24,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
-    naming, rfc3339_utc, AutoEvent, AutoMarkerSettings, AutoState, MarkerKind, MarkerSource,
-    NewMarker, Placement, RecordingFolder, Session, Setlist, SetlistCursor, ShowConfig, Take,
-    TakeAllocation,
+    naming, rfc3339_utc, Anchor, AutoEvent, AutoMarkerSettings, AutoState, ClickSettings,
+    MarkerKind, MarkerSource, NewMarker, RecordingFolder, Session, Setlist, SetlistCursor,
+    ShowConfig, Take, TakeAllocation, Tempo,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
@@ -38,7 +38,10 @@ use crate::error::{EngineError, Result};
 use crate::input::{open_capture, InputConfig, InputStream};
 use crate::meters::Meters;
 use crate::output::OutputConfig;
-use crate::playout::{PlayLane, Playout};
+use crate::playout::{
+    Cue, PlayControl, PlayLane, Playout, PlayoutOptions, TiedSpec, DEFAULT_HEAD_BYTES,
+    DEFAULT_HEAD_SECONDS,
+};
 
 /// Default capture ring length in seconds (NFR-03 requires at least 2 s).
 pub const DEFAULT_RING_SECONDS: f64 = 3.0;
@@ -64,8 +67,13 @@ pub type FreeSpaceFn = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 pub struct RecorderOptions {
     /// Capture ring length in seconds (≥ 2, NFR-03).
     pub ring_seconds: f64,
-    /// Play-track ring length in seconds (≥ 2, NFR-03; FR-31).
+    /// Play-track ring length in seconds (≥ 2, NFR-03; FR-31), also each
+    /// tied-segment voice's ring.
     pub play_ring_seconds: f64,
+    /// Seconds of each tied segment pre-loaded in memory (FR-31).
+    pub play_head_seconds: f64,
+    /// Cap on the pre-loaded starts, in bytes.
+    pub play_head_bytes: u64,
     /// Automatic splicing.
     pub auto_splice: AutoSplice,
     /// WAV writer settings (header rewrite interval, sync).
@@ -89,6 +97,8 @@ impl Default for RecorderOptions {
         RecorderOptions {
             ring_seconds: DEFAULT_RING_SECONDS,
             play_ring_seconds: DEFAULT_RING_SECONDS,
+            play_head_seconds: DEFAULT_HEAD_SECONDS,
+            play_head_bytes: DEFAULT_HEAD_BYTES,
             auto_splice: AutoSplice::default(),
             wav: WriterOptions::default(),
             disk_warn_seconds: 30.0 * 60.0,
@@ -106,6 +116,8 @@ impl std::fmt::Debug for RecorderOptions {
         f.debug_struct("RecorderOptions")
             .field("ring_seconds", &self.ring_seconds)
             .field("play_ring_seconds", &self.play_ring_seconds)
+            .field("play_head_seconds", &self.play_head_seconds)
+            .field("play_head_bytes", &self.play_head_bytes)
             .field("auto_splice", &self.auto_splice)
             .field("wav", &self.wav)
             .field("disk_warn_seconds", &self.disk_warn_seconds)
@@ -227,9 +239,10 @@ pub struct Recorder {
     input: InputStream,
     cmd: Sender<Command>,
     events: Receiver<RecorderEvent>,
-    event_tx: Sender<RecorderEvent>,
     thread: Option<JoinHandle<()>>,
-    play_ring_seconds: f64,
+    play_opts: PlayoutOptions,
+    /// Song starts and the click (shared with the writer).
+    control: Arc<PlayControl>,
     /// Output frame where the play tracks stop: set at stop, and by the
     /// writer when recording ends by itself.
     play_until: Arc<AtomicU64>,
@@ -250,11 +263,19 @@ impl Recorder {
     /// [`record`](Self::record).
     pub fn open(device: &Device, config: &InputConfig, options: RecorderOptions) -> Result<Self> {
         let ring = options.ring_seconds.max(0.01);
-        let play_ring = options.play_ring_seconds;
+        let play_opts = PlayoutOptions {
+            ring_seconds: options.play_ring_seconds,
+            head_seconds: options.play_head_seconds,
+            head_bytes: options.play_head_bytes,
+        };
         let (input, capture) = open_capture(device, config, ring)?;
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded();
         let play_until = Arc::new(AtomicU64::new(u64::MAX));
+        let errors = ev_tx.clone();
+        let control = Arc::new(PlayControl::new(Arc::new(move |e: String| {
+            let _ = errors.send(RecorderEvent::Error(format!("Play tracks: {e}")));
+        })));
         let writer = Writer::new(
             capture,
             usize::from(input.channels()),
@@ -262,6 +283,7 @@ impl Recorder {
             options,
             ev_tx.clone(),
             play_until.clone(),
+            control.clone(),
         );
         let thread = std::thread::Builder::new()
             .name("osmt-disk-writer".into())
@@ -271,9 +293,9 @@ impl Recorder {
             input,
             cmd: cmd_tx,
             events: ev_rx,
-            event_tx: ev_tx,
             thread: Some(thread),
-            play_ring_seconds: play_ring,
+            play_opts,
+            control,
             play_until,
             playout: None,
         })
@@ -299,16 +321,17 @@ impl Recorder {
     /// Returns the first take number once its files exist.
     ///
     /// With the play output open, the show's fixed segments play from the
-    /// same frame (FR-31), from the media folder `session.show_folder`.
+    /// same frame (FR-31), from the media folder `session.show_folder`, and
+    /// tied segments start on their songs' start markers.
     pub fn record(&mut self, folder: RecordingFolder, session: Session) -> Result<u32> {
         let at = self.input.stats().frames();
+        self.control.begin_recording(session.show.setlist.clone());
         if let Some(p) = &mut self.playout {
-            let placements = live_placements(&session.show, p.lanes(), p.sample_rate());
             let root = session
                 .show_folder
                 .as_ref()
                 .and_then(|f| f.resolve(folder.root()));
-            p.cue(placements, root);
+            p.cue(live_cue(&session.show, p.lanes(), p.sample_rate(), root));
             p.start(at);
         }
         let (reply, rx) = bounded(1);
@@ -359,14 +382,19 @@ impl Recorder {
     /// Go (FR-31): a song start for setlist song `song` at the current
     /// device frame. The song is fixed now, so a next-song pick made
     /// before the writer places the marker applies to the song after.
-    /// `name` is used if the song is no longer in the setlist.
+    /// `name` is used if the song is no longer in the setlist. The song's
+    /// tied segments and tempo start at once, not when the writer gets
+    /// there.
     pub fn start_song(&self, name: impl Into<String>, song: u32) -> Result<()> {
+        let at = self.input.stats().frames();
         self.send(Command::Marker {
-            at: self.input.stats().frames(),
+            at,
             name: name.into(),
             source: MarkerSource::Go,
             song: Some(song),
-        })
+        })?;
+        self.control.song_start(song, at, MarkerSource::Go);
+        Ok(())
     }
 
     /// Switches auto-markers on (with these settings) or off for the
@@ -385,6 +413,7 @@ impl Recorder {
     /// Replaces the setlist of the current recording (FR-29), e.g. after
     /// it was edited. Songs already started keep their markers.
     pub fn set_setlist(&self, setlist: Option<Setlist>) -> Result<()> {
+        self.control.set_setlist(setlist.clone());
         self.send(Command::Setlist(setlist))
     }
 
@@ -441,22 +470,21 @@ impl Recorder {
                 channel: t.channel,
             })
             .collect();
-        let events = self.event_tx.clone();
         let mut p = Playout::open(
             device,
             &config,
             lanes,
             self.input.stats().clone(),
             self.play_until.clone(),
-            self.play_ring_seconds,
-            move |e| {
-                let _ = events.send(RecorderEvent::Error(format!("Play tracks: {e}")));
-            },
+            self.control.clone(),
+            self.play_opts,
         )?;
-        p.cue(
-            live_placements(show, p.lanes(), p.sample_rate()),
+        p.cue(live_cue(
+            show,
+            p.lanes(),
+            p.sample_rate(),
             media_root.map(Path::to_path_buf),
-        );
+        ));
         let lanes = p.lanes().to_vec();
         self.playout = Some(p);
         Ok(lanes)
@@ -482,8 +510,12 @@ impl Recorder {
         if p.is_running() {
             return Err(EngineError::AlreadyRecording);
         }
-        let placements = live_placements(show, p.lanes(), p.sample_rate());
-        p.cue(placements, media_root.map(Path::to_path_buf));
+        p.cue(live_cue(
+            show,
+            p.lanes(),
+            p.sample_rate(),
+            media_root.map(Path::to_path_buf),
+        ));
         Ok(())
     }
 
@@ -533,6 +565,45 @@ impl Recorder {
     /// Play output stream errors reported by the backend.
     pub fn play_stream_errors(&self) -> u64 {
         self.playout.as_ref().map_or(0, Playout::stream_errors)
+    }
+
+    /// Tied segments started since the play output opened.
+    pub fn play_tied_starts(&self) -> u64 {
+        self.playout.as_ref().map_or(0, Playout::tied_starts)
+    }
+
+    // ------------------------------------------------------------- click
+
+    /// The click's settings (FR-30): its play track, sound, accent and
+    /// level; `None` for no click. Kept when the play output reopens.
+    pub fn set_click(&self, settings: Option<ClickSettings>) {
+        self.control.set_click(settings);
+    }
+
+    /// Switches the click on or off (FR-30). It sounds on its play track's
+    /// lane of the play output, also while not recording. Switched on, it
+    /// goes on with the current song's tempo if that song set one (or a
+    /// tempo was set by hand since), else starts now at `fallback`, with
+    /// beat 1 now.
+    pub fn set_click_on(&self, on: bool, fallback: Tempo) {
+        self.control.set_click_on(on, fallback);
+    }
+
+    /// A tempo set by hand (tap, remote): it takes over at the next beat,
+    /// keeping the bar count.
+    pub fn set_click_tempo(&self, tempo: Tempo) {
+        self.control.set_click_tempo(tempo);
+    }
+
+    /// Whether the click is on, and the tempo it uses (from the last song
+    /// with a BPM, or set by hand).
+    pub fn click(&self) -> (bool, Option<Tempo>) {
+        self.control.click()
+    }
+
+    /// Click beats sounded since the play output opened (tests, status).
+    pub fn click_beats(&self) -> u64 {
+        self.playout.as_ref().map_or(0, Playout::click_beats)
     }
 
     /// Renders `blocks` blocks of the play output on a manually stepped fake
@@ -587,16 +658,49 @@ impl Drop for Recorder {
     }
 }
 
-/// Where the show's fixed segments play on the play lanes while recording:
-/// timeline 0 is the record start (FR-31). Tracks no longer in play mode
-/// stay silent.
-fn live_placements(show: &ShowConfig, lanes: &[PlayLane], rate: u32) -> Vec<Placement> {
+/// What the play lanes play while recording (FR-31): the show's fixed
+/// segments (timeline 0 is the record start), and its tied segments, ready
+/// for their songs' starts, in setlist order (the first songs' starts are
+/// pre-loaded first). Tracks no longer in play mode stay silent; segments
+/// tied to a song not in the setlist are unplaced.
+fn live_cue(show: &ShowConfig, lanes: &[PlayLane], rate: u32, media_root: Option<PathBuf>) -> Cue {
     let ids: Vec<u32> = lanes
         .iter()
         .map(|l| l.track_id)
         .filter(|&id| show.track(id).is_some_and(|t| t.is_play()))
         .collect();
-    osmt_core::placements(show.segments(), &ids, &[0], &[], rate)
+    let placements = osmt_core::placements(show.segments(), &ids, &[0], &[], rate);
+    let mut tied: Vec<(usize, u32, TiedSpec)> = show
+        .segments()
+        .iter()
+        .filter_map(|s| {
+            let Anchor::Tied { song, offset_s } = s.anchor else {
+                return None;
+            };
+            if !ids.contains(&s.track_id) {
+                return None;
+            }
+            let lane = lanes.iter().position(|l| l.track_id == s.track_id)?;
+            let pos = show.setlist.as_ref()?.position(song)?;
+            let offset = (offset_s * f64::from(rate)).round() as i64;
+            Some((
+                pos,
+                s.id,
+                TiedSpec {
+                    lane,
+                    song,
+                    offset,
+                    file: s.file.clone(),
+                },
+            ))
+        })
+        .collect();
+    tied.sort_by_key(|&(pos, id, _)| (pos, id));
+    Cue {
+        placements,
+        tied: tied.into_iter().map(|(_, _, t)| t).collect(),
+        media_root,
+    }
 }
 
 // ------------------------------------------------------------------ writer
@@ -701,6 +805,8 @@ struct Writer {
     paused: bool,
     /// Where the play tracks stop (set when recording ends).
     play_until: Arc<AtomicU64>,
+    /// Song starts go to the play output (tied segments, click tempo).
+    control: Arc<PlayControl>,
 }
 
 impl Writer {
@@ -711,6 +817,7 @@ impl Writer {
         opts: RecorderOptions,
         events: Sender<RecorderEvent>,
         play_until: Arc<AtomicU64>,
+        control: Arc<PlayControl>,
     ) -> Self {
         Writer {
             cap,
@@ -728,11 +835,19 @@ impl Writer {
             rec: None,
             paused: false,
             play_until,
+            control,
         }
     }
 
     fn emit(&self, e: RecorderEvent) {
         let _ = self.events.send(e);
+    }
+
+    /// Reports the next song (FR-29); the play output loads its tied
+    /// segments' starts if they are not in memory yet.
+    fn next_song(&self, next: Option<u32>) {
+        self.control.next_song(next);
+        self.emit(RecorderEvent::NextSong(next));
     }
 
     fn run(mut self, cmds: Receiver<Command>) {
@@ -819,14 +934,14 @@ impl Writer {
                 if let Some(rec) = &mut self.rec {
                     rec.cursor.pick(song);
                     let next = rec.next_song();
-                    self.emit(RecorderEvent::NextSong(next));
+                    self.next_song(next);
                 }
             }
             Command::Setlist(setlist) => {
                 if let Some(rec) = &mut self.rec {
                     rec.session.show.setlist = setlist;
                     let next = rec.next_song();
-                    self.emit(RecorderEvent::NextSong(next));
+                    self.next_song(next);
                 }
             }
             Command::Stop { at, reply } => match &mut self.rec {
@@ -947,7 +1062,7 @@ impl Writer {
             spliced: false,
         });
         self.emit(RecorderEvent::AutoMarkers(auto_state));
-        self.emit(RecorderEvent::NextSong(next_song));
+        self.next_song(next_song);
         Ok(number)
     }
 
@@ -1231,7 +1346,13 @@ impl Writer {
                     rec.songs.pop_front();
                 }
                 rec.songs.push_back((m.at, name.clone(), id));
+                // Tied segments and the click tempo (FR-30, FR-31); Go
+                // already started them at once (counted once).
+                if let Some(id) = id {
+                    self.control.song_start(id, m.at, m.source);
+                }
                 let next = rec.next_song();
+                self.control.next_song(next);
                 let _ = self.events.send(RecorderEvent::NextSong(next));
                 (name, Some(MarkerKind::SongStart), id)
             } else if m.kind == Some(MarkerKind::SongEnd) {

@@ -30,6 +30,7 @@
 
 mod automark;
 mod capture;
+mod click;
 mod device;
 mod error;
 mod export;
@@ -49,6 +50,7 @@ mod recovery;
 mod asio_panel;
 #[cfg(windows)]
 pub use asio_panel::open_asio_control_panel;
+pub use click::click_sound;
 #[cfg(windows)]
 pub use device::asio_has_drivers;
 pub use device::{
