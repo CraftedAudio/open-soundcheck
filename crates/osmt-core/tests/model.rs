@@ -498,10 +498,22 @@ fn v2_auto_markers_and_marker_sources_round_trip() {
   "tracks": [ { "id": 1, "name": "Kick In", "channel": 1, "armed": true } ],
   "auto_markers": { "enabled": false, "track_ids": null, "threshold_db": -50.0,
                     "silence_s": 10.0, "min_sound_s": 0.5, "mark_ends": true },
+  "setlist": {
+    "changeover_s": 30,
+    "songs": [
+      { "id": 1, "name": "Opener", "target_s": 245, "bpm": 128.0, "time_sig": [4, 4] },
+      { "id": 2, "name": "Ballad", "target_s": 300, "auto_start": true }
+    ]
+  },
   "console": { "kind": "x32", "address": "192.168.1.50", "markers_on_scene_recall": false }
 }"#;
     let show = ShowConfig::from_json(show_json).unwrap();
     assert_eq!(show.auto_markers, Some(AutoMarkerSettings::default()));
+    let set = show.setlist.as_ref().unwrap();
+    assert_eq!(set.changeover_s, 30);
+    assert_eq!(set.songs[0].bpm, Some(128.0));
+    assert_eq!(set.songs[1].time_signature(), [4, 4]);
+    assert!(set.songs[1].auto_start && !set.songs[0].auto_start);
     assert_eq!(
         show.console,
         Some(ConsoleSettings {
@@ -536,6 +548,7 @@ fn v2_auto_markers_and_marker_sources_round_trip() {
     assert_eq!(s.markers[0].kind, Some(MarkerKind::SongStart));
     assert_eq!(s.markers[1].kind, Some(MarkerKind::SongEnd));
     assert_eq!(s.markers[1].song, Some(1));
+    assert_eq!(s.song_starts(), vec![(1, 480000)], "ends are not starts");
     let a: Value = serde_json::from_str(&session_json).unwrap();
     let b: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
     assert_eq!(a, b);

@@ -11,6 +11,7 @@
 //! - [`ExportSection`] and export names: what an export covers (FR-16, FR-24).
 //! - [`automark`]: auto-marker settings and the song start/end detector (FR-27).
 //! - [`ConsoleSettings`]: which console channel names are read from (FR-28).
+//! - [`setlist`]: setlist, pacing and tap tempo (FR-29, FR-30).
 //!
 //! Both file types carry a `format` and a `version`; newer versions are
 //! refused and older ones migrated on load.
@@ -25,6 +26,7 @@ mod folder;
 mod io;
 pub mod naming;
 mod session;
+pub mod setlist;
 mod show;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
@@ -41,6 +43,7 @@ pub use session::{
     rfc3339_utc, DeviceInfo, Marker, MarkerKind, MarkerSource, NewMarker, PlaybackFile, Session,
     Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
 };
+pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{
     default_track_name, normalize_color, preset_color, SampleFormat, ShowConfig, Track,
     DEFAULT_SAMPLE_RATE, MAX_TRACKS, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT,

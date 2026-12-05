@@ -269,6 +269,20 @@ impl Session {
             .map(|t| t.start_sample + marker.position_samples)
     }
 
+    /// Song-start markers that name a setlist song, as `(song id, timeline
+    /// sample)` in timeline order (FR-29, FR-30). Feeds [`crate::pacing`]
+    /// and [`crate::SetlistCursor::after`].
+    pub fn song_starts(&self) -> Vec<(u32, u64)> {
+        let mut starts: Vec<(u32, u64)> = self
+            .markers
+            .iter()
+            .filter(|m| m.kind == Some(MarkerKind::SongStart))
+            .filter_map(|m| Some((m.song?, self.marker_timeline_position(m)?)))
+            .collect();
+        starts.sort_by_key(|&(_, at)| at);
+        starts
+    }
+
     /// Files to play for `take`, mapped to tracks by `track_id` and routed to
     /// each track's **current** channel in `self.show` (FR-21). Files whose
     /// track no longer exists, or whose channel is above `device_channels`

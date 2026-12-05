@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::automark::AutoMarkerSettings;
 use crate::console::ConsoleSettings;
 use crate::error::{CoreError, Result};
+use crate::setlist::Setlist;
 
 /// `format` value of a show config file.
 pub const SHOW_FORMAT: &str = "osmt-show";
@@ -96,6 +97,9 @@ pub struct ShowConfig {
     /// The console channel names are read from (FR-28, v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub console: Option<ConsoleSettings>,
+    /// The setlist (FR-29, v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setlist: Option<Setlist>,
 }
 
 /// Default name for the track at 1-based `position` in a show with `count`
@@ -124,6 +128,7 @@ impl ShowConfig {
             last_recording_folder: None,
             auto_markers: None,
             console: None,
+            setlist: None,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -331,6 +336,9 @@ impl ShowConfig {
         }
         if let Some(c) = &mut self.console {
             c.address = c.address.trim().to_owned();
+        }
+        if let Some(s) = &mut self.setlist {
+            s.repair();
         }
         Ok(())
     }
