@@ -2,6 +2,7 @@
 
 //! Recording session (`session.json`): show snapshot, device, takes, markers.
 
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,64 @@ pub struct Session {
     pub active_take: Option<u32>,
     /// Markers.
     pub markers: Vec<Marker>,
+    /// Where the show file was when this was recorded, for finding
+    /// play-track media (FR-31, v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_folder: Option<ShowFolder>,
+}
+
+/// The folder of the `.osmt` used for a recording (session v2): segment
+/// files in the show snapshot are relative to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShowFolder {
+    /// Absolute path when recorded.
+    pub path: PathBuf,
+    /// The same folder relative to the recording folder, if there is a
+    /// relative path (same drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative: Option<PathBuf>,
+}
+
+impl ShowFolder {
+    /// The show folder `show_dir` as seen from `recording_folder`.
+    pub fn new(show_dir: &Path, recording_folder: &Path) -> Self {
+        ShowFolder {
+            path: show_dir.to_path_buf(),
+            relative: relative_path(recording_folder, show_dir),
+        }
+    }
+
+    /// The folder if it exists: `path`, else `relative` from
+    /// `recording_folder`.
+    pub fn resolve(&self, recording_folder: &Path) -> Option<PathBuf> {
+        if self.path.is_dir() {
+            return Some(self.path.clone());
+        }
+        let r = recording_folder.join(self.relative.as_ref()?);
+        r.is_dir().then_some(r)
+    }
+}
+
+/// `to` relative to `from` (both absolute), e.g. `../../Shows/MyTour`;
+/// `None` if they share no root (another drive).
+fn relative_path(from: &Path, to: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let a: Vec<Component> = from.components().collect();
+    let b: Vec<Component> = to.components().collect();
+    let common = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if common == 0 {
+        return None;
+    }
+    let mut p = PathBuf::new();
+    for c in &a[common..] {
+        if matches!(c, Component::Normal(_)) {
+            p.push("..");
+        }
+    }
+    for c in &b[common..] {
+        p.push(c.as_os_str());
+    }
+    Some(p)
 }
 
 /// A file to play and where to route it (FR-08, FR-21).
@@ -183,6 +242,7 @@ impl Session {
             takes: Vec::new(),
             active_take: None,
             markers: Vec::new(),
+            show_folder: None,
         }
     }
 
@@ -267,6 +327,37 @@ impl Session {
     pub fn marker_timeline_position(&self, marker: &Marker) -> Option<u64> {
         self.take(marker.take)
             .map(|t| t.start_sample + marker.position_samples)
+    }
+
+    /// Timeline samples where Record was pressed (each take not started by
+    /// a splice), in order: where fixed segments count from (FR-31).
+    pub fn run_starts(&self) -> Vec<u64> {
+        let mut v: Vec<u64> = self
+            .takes
+            .iter()
+            .filter(|t| !t.spliced)
+            .map(|t| t.start_sample)
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Where the show's segments play on this recording's timeline (FR-31),
+    /// for play tracks available on `output_channels` outputs.
+    pub fn placements(&self, output_channels: u32) -> Vec<crate::Placement> {
+        let tracks: Vec<u32> = self
+            .show
+            .play_tracks(output_channels)
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        crate::placements(
+            self.show.segments(),
+            &tracks,
+            &self.run_starts(),
+            &self.song_starts(),
+            self.show.sample_rate,
+        )
     }
 
     /// Song-start markers that name a setlist song, as `(song id, timeline

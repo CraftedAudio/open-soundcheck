@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::automark::AutoMarkerSettings;
 use crate::console::ConsoleSettings;
 use crate::error::{CoreError, Result};
+use crate::segment::{Anchor, Segment, Unplaced};
 use crate::setlist::Setlist;
 
 /// `format` value of a show config file.
@@ -32,6 +33,23 @@ pub enum SampleFormat {
     Pcm24,
     /// 32-bit IEEE float.
     F32,
+}
+
+/// Whether a track records or plays (FR-31).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackMode {
+    /// Records its input (default).
+    #[default]
+    Record,
+    /// Plays segments (audio files) to its output; never armed or recorded.
+    Play,
+}
+
+impl TrackMode {
+    fn is_record(&self) -> bool {
+        *self == TrackMode::Record
+    }
 }
 
 /// One mono track (FR-03).
@@ -57,9 +75,20 @@ pub struct Track {
     /// Set with [`ShowConfig::set_color`], which validates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Record (default) or play (FR-31). Set with [`ShowConfig::set_mode`].
+    #[serde(default, skip_serializing_if = "TrackMode::is_record")]
+    pub mode: TrackMode,
+    /// Play tracks: segments cannot be changed by hand (FR-31).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
 }
 
 impl Track {
+    /// Whether this is a play track (FR-31).
+    pub fn is_play(&self) -> bool {
+        self.mode == TrackMode::Play
+    }
+
     /// Whether the track's channel exists on a device with `device_channels`
     /// channels (FR-22).
     pub fn is_available(&self, device_channels: u32) -> bool {
@@ -100,7 +129,20 @@ pub struct ShowConfig {
     /// The setlist (FR-29, v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setlist: Option<Setlist>,
+    /// Audio files on play tracks (FR-31, v2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    segments: Vec<Segment>,
+    /// Shifts play tracks in playback only, in ms (FR-31, v2).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub play_offset_ms: i32,
 }
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+/// Largest play offset, in ms either way.
+pub const MAX_PLAY_OFFSET_MS: i32 = 2000;
 
 /// Default name for the track at 1-based `position` in a show with `count`
 /// tracks: `Track-01`, or `Track-001` when the show has more than 99 tracks.
@@ -129,6 +171,8 @@ impl ShowConfig {
             auto_markers: None,
             console: None,
             setlist: None,
+            segments: Vec::new(),
+            play_offset_ms: 0,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -244,6 +288,9 @@ impl ShowConfig {
     /// device (offline setup), arming is allowed.
     pub fn set_armed(&mut self, id: u32, armed: bool, device_channels: Option<u32>) -> Result<()> {
         let track = self.track_mut(id)?;
+        if armed && track.is_play() {
+            return Err(CoreError::PlayTrack(id));
+        }
         if let (true, Some(dc)) = (armed, device_channels) {
             if !track.is_available(dc) {
                 return Err(CoreError::TrackUnavailable {
@@ -261,7 +308,7 @@ impl ShowConfig {
     /// Unavailable tracks are left as they are (FR-22).
     pub fn arm_all(&mut self, device_channels: Option<u32>) {
         for t in &mut self.tracks {
-            if device_channels.is_none_or(|dc| t.is_available(dc)) {
+            if !t.is_play() && device_channels.is_none_or(|dc| t.is_available(dc)) {
                 t.armed = true;
             }
         }
@@ -299,8 +346,156 @@ impl ShowConfig {
     pub fn recordable_tracks(&self, device_channels: u32) -> Vec<&Track> {
         self.tracks
             .iter()
-            .filter(|t| t.armed && t.is_available(device_channels))
+            .filter(|t| t.armed && !t.is_play() && t.is_available(device_channels))
             .collect()
+    }
+
+    /// Play tracks that play on a device with `output_channels` outputs
+    /// (FR-31, FR-22).
+    pub fn play_tracks(&self, output_channels: u32) -> Vec<&Track> {
+        self.tracks
+            .iter()
+            .filter(|t| t.is_play() && t.is_available(output_channels))
+            .collect()
+    }
+
+    /// Whether the show has any play track.
+    pub fn has_play_tracks(&self) -> bool {
+        self.tracks.iter().any(Track::is_play)
+    }
+
+    /// Sets a track's mode (FR-31). A play track is disarmed; its segments
+    /// stay with it (and are unplaced while it records).
+    pub fn set_mode(&mut self, id: u32, mode: TrackMode) -> Result<()> {
+        let t = self.track_mut(id)?;
+        t.mode = mode;
+        if mode == TrackMode::Play {
+            t.armed = false;
+        } else {
+            t.locked = false;
+        }
+        Ok(())
+    }
+
+    /// Locks or unlocks a play track's segments (FR-31).
+    pub fn set_locked(&mut self, id: u32, locked: bool) -> Result<()> {
+        let t = self.track_mut(id)?;
+        if !t.is_play() {
+            return Err(CoreError::NotPlayTrack(id));
+        }
+        t.locked = locked;
+        Ok(())
+    }
+
+    /// The segments, in the order they were added.
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// A segment by ID.
+    pub fn segment(&self, id: u32) -> Option<&Segment> {
+        self.segments.iter().find(|s| s.id == id)
+    }
+
+    /// Why a segment cannot play, if it cannot (it is kept, FR-31).
+    pub fn unplaced(&self, s: &Segment) -> Option<Unplaced> {
+        match self.track(s.track_id) {
+            None => return Some(Unplaced::NoTrack),
+            Some(t) if !t.is_play() => return Some(Unplaced::NotPlayTrack),
+            Some(_) => {}
+        }
+        match s.anchor.song() {
+            Some(song) if self.setlist.as_ref().and_then(|l| l.song(song)).is_none() => {
+                Some(Unplaced::NoSong)
+            }
+            _ => None,
+        }
+    }
+
+    /// Fails unless `track_id` is an unlocked play track.
+    fn check_editable(&self, track_id: u32) -> Result<()> {
+        let t = self
+            .track(track_id)
+            .ok_or(CoreError::UnknownTrack(track_id))?;
+        if !t.is_play() {
+            return Err(CoreError::NotPlayTrack(track_id));
+        }
+        if t.locked {
+            return Err(CoreError::TrackLocked(track_id));
+        }
+        Ok(())
+    }
+
+    /// Adds a segment for media `file` (relative to the show folder) on an
+    /// unlocked play track. Returns its ID.
+    pub fn add_segment(&mut self, track_id: u32, file: &str, anchor: Anchor) -> Result<u32> {
+        self.check_editable(track_id)?;
+        let id = self.segments.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        self.segments.push(Segment {
+            id,
+            track_id,
+            file: file.replace('\\', "/"),
+            anchor: anchor.repaired(),
+        });
+        Ok(id)
+    }
+
+    /// Sets a segment's anchor: moves, nudges or re-ties it. Refused on a
+    /// locked play track.
+    pub fn set_anchor(&mut self, id: u32, anchor: Anchor) -> Result<()> {
+        let track = self
+            .segment(id)
+            .ok_or(CoreError::UnknownSegment(id))?
+            .track_id;
+        self.check_editable(track)?;
+        if let Some(s) = self.segments.iter_mut().find(|s| s.id == id) {
+            s.anchor = anchor.repaired();
+        }
+        Ok(())
+    }
+
+    /// Moves a segment to another unlocked play track.
+    pub fn set_segment_track(&mut self, id: u32, track_id: u32) -> Result<()> {
+        let from = self
+            .segment(id)
+            .ok_or(CoreError::UnknownSegment(id))?
+            .track_id;
+        self.check_editable(from)?;
+        self.check_editable(track_id)?;
+        if let Some(s) = self.segments.iter_mut().find(|s| s.id == id) {
+            s.track_id = track_id;
+        }
+        Ok(())
+    }
+
+    /// Removes a segment (the media file is kept). Refused on a locked play
+    /// track; an unplaced segment whose track is gone can always go.
+    pub fn remove_segment(&mut self, id: u32) -> Result<()> {
+        let track = self
+            .segment(id)
+            .ok_or(CoreError::UnknownSegment(id))?
+            .track_id;
+        if self.track(track).is_some_and(|t| t.is_play()) {
+            self.check_editable(track)?;
+        }
+        self.segments.retain(|s| s.id != id);
+        Ok(())
+    }
+
+    /// Fixed segments on one track as `(id, time_s)`, sorted by time, for
+    /// the overlap warning (checked with the media lengths).
+    pub fn fixed_segments_on(&self, track_id: u32) -> Vec<(u32, f64)> {
+        let mut v: Vec<(u32, f64)> = self
+            .segments
+            .iter()
+            .filter(|s| s.track_id == track_id)
+            .filter_map(|s| match s.anchor {
+                Anchor::Fixed { time_s } => Some((s.id, time_s)),
+                Anchor::Tied { .. } => None,
+            })
+            .collect();
+        v.sort_by(|a, b| a.1.total_cmp(&b.1));
+        v
     }
 
     /// Checks invariants and repairs empty names (FR-18). Used after loading.
@@ -339,6 +534,28 @@ impl ShowConfig {
         }
         if let Some(s) = &mut self.setlist {
             s.repair();
+        }
+        // Segments: finite anchors, unique IDs (duplicates get new ones).
+        let mut ids = HashSet::new();
+        let mut next = self.segments.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        for s in &mut self.segments {
+            s.anchor = s.anchor.repaired();
+            s.file = s.file.replace('\\', "/");
+            if s.id == 0 || !ids.insert(s.id) {
+                s.id = next;
+                ids.insert(next);
+                next += 1;
+            }
+        }
+        self.play_offset_ms = self
+            .play_offset_ms
+            .clamp(-MAX_PLAY_OFFSET_MS, MAX_PLAY_OFFSET_MS);
+        for t in &mut self.tracks {
+            if t.is_play() {
+                t.armed = false;
+            } else {
+                t.locked = false;
+            }
         }
         Ok(())
     }
@@ -488,6 +705,8 @@ impl ShowConfig {
                 muted: false,
                 solo: false,
                 color: None,
+                mode: TrackMode::Record,
+                locked: false,
             });
         }
     }

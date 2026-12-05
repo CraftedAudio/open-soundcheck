@@ -98,6 +98,22 @@ pub enum CoreError {
     #[error("no free take number")]
     TakeNumbersExhausted,
 
+    /// The track is a play track, which is never armed or recorded (FR-31).
+    #[error("track {0} is a play track: it is not recorded")]
+    PlayTrack(u32),
+
+    /// The track is a record track, which carries no segments (FR-31).
+    #[error("track {0} is not a play track")]
+    NotPlayTrack(u32),
+
+    /// The play track is locked: its segments cannot be changed by hand (FR-31).
+    #[error("the play track is locked; unlock it to change its segments")]
+    TrackLocked(u32),
+
+    /// No segment with this ID.
+    #[error("no segment with id {0}")]
+    UnknownSegment(u32),
+
     /// No free export folder name is left.
     #[error("no free export folder name")]
     ExportNamesExhausted,

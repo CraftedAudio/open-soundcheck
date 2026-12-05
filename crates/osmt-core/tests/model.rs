@@ -577,3 +577,237 @@ fn v1_shows_have_auto_markers_off_and_bad_values_are_repaired() {
     assert_eq!(a.min_sound_s, 0.5);
     assert!(a.mark_ends);
 }
+
+#[test]
+fn v2_play_tracks_segments_and_show_folder_round_trip() {
+    // The SPEC v2 example's play-track parts (Milestone 18).
+    let show_json = r#"{
+  "format": "osmt-show",
+  "version": 2,
+  "name": "MyTour",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [
+    { "id": 1, "name": "Kick In", "channel": 1, "armed": true },
+    { "id": 40, "name": "Stems L", "channel": 41, "armed": false, "mode": "play", "locked": true },
+    { "id": 41, "name": "Click", "channel": 43, "armed": false, "mode": "play" }
+  ],
+  "setlist": { "changeover_s": 30, "songs": [ { "id": 1, "name": "Opener", "target_s": 245 } ] },
+  "segments": [
+    { "id": 1, "track_id": 40, "file": "MyTour Media/Intro Stem.wav",
+      "anchor": { "song": 1, "offset_s": 0.0 } },
+    { "id": 2, "track_id": 40, "file": "MyTour Media/Walk-in.wav",
+      "anchor": { "time_s": 0.0 } }
+  ],
+  "play_offset_ms": 12
+}"#;
+    let show = ShowConfig::from_json(show_json).unwrap();
+    let stems = show.track(40).unwrap();
+    assert!(stems.is_play() && stems.locked);
+    assert_eq!(show.track(41).unwrap().mode, TrackMode::Play);
+    assert!(!show.track(41).unwrap().locked);
+    assert_eq!(show.track(1).unwrap().mode, TrackMode::Record);
+    assert_eq!(show.segments().len(), 2);
+    assert_eq!(
+        show.segment(1).unwrap().anchor,
+        Anchor::Tied {
+            song: 1,
+            offset_s: 0.0
+        }
+    );
+    assert_eq!(
+        show.segment(2).unwrap().anchor,
+        Anchor::Fixed { time_s: 0.0 }
+    );
+    assert_eq!(show.play_offset_ms, 12);
+    let a: Value = serde_json::from_str(show_json).unwrap();
+    let b: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(a, b);
+
+    // Older files and shows without play tracks write none of it.
+    let plain = ShowConfig::new("X", 2).unwrap().to_json().unwrap();
+    for key in [
+        "mode",
+        "locked",
+        "segments",
+        "play_offset_ms",
+        "show_folder",
+    ] {
+        assert!(!plain.contains(key), "{key} in {plain}");
+    }
+
+    let mut session = Session::new(show, None);
+    session.show_folder = Some(ShowFolder {
+        path: PathBuf::from("D:/Shows/MyTour"),
+        relative: Some(PathBuf::from("../../Shows/MyTour")),
+    });
+    let back = Session::from_json(&session.to_json().unwrap()).unwrap();
+    assert_eq!(back.show_folder, session.show_folder);
+    assert_eq!(back, session);
+}
+
+#[test]
+fn play_tracks_are_never_armed_and_locked_tracks_refuse_hand_edits() {
+    let mut show = ShowConfig::new("S", 4).unwrap();
+    show.set_mode(3, TrackMode::Play).unwrap();
+    show.set_mode(4, TrackMode::Play).unwrap();
+    show.arm_all(Some(64));
+    let rec: Vec<u32> = show.recordable_tracks(64).iter().map(|t| t.id).collect();
+    assert_eq!(rec, [1, 2], "play tracks are never recorded");
+    assert!(matches!(
+        show.set_armed(3, true, Some(64)),
+        Err(CoreError::PlayTrack(3))
+    ));
+    // FR-22 for outputs: track 4 is on channel 4.
+    let play: Vec<u32> = show.play_tracks(3).iter().map(|t| t.id).collect();
+    assert_eq!(play, [3]);
+
+    // Segments only on play tracks.
+    assert!(matches!(
+        show.add_segment(1, "M/a.wav", Anchor::Fixed { time_s: 0.0 }),
+        Err(CoreError::NotPlayTrack(1))
+    ));
+    let a = show
+        .add_segment(3, "M\\a.wav", Anchor::Fixed { time_s: 1.0 })
+        .unwrap();
+    assert_eq!(show.segment(a).unwrap().file, "M/a.wav");
+    let b = show
+        .add_segment(
+            3,
+            "M/b.wav",
+            Anchor::Tied {
+                song: 7,
+                offset_s: 0.0,
+            },
+        )
+        .unwrap();
+    // A song not in the setlist: kept, unplaced.
+    assert_eq!(
+        show.unplaced(show.segment(b).unwrap()),
+        Some(Unplaced::NoSong)
+    );
+
+    // Locked: no moves, re-ties, removals or new segments.
+    show.set_locked(3, true).unwrap();
+    for r in [
+        show.set_anchor(a, Anchor::Fixed { time_s: 2.0 }),
+        show.remove_segment(a),
+        show.add_segment(3, "M/c.wav", Anchor::Fixed { time_s: 0.0 })
+            .map(|_| ()),
+        show.set_segment_track(a, 4),
+    ] {
+        assert!(matches!(r, Err(CoreError::TrackLocked(3))), "{r:?}");
+    }
+    assert_eq!(
+        show.segment(a).unwrap().anchor,
+        Anchor::Fixed { time_s: 1.0 }
+    );
+    show.set_locked(3, false).unwrap();
+    show.set_anchor(a, Anchor::Fixed { time_s: 2.5 }).unwrap();
+    assert!(matches!(
+        show.set_locked(1, true),
+        Err(CoreError::NotPlayTrack(1))
+    ));
+
+    // Back to record: its segments stay, unplaced.
+    show.set_mode(3, TrackMode::Record).unwrap();
+    assert_eq!(
+        show.unplaced(show.segment(a).unwrap()),
+        Some(Unplaced::NotPlayTrack)
+    );
+    assert_eq!(show.segments().len(), 2);
+    // A hand-edited file: armed play track and NaN anchors are repaired.
+    let mut v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    v["tracks"][3]["armed"] = json!(true);
+    v["segments"][0]["anchor"] = json!({ "time_s": -4.0 });
+    v["segments"][1]["id"] = v["segments"][0]["id"].clone();
+    let s = ShowConfig::from_json(&v.to_string()).unwrap();
+    assert!(!s.track(4).unwrap().armed);
+    assert_eq!(s.segments()[0].anchor, Anchor::Fixed { time_s: 0.0 });
+    assert_ne!(s.segments()[0].id, s.segments()[1].id);
+}
+
+#[test]
+fn segments_are_placed_from_runs_and_song_starts() {
+    let mut show = ShowConfig::new("S", 2).unwrap();
+    show.sample_rate = 1000;
+    show.set_mode(2, TrackMode::Play).unwrap();
+    let mut setlist = Setlist::default();
+    let song = setlist.add("Opener");
+    show.setlist = Some(setlist);
+    show.add_segment(2, "M/walk.wav", Anchor::Fixed { time_s: 1.0 })
+        .unwrap();
+    show.add_segment(
+        2,
+        "M/stem.wav",
+        Anchor::Tied {
+            song,
+            offset_s: 0.5,
+        },
+    )
+    .unwrap();
+    let mut s = Session::new(show, None);
+    let take = |id, start, len, spliced| Take {
+        id,
+        name: None,
+        started_at: String::new(),
+        start_sample: start,
+        length_samples: len,
+        folder: naming::take_folder_name(id),
+        spliced,
+        files: Vec::new(),
+    };
+    // Record (take 1), splice (take 2), stop; Record again (take 3).
+    s.takes = vec![
+        take(1, 0, 3000, false),
+        take(2, 3000, 2000, true),
+        take(3, 5000, 4000, false),
+    ];
+    assert_eq!(s.run_starts(), [0, 5000]);
+    s.add_marker_with(NewMarker {
+        take: 2,
+        position_samples: 500,
+        name: "Opener".into(),
+        source: MarkerSource::Go,
+        kind: Some(MarkerKind::SongStart),
+        song: Some(song),
+    })
+    .unwrap();
+    let p: Vec<_> = s
+        .placements(8)
+        .into_iter()
+        .map(|p| (p.file, p.at, p.end))
+        .collect();
+    assert_eq!(
+        p,
+        [
+            ("M/walk.wav".to_owned(), 1000, Some(5000)),
+            ("M/stem.wav".to_owned(), 4000, Some(5000)),
+            ("M/walk.wav".to_owned(), 6000, None),
+        ]
+    );
+    // The play track above the device's outputs: nothing plays (FR-22).
+    assert!(s.placements(1).is_empty());
+}
+
+#[test]
+fn show_folder_is_found_by_path_or_relative_to_the_recording() {
+    let root = std::env::temp_dir().join(format!("osmt-showfolder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let shows = root.join("Shows").join("MyTour");
+    let rec = root.join("Rec").join("2026-12-05");
+    std::fs::create_dir_all(&shows).unwrap();
+    std::fs::create_dir_all(&rec).unwrap();
+    let f = ShowFolder::new(&shows, &rec);
+    assert_eq!(f.relative.as_deref(), Some(Path::new("../../Shows/MyTour")));
+    assert_eq!(f.resolve(&rec).as_deref(), Some(shows.as_path()));
+    // Moved together to another disk: the absolute path is gone, the
+    // relative one still works.
+    let moved = ShowFolder {
+        path: root.join("gone"),
+        relative: f.relative.clone(),
+    };
+    assert!(moved.resolve(&rec).is_some());
+    assert!(moved.resolve(&root).is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}
