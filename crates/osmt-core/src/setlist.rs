@@ -257,6 +257,16 @@ impl SetlistCursor {
         song
     }
 
+    /// A given song starts (Go names its song when pressed, FR-31): moves
+    /// on from it. A pick of another song, made after Go was pressed, is
+    /// kept for the song after.
+    pub fn started(&mut self, id: u32) {
+        self.last = Some(id);
+        if self.picked == Some(id) {
+            self.picked = None;
+        }
+    }
+
     /// Picks the next song (`None` goes back to setlist order).
     pub fn pick(&mut self, id: Option<u32>) {
         self.picked = id;
@@ -487,6 +497,16 @@ mod tests {
         assert_eq!(c.start(&s), None, "used up");
         c.pick(Some(2)); // go back for an encore
         assert_eq!(c.start(&s).map(|s| s.id), Some(2));
+        // Go for song 2 pressed, then song 4 picked before its marker is
+        // placed: the pick waits for the song after.
+        c.pick(Some(4));
+        c.started(2);
+        assert_eq!(c.picked(), Some(4));
+        assert_eq!(c.start(&s).map(|s| s.id), Some(4));
+        c.pick(Some(1));
+        c.started(1);
+        assert_eq!(c.picked(), None, "the picked song started");
+        assert_eq!(c.next(&s).map(|s| s.id), Some(2));
         let c = SetlistCursor::after([1, 2]);
         assert_eq!(c.next(&s).map(|s| s.id), Some(3));
         assert_eq!(SetlistCursor::after([99]).next(&s).map(|s| s.id), Some(1));

@@ -198,6 +198,8 @@ enum Command {
         at: u64,
         name: String,
         source: MarkerSource,
+        /// The setlist song a Go starts.
+        song: Option<u32>,
     },
     AutoMarkers(Option<AutoMarkerSettings>),
     NextSong(Option<u32>),
@@ -304,6 +306,20 @@ impl Recorder {
             at: self.input.stats().frames(),
             name: name.into(),
             source,
+            song: None,
+        })
+    }
+
+    /// Go (FR-31): a song start for setlist song `song` at the current
+    /// device frame. The song is fixed now, so a next-song pick made
+    /// before the writer places the marker applies to the song after.
+    /// `name` is used if the song is no longer in the setlist.
+    pub fn start_song(&self, name: impl Into<String>, song: u32) -> Result<()> {
+        self.send(Command::Marker {
+            at: self.input.stats().frames(),
+            name: name.into(),
+            source: MarkerSource::Go,
+            song: Some(song),
         })
     }
 
@@ -404,6 +420,8 @@ struct PendingMarker {
     name: Option<String>,
     source: MarkerSource,
     kind: Option<MarkerKind>,
+    /// The setlist song a Go starts.
+    song: Option<u32>,
 }
 
 /// A requested stop: the frame to stop at and who is waiting for the session.
@@ -554,7 +572,12 @@ impl Writer {
                     rec.splices.push_back(at);
                 }
             }
-            Command::Marker { at, name, source } => {
+            Command::Marker {
+                at,
+                name,
+                source,
+                song,
+            } => {
                 if let Some(rec) = &mut self.rec {
                     if let Some(auto) = &mut rec.auto {
                         auto.song_started_at(at);
@@ -564,6 +587,7 @@ impl Writer {
                         name: Some(name),
                         source,
                         kind: None,
+                        song,
                     });
                 }
             }
@@ -883,6 +907,7 @@ impl Writer {
                     name: None,
                     source: MarkerSource::Auto,
                     kind: Some(kind),
+                    song: None,
                 });
             }
             if before != after {
@@ -971,7 +996,13 @@ impl Writer {
                     .filter(|m| m.kind == Some(MarkerKind::SongStart))
                     .count();
                 let setlist_song = match rec.session.show.setlist.as_ref() {
-                    Some(setlist) => rec.cursor.start(setlist),
+                    Some(setlist) => match m.song.and_then(|id| setlist.song(id)) {
+                        Some(s) => {
+                            rec.cursor.started(s.id);
+                            Some(s.clone())
+                        }
+                        None => rec.cursor.start(setlist),
+                    },
                     None => None,
                 };
                 let (name, id) = match setlist_song {
