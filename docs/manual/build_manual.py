@@ -775,6 +775,57 @@ def content():
                "<b>Save</b> stores the tapped BPM as the song's BPM (the current song, or "
                "the next one before the first song). On the phone, taps are timed on the "
                "phone itself, so a slow network does not change the result."))
+    h2(s, "Play tracks")
+    s.append(p("A <b>play track</b> sends audio files (stems, a walk-in, a backing "
+               "track) to its channel instead of recording one: to the console, a "
+               "monitor feed or in-ears. Right-click a lane header and choose <b>Make play "
+               "track</b>, or set <i>Mode</i> to <i>Play</i> in the show editor. Its header "
+               "shows a blue <b>P</b> instead of the record button. Play tracks are never "
+               "armed or recorded."))
+    s += bullets([
+        "<b>Add audio.</b> Save the show first: audio files are copied into a "
+        "<i>&lt;show name&gt; Media</i> folder next to the show file, so the show "
+        "folder is complete on its own. Click <b>+ Audio</b> on the lane, or drop a "
+        "file on it (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A). Choose <b>Fixed</b> "
+        "(seconds from the record start) or <b>Tied to</b> a setlist song plus an "
+        "offset, and one channel of the file or a mono mix. The file is converted to "
+        "mono 32-bit float at the show's sample rate in the background (progress in "
+        "the status bar). The original is never changed, and an existing media file "
+        "is never overwritten: a second copy becomes <i>Intro Stem 2.wav</i>.",
+        "<b>While recording</b>, fixed segments play at their time from the moment you "
+        "press Record, on exact samples, every time you record. Splices do not "
+        "interrupt them; stopping the recording stops them. What a play track sends is "
+        "not recorded. In this development version tied segments play in playback, "
+        "at their song's start markers; starting them live on the marker comes in "
+        "the next update.",
+        "<b>On the lane</b>, each segment is drawn as a waveform with its name and "
+        "time. A tied segment whose song has not started yet is hatched at the "
+        "song's planned start. Fixed segments that overlap show a warning: their audio "
+        "is summed, and a sum that clips is limited to full scale and counted "
+        "(<i>Play limited</i> in the transport).",
+        "<b>Moving segments.</b> Drag a segment; the tooltip shows the change, e.g. "
+        "<i>offset +0.120 s (was +0.000 s)</i>. Click one and nudge it with "
+        + key("Left") + " / " + key("Right") + " (10 ms, with " + key("Shift") + " 1 ms). "
+        "Right-click to type the time or offset, tie it to a song, make it fixed, or "
+        "remove it (the media file is kept). Moves change the show; save it to keep "
+        "them.",
+        "<b>Lock.</b> The lock button on a play track's header stops segments from "
+        "being moved, added or removed by hand; tied segments still start on their "
+        "song. While recording, every segment is locked.",
+        "<b>Lining up after a show.</b> Open the recording, unlock the play track, "
+        "play it back with the band and slide the segment until it sits right: "
+        "playback uses the segment's current position at once. Save the show, and "
+        "lock the track again.",
+        "<b>Play offset</b> (show editor, in ms) shifts all play tracks in playback "
+        "only, if the round trip through the console makes them sound early or late "
+        "against the recorded band.",
+        "If the media folder is not found (the show moved), the lanes show a warning "
+        "with <b>Locate media folder…</b>: choose the folder that holds the "
+        "<i>… Media</i> folder.",
+        "<i>Play underruns</i> in the transport counts play-track samples sent as "
+        "silence because the disk fell behind. It should stay 0, and it never "
+        "affects the recording.",
+    ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
                "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
@@ -1007,6 +1058,8 @@ def content():
         [key("Shift") + " + " + key("M"), "Auto-markers on / off"],
         [key("G"), "Go: start the next song of the setlist (while recording)"],
         [key("T"), "Tap tempo"],
+        [key("Left") + " / " + key("Right"), "Nudge the selected play-track segment by "
+         "10 ms (with " + key("Shift") + ": 1 ms)"],
         [key("Home"), "Go to the start"],
         [key("PgUp") + " / " + key("PgDn"), "Previous / next marker"],
         [key("L"), "Loop the selection, or the section between markers; again to stop"],
@@ -1042,6 +1095,10 @@ def content():
         "the same name become <i>Vocal_001.wav</i> and <i>Vocal 2_001.wav</i>.",
         "<i>session.json</i> and <i>.osmt</i> show files are plain JSON. The "
         "<i>Peaks</i> folder only speeds up waveforms and can be deleted.",
+        "Play-track media lives next to the show file in <i>&lt;show name&gt; Media/</i> "
+        "(mono 32-bit float WAVs, with its own <i>Peaks</i> cache). The show refers to "
+        "them by that relative path; <i>session.json</i> notes where the show was, so "
+        "playback finds them.",
     ])
     h2(s, "Disk space per hour")
     s.append(table([
@@ -1075,6 +1132,8 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 osmt-cli console-watch --kind yamaha --address 192.168.1.60
+osmt-cli media-info "Intro Stem.flac"
+osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
 """))
     s += bullets([
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
@@ -1088,6 +1147,11 @@ osmt-cli console-watch --kind yamaha --address 192.168.1.60
         "<i>--name</i> for the folder.",
         "<b>console-watch</b>: prints each scene recall, and when the console drops "
         "off and comes back, until Enter.",
+        "<b>media-convert</b>: converts a file for a play track into the show's media "
+        "folder (<i>--channel N</i> or a mono mix); with <i>--track</i> and <i>--at "
+        "SECONDS</i> or <i>--song ID --offset S</i> it also adds the segment and saves "
+        "the show. <b>record</b> plays the show's play tracks; <b>play</b> plays them "
+        "too.",
         "<b>console-names</b>: reads the channel names and colors from an X32/M32 "
         "(<i>x32</i>), Wing (<i>wing</i>) or Yamaha (<i>yamaha</i>); <i>--csv</i> writes "
         "a list for <i>Import names…</i>.",

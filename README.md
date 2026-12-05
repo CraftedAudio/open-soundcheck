@@ -94,6 +94,7 @@ cargo run -p osmt-app --release
   - Exports run in the background with a progress bar and can be cancelled. Recordings are never modified, and an existing export is never overwritten.
 - **Auto-markers (v0.3, in development):** with *Auto* on in the transport bar (Shift+M), song starts are marked where the level rises after a silence, and song ends back where the silence began. Right-click *Auto* (or *Options → Auto-markers…*) for the threshold, silence length (default 10 s), minimum sound, song ends and which tracks to listen to; the settings are saved in the show (manual chapter 6).
 - **Setlist (v0.3, in development):** *☰ Setlist* under the transport (or *View → Setlist*) holds the songs with target durations (m:ss), BPM, time signature and changeover; paste a list to fill it. While recording, song start markers take the next song's name; **Go** (G) starts the next song at once (a second Go within 2 s is ignored), and you can pick a different next song. The bar under the transport shows the current song, its time against the target, how far ahead or behind the set the show is, and the next song. **Tap** (T) gives a BPM from your taps, compared with the song's; *Save* stores it as the song's BPM (manual chapter 6).
+- **Play tracks (v0.3, in development):** right-click a lane header → *Make play track* (or *Mode* in the show editor). A play track sends audio files to its channel instead of recording: **+ Audio** (or drop a file on the lane) converts WAV, AIFF, FLAC, MP3, Ogg or AAC into the show's `<show> Media` folder and places it at a fixed time from the record start or tied to a setlist song. Fixed segments play on exact samples every time you record; in playback, segments play from their current positions, so you can drag or nudge them (←/→ 10 ms, Shift 1 ms) against the recorded band and save the show. The lock button stops hand edits; while recording everything is locked. Play underruns never affect the recording (manual chapter 6).
 - **Meter bridge view:** one meter per track, labeled with its name and channel. Meters show input levels, or playback levels while playing.
 - **Stop while recording:** hold the Stop button for 1 s, or double-click it.
 - **Hotkeys:**
@@ -101,6 +102,7 @@ cargo run -p osmt-app --release
   - S: splice
   - M: marker; Shift+M: auto-markers on/off
   - G: Go (next song); T: tap tempo
+  - ←/→: nudge the selected play-track segment 10 ms (Shift: 1 ms)
   - Home: start
   - PageUp / PageDown: previous / next marker
   - L: loop the selection, or the section between the markers around the playhead
