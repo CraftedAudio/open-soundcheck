@@ -98,7 +98,9 @@ pub fn scene_marker_name(scene: &str, name: &str) -> String {
 }
 
 /// A background connection to a console that reports scene recalls. It
-/// stops when dropped.
+/// stops when dropped, without waiting (a TCP connect in progress can take
+/// a few seconds to give up; the thread then ends by itself and reports
+/// nothing more). [`stop`](Self::stop) waits for the thread.
 pub struct SceneWatch {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -118,7 +120,7 @@ impl SceneWatch {
         let address = address.to_owned();
         let thread = std::thread::Builder::new()
             .name("osmt-console-watch".into())
-            .spawn(move || run(kind, &address, timing, &flag, Box::new(on_event)))?;
+            .spawn(move || run(kind, &address, timing, flag, Box::new(on_event)))?;
         Ok(SceneWatch {
             stop,
             thread: Some(thread),
@@ -127,10 +129,6 @@ impl SceneWatch {
 
     /// Stops the watch and waits for its thread.
     pub fn stop(mut self) {
-        self.halt();
-    }
-
-    fn halt(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
@@ -140,7 +138,8 @@ impl SceneWatch {
 
 impl Drop for SceneWatch {
     fn drop(&mut self) {
-        self.halt();
+        // Detach: the thread sees the flag at its next check.
+        self.stop.store(true, Ordering::Relaxed);
     }
 }
 
@@ -163,6 +162,7 @@ fn nap(stop: &AtomicBool, d: Duration) {
 /// retry), one report per recall.
 struct Emitter {
     emit: Box<dyn FnMut(WatchEvent) + Send>,
+    stop: Arc<AtomicBool>,
     connected: bool,
     lost_reported: bool,
     last: Option<(String, Instant)>,
@@ -170,7 +170,14 @@ struct Emitter {
 }
 
 impl Emitter {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     fn connected(&mut self, model: Option<String>) {
+        if self.stopped() {
+            return;
+        }
         self.connected = true;
         self.lost_reported = false;
         self.last = None;
@@ -178,6 +185,9 @@ impl Emitter {
     }
 
     fn recalled(&mut self, scene: String, name: String) {
+        if self.stopped() {
+            return;
+        }
         let now = Instant::now();
         if let Some((s, t)) = &self.last {
             if *s == scene && now.duration_since(*t) < self.repeat {
@@ -189,6 +199,9 @@ impl Emitter {
     }
 
     fn lost(&mut self, reason: String) {
+        if self.stopped() {
+            return;
+        }
         if self.connected || !self.lost_reported {
             (self.emit)(WatchEvent::Lost { reason });
         }
@@ -201,11 +214,13 @@ fn run(
     kind: ConsoleKind,
     address: &str,
     t: WatchTiming,
-    stop: &AtomicBool,
+    flag: Arc<AtomicBool>,
     emit: Box<dyn FnMut(WatchEvent) + Send>,
 ) {
+    let stop = &*flag.clone();
     let mut out = Emitter {
         emit,
+        stop: flag,
         connected: false,
         lost_reported: false,
         last: None,
@@ -634,6 +649,7 @@ mod tests {
         let g = got.clone();
         let mut out = Emitter {
             emit: Box::new(move |e| g.lock().map(|mut v| v.push(e)).unwrap_or(())),
+            stop: Arc::new(AtomicBool::new(false)),
             connected: false,
             lost_reported: false,
             last: None,

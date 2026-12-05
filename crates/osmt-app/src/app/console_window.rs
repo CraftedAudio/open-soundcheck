@@ -19,6 +19,7 @@ use osmt_console::{
 };
 
 use super::{parse_color, OsmtApp};
+use crate::controller::ConsoleLink;
 
 const CHANGED: Color32 = Color32::from_rgb(240, 200, 60);
 const WARN: Color32 = Color32::from_rgb(230, 160, 60);
@@ -84,6 +85,9 @@ pub struct ConsoleWindows {
     test_result: Option<Result<String, String>>,
     /// Error of the last console read or file load, for the import window.
     import_error: Option<String>,
+    /// The address being typed; saved when the field loses focus, so the
+    /// scene watch does not reconnect on every keystroke.
+    address_edit: Option<String>,
 }
 
 impl ConsoleWindows {
@@ -249,15 +253,26 @@ impl OsmtApp {
                     });
                 ui.end_row();
                 ui.label("Address");
-                ui.add(
-                    egui::TextEdit::singleline(&mut s.address)
-                        .hint_text("192.168.1.50")
-                        .desired_width(200.0),
-                )
-                .on_hover_text(format!(
-                    "The console's IP address; port {} unless given as address:port.",
-                    s.kind.default_port()
-                ));
+                let edit = self
+                    .console
+                    .address_edit
+                    .get_or_insert_with(|| s.address.clone());
+                let r = ui
+                    .add(
+                        egui::TextEdit::singleline(edit)
+                            .hint_text("192.168.1.50")
+                            .desired_width(200.0),
+                    )
+                    .on_hover_text(format!(
+                        "The console's IP address; port {} unless given as address:port.",
+                        s.kind.default_port()
+                    ));
+                if r.lost_focus() || !r.has_focus() {
+                    s.address = edit.trim().to_owned();
+                    if !r.has_focus() {
+                        self.console.address_edit = None;
+                    }
+                }
                 ui.end_row();
             });
         ui.label(
@@ -271,6 +286,17 @@ impl OsmtApp {
             ui.label(
                 RichText::new("Yamaha: allow external control on the console (port 49280).").weak(),
             );
+        }
+        ui.separator();
+        ui.checkbox(
+            &mut s.markers_on_scene_recall,
+            RichText::new("Markers on scene recall").strong(),
+        )
+        .on_hover_text(
+            "While recording, each scene recalled on the console places a marker named after the scene.",
+        );
+        if s.markers_on_scene_recall {
+            self.console_link_line(ui);
         }
         if s != before {
             self.console.test_result = None;
@@ -306,6 +332,59 @@ impl OsmtApp {
             }
             None => {}
         }
+    }
+
+    /// The scene-recall connection's state, in words.
+    fn console_link_line(&self, ui: &mut Ui) {
+        let (text, color) = match self.ctl.console_link() {
+            ConsoleLink::Off => ("Set the console's address to connect.".to_owned(), WARN),
+            ConsoleLink::Connecting => ("Connecting…".to_owned(), WARN),
+            ConsoleLink::Connected { model } => (
+                format!(
+                    "Connected{}: listening for scene recalls.",
+                    model
+                        .as_deref()
+                        .map(|m| format!(" to {m}"))
+                        .unwrap_or_default()
+                ),
+                OK_GREEN,
+            ),
+            ConsoleLink::Lost { reason } => (format!("Not reachable ({reason}); retrying."), WARN),
+        };
+        ui.label(RichText::new(text).color(color));
+    }
+
+    /// The console item in the status bar while markers on scene recall are
+    /// on. A click opens Options → Console.
+    pub(super) fn console_indicator(&mut self, ui: &mut Ui) {
+        let (text, color, hover) = match self.ctl.console_link() {
+            ConsoleLink::Off => return,
+            ConsoleLink::Connecting => ("Console…", WARN, "Connecting to the console.".to_owned()),
+            ConsoleLink::Connected { model } => (
+                "Console",
+                OK_GREEN,
+                format!(
+                    "Connected{}: scene recalls place markers while recording.",
+                    model
+                        .as_deref()
+                        .map(|m| format!(" to {m}"))
+                        .unwrap_or_default()
+                ),
+            ),
+            ConsoleLink::Lost { reason } => (
+                "Console: lost",
+                Color32::from_rgb(255, 90, 90),
+                format!("Not reachable ({reason}); retrying."),
+            ),
+        };
+        if ui
+            .add(egui::Button::new(RichText::new(text).color(color)).small())
+            .on_hover_text(hover)
+            .clicked()
+        {
+            self.console.settings_open = true;
+        }
+        ui.separator();
     }
 
     /// Progress and Cancel while a read for `purpose` runs.

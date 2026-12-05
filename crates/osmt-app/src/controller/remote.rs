@@ -87,6 +87,12 @@ impl Controller {
         let _ = self.remote.wake.set(Arc::new(wake));
     }
 
+    /// What wakes the window (set by [`set_remote_wake`](Self::set_remote_wake));
+    /// also used for console events.
+    pub(super) fn wake_cell(&self) -> Arc<OnceLock<WakeFn>> {
+        Arc::clone(&self.remote.wake)
+    }
+
     /// The address the remote listens on: all IPv4 interfaces (SPEC), or
     /// loopback in tests. Takes effect at the next start.
     pub fn set_remote_bind(&mut self, ip: IpAddr) {

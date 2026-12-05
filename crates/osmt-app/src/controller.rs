@@ -19,6 +19,7 @@
 mod automark;
 mod console;
 mod remote;
+pub use console::ConsoleLink;
 pub use remote::RemoteState;
 
 use std::path::{Path, PathBuf};
@@ -157,6 +158,7 @@ pub struct Controller {
     input_errors_handled: u64,
     remote: remote::RemoteCtl,
     auto_state: Option<AutoState>,
+    console: console::ConsoleCtl,
 }
 
 impl std::fmt::Debug for Controller {
@@ -240,6 +242,7 @@ impl Controller {
             input_errors_handled: 0,
             remote: remote::RemoteCtl::default(),
             auto_state: None,
+            console: console::ConsoleCtl::default(),
         }
     }
 
@@ -1413,6 +1416,7 @@ impl Controller {
         }
         self.check_disk(now);
         self.remote_tick(now);
+        self.console_tick();
     }
 
     /// The input stream reported errors. A driver reset (e.g. after a change

@@ -944,6 +944,7 @@ impl OsmtApp {
                 ui.separator();
             }
             self.remote_indicator(ui);
+            self.console_indicator(ui);
             match self.ctl.folder() {
                 Some(f) => ui.label(format!("Recording folder: {}", f.root().display())),
                 None => ui.colored_label(

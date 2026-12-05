@@ -11,15 +11,17 @@ use super::OsmtApp;
 
 /// Flag color of auto-markers on the ruler.
 pub const AUTO_MARKER_COLOR: Color32 = Color32::from_rgb(90, 200, 220);
+/// Flag color of console scene-recall markers (FR-28).
+pub const CONSOLE_MARKER_COLOR: Color32 = Color32::from_rgb(190, 140, 255);
 /// Flag color of other markers.
 pub const MARKER_COLOR: Color32 = Color32::from_rgb(240, 200, 60);
 
 /// A marker's ruler color.
 pub fn marker_color(m: &Marker) -> Color32 {
-    if m.source == MarkerSource::Auto {
-        AUTO_MARKER_COLOR
-    } else {
-        MARKER_COLOR
+    match m.source {
+        MarkerSource::Auto => AUTO_MARKER_COLOR,
+        MarkerSource::Console => CONSOLE_MARKER_COLOR,
+        _ => MARKER_COLOR,
     }
 }
 
