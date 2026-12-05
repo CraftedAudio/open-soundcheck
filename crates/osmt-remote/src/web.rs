@@ -201,6 +201,13 @@ struct CommandBody {
     name: Option<String>,
     #[serde(default)]
     confirm: bool,
+    /// `next_song`: setlist number (1-based), or null for the song after
+    /// the last one started.
+    #[serde(default)]
+    song: Option<u32>,
+    /// `tap`: the BPM tapped on the phone.
+    #[serde(default)]
+    bpm: Option<f64>,
 }
 
 /// JSON body of an error answer.
@@ -213,7 +220,7 @@ struct ErrorBody<'a> {
 }
 
 /// Command names of the API, for [`command_from`].
-pub const COMMAND_NAMES: [&str; 13] = [
+pub const COMMAND_NAMES: [&str; 16] = [
     "play",
     "pause",
     "toggle",
@@ -227,6 +234,9 @@ pub const COMMAND_NAMES: [&str; 13] = [
     "stop_recording",
     "automark_on",
     "automark_off",
+    "go",
+    "next_song",
+    "tap",
 ];
 
 /// Maps an API command to a [`RemoteCommand`]. `Err` has the error code and
@@ -252,6 +262,12 @@ fn command_from(
         "splice" => C::Splice,
         "automark_on" => C::AutoMarkers(true),
         "automark_off" => C::AutoMarkers(false),
+        "go" => C::Go,
+        "next_song" => C::NextSong(body.song.filter(|&n| n >= 1)),
+        "tap" => match body.bpm {
+            Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::TappedBpm(bpm),
+            _ => return Err(("bpm", "Tap needs a BPM")),
+        },
         "stop_recording" if body.confirm => C::StopRecording,
         "stop_recording" => return Err(("confirm", "Hold Stop for 1 second to stop recording")),
         _ => return Err(("command", "Unknown command")),
@@ -449,6 +465,8 @@ mod tests {
                 command: name.into(),
                 name: None,
                 confirm: true,
+                song: None,
+                bpm: Some(120.0),
             };
             assert!(command_from(body).is_ok(), "{name}");
         }

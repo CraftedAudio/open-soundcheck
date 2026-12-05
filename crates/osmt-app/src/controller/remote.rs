@@ -15,7 +15,8 @@ use crossbeam_channel::{unbounded, Receiver};
 use osmt_core::MarkerSource;
 use osmt_remote::{
     generate_pin, valid_pin, MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage,
-    RemoteRequest, RemoteStatus, StatusBoard, TransportMode, WakeFn, WebConfig, WebServer,
+    RemoteRequest, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WakeFn, WebConfig,
+    WebServer,
 };
 
 use super::{msg, AppResult, Controller, Mode};
@@ -256,6 +257,8 @@ impl Controller {
             }
         };
         let label = command_label(&req.command);
+        // Taps come several a second: not logged one by one.
+        let quiet = matches!(req.command, C::Tap | C::TappedBpm(_));
         let result = match req.command {
             C::Play => not_recording().and_then(|()| self.play()),
             C::Pause => not_recording().map(|()| self.pause()),
@@ -273,8 +276,16 @@ impl Controller {
                 self.set_auto_markers_on(on);
                 Ok(())
             }
+            C::Go => self.go().map(|_| ()),
+            C::NextSong(n) => self.pick_next_song_number(n),
+            C::Tap => {
+                self.tap();
+                Ok(())
+            }
+            C::TappedBpm(bpm) => self.set_tapped_bpm(bpm),
         };
         match result {
+            Ok(()) if quiet => {}
             Ok(()) => self.info(format!("Remote ({}): {label}.", req.from)),
             Err(e) => {
                 let why = lower_first(&e.to_string());
@@ -342,9 +353,47 @@ impl Controller {
             dropouts: self.dropout_frames,
             looping: self.loop_range.is_some(),
             auto_markers: self.auto_markers_on(),
+            setlist: self.setlist_status(),
             show: self.show.name.clone(),
             markers,
             message: self.remote.note.as_ref().map(|(m, _)| m.clone()),
+        }
+    }
+}
+
+impl Controller {
+    /// The setlist and pacing as remotes see them (FR-29, FR-30).
+    pub fn setlist_status(&self) -> SetlistStatus {
+        let Some(setlist) = self.setlist() else {
+            return SetlistStatus {
+                tapped_bpm: self.tapped_bpm(),
+                ..SetlistStatus::default()
+            };
+        };
+        let pace = self.pacing();
+        let current = self.current_song();
+        let next = self.next_song();
+        let ahead = pace.as_ref().and_then(|p| p.ahead_s);
+        SetlistStatus {
+            songs: setlist.songs.iter().map(|s| s.name.clone()).collect(),
+            current: current.map(|s| s.name.clone()),
+            next: next.map(|s| s.name.clone()),
+            next_number: next
+                .and_then(|s| setlist.position(s.id))
+                .map(|i| i as u32 + 1),
+            next_picked: self.picked_song().is_some(),
+            waiting_for_go: self.waiting_for_go(),
+            song_time: pace
+                .as_ref()
+                .filter(|p| p.current.is_some())
+                .map(|p| p.elapsed_s),
+            song_target: current.and_then(|s| s.target_s).map(f64::from),
+            ahead,
+            pacing: ahead
+                .map(osmt_core::setlist::ahead_text)
+                .unwrap_or_default(),
+            bpm: self.tap_song().and_then(|s| s.bpm),
+            tapped_bpm: self.tapped_bpm(),
         }
     }
 }
@@ -377,6 +426,11 @@ fn command_label(c: &RemoteCommand) -> String {
         C::StopRecording => "Stop recording".into(),
         C::AutoMarkers(true) => "Auto-markers on".into(),
         C::AutoMarkers(false) => "Auto-markers off".into(),
+        C::Go => "Go".into(),
+        C::NextSong(None) => "Next song: in order".into(),
+        C::NextSong(Some(n)) => format!("Next song: {n}"),
+        C::Tap => "Tap".into(),
+        C::TappedBpm(bpm) => format!("Tapped {bpm:.1} BPM"),
     }
 }
 

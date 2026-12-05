@@ -14,6 +14,9 @@
 //! | `/osmt/record`, `/osmt/splice` | record, splice |
 //! | `/osmt/record/stop 1` | stop recording (needs the `1`) |
 //! | `/osmt/automark/on`, `/osmt/automark/off` | auto-markers on / off (FR-27) |
+//! | `/osmt/go` | Go: start the next song (FR-31) |
+//! | `/osmt/song/next` (int, 1-based) | choose the next song (FR-29) |
+//! | `/osmt/tap` | one tap of tap tempo, timed on arrival (FR-30) |
 //! | `/osmt/status`, `/osmt/subscribe` | one status reply / updates for a while |
 //!
 //! Many OSC buttons send `1` when pressed and `0` when released, so a
@@ -76,7 +79,7 @@ impl Default for OscConfig {
 }
 
 /// What one OSC message asks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum OscAction {
     /// A command for the app.
     Command(RemoteCommand),
@@ -118,6 +121,14 @@ pub fn parse_message(msg: &OscMessage) -> OscAction {
         "/osmt/splice" => C::Splice,
         "/osmt/automark/on" => C::AutoMarkers(true),
         "/osmt/automark/off" => C::AutoMarkers(false),
+        "/osmt/go" => C::Go,
+        "/osmt/tap" => C::Tap,
+        "/osmt/song/next" => match args.first().and_then(number) {
+            Some(n) if n >= 1.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => {
+                C::NextSong(Some(n as u32))
+            }
+            _ => return OscAction::Ignore,
+        },
         "/osmt/marker" => C::AddMarker(args.iter().find_map(|a| match a {
             OscType::String(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
             _ => None,
@@ -144,6 +155,7 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
         })
     };
     let markers = &s.markers[..s.markers.len().min(MAX_STATUS_MARKERS)];
+    let sl = &s.setlist;
     let mut content = vec![
         msg("mode", vec![OscType::String(s.mode.as_str().into())]),
         msg("position", vec![OscType::Float(s.position as f32)]),
@@ -160,6 +172,18 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
         msg("loop", vec![OscType::Int(i32::from(s.looping))]),
         msg("automark", vec![OscType::Int(i32::from(s.auto_markers))]),
         msg("show", vec![OscType::String(s.show.clone())]),
+        msg("song", vec![OscType::String(opt_text(&sl.current))]),
+        msg("next", vec![OscType::String(opt_text(&sl.next))]),
+        msg("songtime", vec![opt_float(sl.song_time)]),
+        msg("target", vec![opt_float(sl.song_target)]),
+        msg(
+            "ahead",
+            vec![OscType::Float(sl.ahead.unwrap_or(0.0) as f32)],
+        ),
+        msg("pacing", vec![OscType::String(sl.pacing.clone())]),
+        msg("bpm", vec![opt_float(sl.bpm)]),
+        msg("tap", vec![opt_float(sl.tapped_bpm)]),
+        msg("waitgo", vec![OscType::Int(i32::from(sl.waiting_for_go))]),
         msg(
             "message",
             vec![OscType::String(
@@ -190,6 +214,16 @@ pub fn message_packet(text: &str) -> OscPacket {
         addr: "/osmt/status/message".into(),
         args: vec![OscType::String(text.into())],
     })
+}
+
+/// A text, or "" for none.
+fn opt_text(v: &Option<String>) -> String {
+    v.clone().unwrap_or_default()
+}
+
+/// A float, or -1 for none (times and BPMs are never negative).
+fn opt_float(v: Option<f64>) -> OscType {
+    OscType::Float(v.unwrap_or(-1.0) as f32)
 }
 
 fn int(v: u64) -> i32 {

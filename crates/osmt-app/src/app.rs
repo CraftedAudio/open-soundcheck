@@ -20,6 +20,7 @@
 pub mod automark_window;
 pub mod console_window;
 pub mod remote_window;
+pub mod setlist_window;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -128,6 +129,8 @@ pub struct OsmtApp {
     pub auto_markers_open: bool,
     /// Options → Console and Tracks → Import names (FR-28).
     pub console: console_window::ConsoleWindows,
+    /// View → Setlist (FR-29).
+    pub setlist: setlist_window::SetlistWindow,
 }
 
 impl OsmtApp {
@@ -163,6 +166,7 @@ impl OsmtApp {
             remote_wake_set: false,
             auto_markers_open: false,
             console: console_window::ConsoleWindows::default(),
+            setlist: setlist_window::SetlistWindow::default(),
         }
     }
 
@@ -182,7 +186,10 @@ impl OsmtApp {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::top("device").show(ui, |ui| self.device_bar(ui));
-        egui::Panel::top("transport").show(ui, |ui| self.transport(ui, now));
+        egui::Panel::top("transport").show(ui, |ui| {
+            self.transport(ui, now);
+            self.setlist_bar(ui);
+        });
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         if self.side_panel {
             egui::Panel::right("takes")
@@ -200,6 +207,7 @@ impl OsmtApp {
         self.remote_window(&ctx, now);
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
+        self.setlist_window(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
         self.update_title(&ctx);
@@ -296,6 +304,12 @@ impl OsmtApp {
         }
         if pressed(Key::Escape) {
             self.ctl.set_time_selection(None);
+        }
+        if pressed(Key::G) {
+            self.press_go();
+        }
+        if pressed(Key::T) {
+            self.ctl.tap();
         }
     }
 
@@ -407,6 +421,7 @@ impl OsmtApp {
                 ui.separator();
                 ui.checkbox(&mut self.show_editor, "Show editor");
                 ui.checkbox(&mut self.side_panel, "Takes and markers");
+                ui.checkbox(&mut self.setlist.open, "Setlist");
                 ui.checkbox(&mut self.follow, "Follow playhead");
             });
             ui.menu_button("Tracks", |ui| self.tracks_menu(ui));

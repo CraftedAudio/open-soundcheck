@@ -13,7 +13,7 @@ use crossbeam_channel::{unbounded, Receiver};
 use osmt_remote::osc::STOP_NEEDS_CONFIRM;
 use osmt_remote::{
     MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage, RemoteRequest, RemoteSource,
-    RemoteStatus, StatusBoard, TransportMode,
+    RemoteStatus, SetlistStatus, StatusBoard, TransportMode,
 };
 use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
 
@@ -136,6 +136,8 @@ fn every_address_gives_its_command_from_the_sender() {
         ("/osmt/splice", RemoteCommand::Splice),
         ("/osmt/automark/on", RemoteCommand::AutoMarkers(true)),
         ("/osmt/automark/off", RemoteCommand::AutoMarkers(false)),
+        ("/osmt/go", RemoteCommand::Go),
+        ("/osmt/tap", RemoteCommand::Tap),
     ];
     let n = cases.len();
     for (addr, want) in cases {
@@ -152,9 +154,37 @@ fn every_address_gives_its_command_from_the_sender() {
 }
 
 #[test]
+fn next_song_takes_a_setlist_number() {
+    let r = rig();
+    use OscType::*;
+    r.send(&msg("/osmt/song/next", vec![Int(3)]));
+    assert_eq!(r.next().command, RemoteCommand::NextSong(Some(3)));
+    r.send(&msg("/osmt/song/next", vec![Float(2.0)]));
+    assert_eq!(r.next().command, RemoteCommand::NextSong(Some(2)));
+    // No number, a release (0), a fraction or a negative: nothing.
+    for args in [
+        vec![],
+        vec![Int(0)],
+        vec![Float(2.5)],
+        vec![Int(-1)],
+        vec![String("x".into())],
+    ] {
+        r.send(&msg("/osmt/song/next", args));
+    }
+    r.assert_nothing_before_sentinel();
+}
+
+#[test]
 fn button_releases_are_ignored() {
     let r = rig();
-    for addr in ["/osmt/splice", "/osmt/marker", "/osmt/record", "/osmt/loop"] {
+    for addr in [
+        "/osmt/splice",
+        "/osmt/marker",
+        "/osmt/record",
+        "/osmt/loop",
+        "/osmt/go",
+        "/osmt/tap",
+    ] {
         r.send(&msg(addr, vec![OscType::Float(0.0)]));
         r.send(&msg(addr, vec![OscType::Int(0)]));
     }
@@ -237,6 +267,20 @@ fn status_reply_matches_the_board() {
         dropouts: 2,
         looping: true,
         show: "Riverside Hall".into(),
+        setlist: SetlistStatus {
+            songs: vec!["Opener".into(), "Ballad".into()],
+            current: Some("Opener".into()),
+            next: Some("Ballad".into()),
+            next_number: Some(2),
+            next_picked: false,
+            waiting_for_go: true,
+            song_time: Some(30.0),
+            song_target: Some(245.0),
+            ahead: Some(-80.0),
+            pacing: "1:20 behind".into(),
+            bpm: Some(128.0),
+            tapped_bpm: Some(126.5),
+        },
         markers: vec![
             MarkerStatus {
                 name: "Opener".into(),
@@ -271,6 +315,18 @@ fn status_reply_matches_the_board() {
         arg(&s, "/osmt/status/message"),
         [String("Record refused: arm at least one track.".into())]
     );
+    assert_eq!(arg(&s, "/osmt/status/song"), [String("Opener".into())]);
+    assert_eq!(arg(&s, "/osmt/status/next"), [String("Ballad".into())]);
+    assert_eq!(arg(&s, "/osmt/status/songtime"), [Float(30.0)]);
+    assert_eq!(arg(&s, "/osmt/status/target"), [Float(245.0)]);
+    assert_eq!(arg(&s, "/osmt/status/ahead"), [Float(-80.0)]);
+    assert_eq!(
+        arg(&s, "/osmt/status/pacing"),
+        [String("1:20 behind".into())]
+    );
+    assert_eq!(arg(&s, "/osmt/status/bpm"), [Float(128.0)]);
+    assert_eq!(arg(&s, "/osmt/status/tap"), [Float(126.5)]);
+    assert_eq!(arg(&s, "/osmt/status/waitgo"), [Int(1)]);
     assert_eq!(arg(&s, "/osmt/status/markers"), [Int(2)]);
     let markers: Vec<_> = s
         .iter()
@@ -291,6 +347,9 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/mode"), [String("stopped".into())]);
     assert_eq!(arg(&s, "/osmt/status/take"), [Int(0)]);
     assert_eq!(arg(&s, "/osmt/status/disk"), [Float(-1.0)]);
+    assert_eq!(arg(&s, "/osmt/status/song"), [String("".into())]);
+    assert_eq!(arg(&s, "/osmt/status/target"), [Float(-1.0)]);
+    assert_eq!(arg(&s, "/osmt/status/tap"), [Float(-1.0)]);
     assert_eq!(
         arg(&s, "/osmt/status/message"),
         [String(std::string::String::new())]

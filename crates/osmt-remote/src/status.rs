@@ -49,6 +49,37 @@ pub struct RemoteMessage {
     pub text: String,
 }
 
+/// The setlist as a remote sees it (FR-29, FR-30).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct SetlistStatus {
+    /// Song names in setlist order (setlist number = index + 1); empty
+    /// without a setlist.
+    pub songs: Vec<String>,
+    /// The song under way (the last song started), if any.
+    pub current: Option<String>,
+    /// The song the next song start takes, if any.
+    pub next: Option<String>,
+    /// Setlist number (1-based) of the next song.
+    pub next_number: Option<u32>,
+    /// Whether the next song was picked rather than following on.
+    pub next_picked: bool,
+    /// Whether the next song waits for Go (it does not start by itself
+    /// from an auto-marker).
+    pub waiting_for_go: bool,
+    /// Time in the current song, in seconds.
+    pub song_time: Option<f64>,
+    /// The current song's target duration, in seconds.
+    pub song_target: Option<f64>,
+    /// Ahead (positive) or behind (negative) the set, in seconds.
+    pub ahead: Option<f64>,
+    /// The same as text, e.g. "1:20 behind"; empty when unknown.
+    pub pacing: String,
+    /// The current song's BPM (else the next song's, before the first song).
+    pub bpm: Option<f64>,
+    /// The last tapped BPM (tap tempo).
+    pub tapped_bpm: Option<f64>,
+}
+
 /// Snapshot of the app's state for remotes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct RemoteStatus {
@@ -68,6 +99,8 @@ pub struct RemoteStatus {
     pub looping: bool,
     /// Whether auto-markers are on (FR-27).
     pub auto_markers: bool,
+    /// Setlist and pacing (FR-29, FR-30).
+    pub setlist: SetlistStatus,
     /// Name of the open show.
     pub show: String,
     /// Markers on the timeline, in time order.

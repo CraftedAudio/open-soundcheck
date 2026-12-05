@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 
 /// A transport or marker command from a remote. The app runs it through the
 /// same controller methods as its own buttons and hotkeys.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum RemoteCommand {
     /// Start playback.
     Play,
@@ -35,6 +35,18 @@ pub enum RemoteCommand {
     StopRecording,
     /// Switch auto-markers on (`true`) or off (FR-27).
     AutoMarkers(bool),
+    /// Go: start the next setlist song with a marker now (FR-31, FR-29).
+    /// Refused when not recording or at the end of the setlist; a second
+    /// Go within 2 s is ignored.
+    Go,
+    /// Choose the next song by its setlist number (1-based), or `None` for
+    /// the song after the last one started (FR-29).
+    NextSong(Option<u32>),
+    /// One tap of tap tempo, timed when it arrives (OSC; FR-30).
+    Tap,
+    /// A BPM tapped and timed on the phone (FR-30): only the result is
+    /// sent, so network delay does not change it.
+    TappedBpm(f64),
 }
 
 /// Where a remote command came from, for the app's log.
@@ -56,7 +68,7 @@ impl fmt::Display for RemoteSource {
 }
 
 /// A command and its sender, as delivered to the app.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RemoteRequest {
     /// What to do.
     pub command: RemoteCommand,

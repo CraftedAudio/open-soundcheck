@@ -15,7 +15,7 @@ use crossbeam_channel::{unbounded, Receiver};
 use osmt_remote::web::{COMMAND_NAMES, PAGE, PIN_HEADER};
 use osmt_remote::{
     MarkerStatus, RemoteCommand, RemoteError, RemoteMessage, RemoteRequest, RemoteSource,
-    RemoteStatus, StatusBoard, TransportMode, WebConfig, WebServer,
+    RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WebConfig, WebServer,
 };
 use serde_json::{json, Value};
 
@@ -179,6 +179,20 @@ fn status_json_matches_the_board() {
         looping: true,
         auto_markers: true,
         show: "Riverside Hall".into(),
+        setlist: SetlistStatus {
+            songs: vec!["Opener".into(), "Ballad".into()],
+            current: Some("Ballad".into()),
+            next: None,
+            next_number: None,
+            next_picked: false,
+            waiting_for_go: false,
+            song_time: Some(12.5),
+            song_target: None,
+            ahead: Some(45.0),
+            pacing: "0:45 ahead".into(),
+            bpm: None,
+            tapped_bpm: Some(120.0),
+        },
         markers: vec![MarkerStatus {
             name: "Ballad".into(),
             time: 106.0,
@@ -207,6 +221,20 @@ fn status_json_matches_the_board() {
             "looping": true,
             "auto_markers": true,
             "show": "Riverside Hall",
+            "setlist": {
+                "songs": ["Opener", "Ballad"],
+                "current": "Ballad",
+                "next": null,
+                "next_number": null,
+                "next_picked": false,
+                "waiting_for_go": false,
+                "song_time": 12.5,
+                "song_target": null,
+                "ahead": 45.0,
+                "pacing": "0:45 ahead",
+                "bpm": null,
+                "tapped_bpm": 120.0,
+            },
             "markers": [{"name": "Ballad", "time": 106.0}],
             "message": {"id": 3, "text": "Splice refused: not recording."},
         })
@@ -279,6 +307,24 @@ fn every_command_arrives_from_the_phone() {
             json!({"command": "automark_off"}),
             RemoteCommand::AutoMarkers(false),
         ),
+        (json!({"command": "go"}), RemoteCommand::Go),
+        (
+            json!({"command": "next_song", "song": 3}),
+            RemoteCommand::NextSong(Some(3)),
+        ),
+        (
+            json!({"command": "next_song", "song": null}),
+            RemoteCommand::NextSong(None),
+        ),
+        (
+            json!({"command": "next_song"}),
+            RemoteCommand::NextSong(None),
+        ),
+        // The phone times the taps itself and sends only the BPM (FR-30).
+        (
+            json!({"command": "tap", "bpm": 126.5}),
+            RemoteCommand::TappedBpm(126.5),
+        ),
     ];
     let n = cases.len();
     for (body, want) in cases {
@@ -289,7 +335,7 @@ fn every_command_arrives_from_the_phone() {
         assert_eq!(got.from, RemoteSource::Web(a.me));
     }
     assert_eq!(r.wakes.load(Ordering::SeqCst), n);
-    assert_eq!(COMMAND_NAMES.len(), 13);
+    assert_eq!(COMMAND_NAMES.len(), 16);
 }
 
 #[test]
@@ -311,6 +357,9 @@ fn every_command_the_page_sends_is_accepted() {
         "marker",
         "automark_on",
         "automark_off",
+        "go",
+        "next_song",
+        "tap",
     ] {
         assert!(used.contains(&want), "the page never sends {want}");
     }
@@ -320,7 +369,8 @@ fn every_command_the_page_sends_is_accepted() {
             COMMAND_NAMES.contains(&name),
             "the API does not know {name}"
         );
-        let a = r.command(json!({"command": name, "confirm": true}), Some(PIN));
+        let body = json!({"command": name, "confirm": true, "bpm": 120.0});
+        let a = r.command(body, Some(PIN));
         assert_eq!(a.code, 204, "{name}");
     }
 }
@@ -351,6 +401,15 @@ fn bad_requests_send_no_command() {
     assert_eq!(unknown.json()["error"], "command");
     let no_command = r.command(json!({"name": "x"}), Some(PIN));
     assert_eq!(no_command.code, 400);
+    for body in [
+        json!({"command": "tap"}),
+        json!({"command": "tap", "bpm": 0}),
+        json!({"command": "tap", "bpm": -90}),
+        json!({"command": "tap", "bpm": "fast"}),
+    ] {
+        let a = r.command(body.clone(), Some(PIN));
+        assert_eq!(a.code, 400, "{body}");
+    }
     let big = format!(
         "{{\"command\": \"marker\", \"name\": \"{}\"}}",
         "x".repeat(5000)

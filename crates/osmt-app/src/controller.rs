@@ -19,8 +19,10 @@
 mod automark;
 mod console;
 mod remote;
+mod setlist;
 pub use console::ConsoleLink;
 pub use remote::RemoteState;
+pub use setlist::{GoResult, GO_GUARD};
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -158,8 +160,7 @@ pub struct Controller {
     input_errors_handled: u64,
     remote: remote::RemoteCtl,
     auto_state: Option<AutoState>,
-    /// The next setlist song, as the writer reports it (FR-29).
-    next_song: Option<u32>,
+    set: setlist::SetlistCtl,
     console: console::ConsoleCtl,
 }
 
@@ -244,7 +245,7 @@ impl Controller {
             input_errors_handled: 0,
             remote: remote::RemoteCtl::default(),
             auto_state: None,
-            next_song: None,
+            set: setlist::SetlistCtl::default(),
             console: console::ConsoleCtl::default(),
         }
     }
@@ -785,6 +786,7 @@ impl Controller {
             start_pos,
             started: Instant::now(),
         });
+        self.on_record_started();
         self.info(format!("Recording take {}.", naming::take_label(take)));
         Ok(take)
     }
@@ -1518,12 +1520,13 @@ impl Controller {
                         };
                         self.info(format!("Auto-marker: {what} \"{}\".", m.name));
                     }
+                    self.on_marker_added(m.kind);
                     if let Some(s) = &mut self.session {
                         s.markers.push(m);
                     }
                 }
                 RecorderEvent::AutoMarkers(state) => self.auto_state = state,
-                RecorderEvent::NextSong(next) => self.next_song = next,
+                RecorderEvent::NextSong(next) => self.set.writer_next = next,
                 RecorderEvent::Dropout { frames } => {
                     self.dropout_frames += frames;
                     self.error(format!(
