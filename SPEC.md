@@ -257,7 +257,7 @@ Playback maps files to tracks by `track_id`, then routes each track to its **cur
 
 Both files carry a required `version`; the loader refuses versions newer than it knows and migrates older ones.
 
-**Version 2 (v0.3).** Both files move to `"version": 2` in v0.3, so v0.1/v0.2 refuse them rather than silently dropping the new settings on save. Version 1 files load and migrate with every new field at its default (no setlist, every track in record mode, auto-markers off, markers with source "manual"). A v1 file is only rewritten as v2 when it is saved. The v2 fields may still change until v0.3 is released.
+**Version 2 (v0.3).** Both files move to `"version": 2` in v0.3, so v0.1/v0.2 refuse them rather than silently dropping the new settings on save. Version 1 files load and migrate with every new field at its default (no setlist, every track in record mode, auto-markers off, markers with source "manual"). A v1 file is only rewritten as v2 when it is saved. Version 2 is fixed as released in v0.3.0: a later change that older 0.3 versions could not read safely needs a new format version.
 
 Show config v2 adds (all optional except where noted):
 

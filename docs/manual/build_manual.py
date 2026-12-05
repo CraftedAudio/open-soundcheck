@@ -434,15 +434,32 @@ def content():
         "track, sample-exact, ready for a mix or for the artist.",
         "Built not to lose audio: file headers are updated every 5 seconds, the session "
         "is autosaved every 10 seconds, and after a crash the recording is recovered.",
+        "A setlist with <b>Go</b>: song markers named in order, and how far ahead or "
+        "behind the set the show is running. Tap tempo in the app and on the phone.",
+        "Backing tracks and a click on <b>play tracks</b>, sent to the console while "
+        "everything else records, started on each song's marker.",
         "Remote control from a phone or an OSC controller: transport, markers, record "
         "and splice from the stage or the monitor desk.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
     ])
+    h2(s, "New in version 0.3")
+    s += bullets([
+        "<b>Auto-markers</b> mark song starts and ends by level (chapter 6).",
+        "<b>Setlist, Go and pacing</b>, with tap tempo (chapter 8).",
+        "<b>Play tracks</b> for backing tracks, and a <b>click</b> that follows each "
+        "song's tempo (chapter 9).",
+        "<b>Console connection</b>: track names and colors, and markers on scene "
+        "recalls (chapter 10).",
+        "Show files and recording folders saved by 0.3 use format version 2. Version "
+        "0.3 opens older files; versions 0.1 and 0.2 cannot open files saved by 0.3.",
+    ])
     h2(s, "About this manual")
     s.append(p("Chapter 3 tours the window; chapter 4 explains the few ideas the app is "
-               "built on (shows, recording folders, takes). Chapters 5 to 10 follow a "
-               "typical day: set up, line check, record the show, then the virtual "
-               "soundcheck and exporting songs. The rest is reference."))
+               "built on (shows, recording folders, takes). Chapters 5 to 7 follow a "
+               "typical day: set up, record the show, line check. Chapters 8 to 10 add "
+               "the setlist, backing tracks and click, and the console connection; "
+               "chapters 11 to 13 cover the virtual soundcheck and exporting songs, and "
+               "chapter 14 the remote. The rest is reference."))
     s.append(note("The screenshots were made with the app's built-in <b>Fake</b> test "
                   "device playing a synthesized 18-track band, so the device bar reads "
                   "<i>Fake</i> where yours shows your interface or Dante Virtual "
@@ -463,7 +480,7 @@ def content():
     s.append(p("Record to a fast internal or USB 3 SSD with plenty of free space. One "
                "track at 48 kHz, 24-bit uses about 0.52 GB per hour, so 32 tracks need "
                "about 17 GB per hour and 64 tracks about 33 GB per hour (see "
-               "chapter 13)."))
+               "chapter 16)."))
     h2(s, "Install")
     s.append(Paragraph("Windows", ST["h3"]))
     s += steps([
@@ -487,7 +504,7 @@ def content():
         "<i>audio</i> group).",
     ])
     s.append(p("Each package also contains <b>osmt-cli</b>, the command-line tool "
-               "(chapter 14), this manual, and the license files. The manual opens from "
+               "(chapter 17), this manual, and the license files. The manual opens from "
                "<b>Help → User manual (PDF)</b>."))
 
     # 3 ----------------------------------------------------------------
@@ -604,39 +621,12 @@ def content():
         "<b>Paste names…</b> takes one name per line, e.g. copied from the console or a "
         "spreadsheet: line 1 names track 1, and so on.",
         "<b>Import names…</b> takes names, colors and channel numbers from the console "
-        "or a CSV file (see <i>Names from the console</i> below).",
+        "or a CSV file (chapter 10).",
         "<b>Format</b>: 24-bit PCM (the default) or 32-bit float.",
         "Lowering the track count removes tracks from the end, after asking. Existing "
         "names and channels never change when you add tracks.",
         "Save with <i>File → Save show</i> (or <i>Save show as…</i>). The title bar shows "
         "* while there are unsaved changes.",
-    ])
-    h2(s, "Names from the console")
-    s.append(p("<i>Tracks → Import names…</i> fills in track names and colors from a CSV "
-               "file, a pasted table, or the console itself. A preview shows each console "
-               "channel, the track it goes to and what changes; nothing changes until you "
-               "click <b>Apply</b>. Importing is locked while recording."))
-    s += bullets([
-        "<b>The console</b>: set it up once under <i>Options → Console…</i>: the console "
-        "type and its IP address, then <b>Test connection</b>. Supported: Behringer "
-        "X32 and Midas M32, Behringer Wing, and Yamaha TF, QL, CL, DM3 and DM7 (allow "
-        "external control on the Yamaha). The app only <i>reads</i>: it sends queries and "
-        "never changes anything on the console. Console support is experimental until "
-        "it has been checked on each model.",
-        "<b>CSV or paste</b>: one row per channel, <i>channel,name,color</i> (color is "
-        "optional), separated by commas, semicolons or tabs, as most consoles and "
-        "spreadsheets export. A first row of headings is skipped; rows that cannot be "
-        "used are listed in the preview. Colors are <i>#RRGGBB</i> or a name such as "
-        "red, blue or light gray.",
-        "<b>Which track</b>: by default console channel 5 goes to the track on channel 5, "
-        "and channel numbers stay. <i>Tracks in order</i> instead gives row 1 to track 1, "
-        "row 2 to track 2…, and each track takes the row's channel number.",
-        "<b>Add tracks</b> adds a track for every console channel that has none, on that "
-        "channel. Existing tracks, lane order and track numbers never change.",
-        "Console colors become the nearest of the 16 track colors. A channel with no "
-        "name or no color on the console leaves the track's name or color as it is "
-        "(untick <i>Keep names where the console has none</i> to reset those names).",
-        "<i>Options → Console</i> is saved in the show.",
     ])
     h2(s, "Arrange the lanes")
     s.append(picture("lane-headers", "Lane headers: drag handle, number, name, channel, "
@@ -682,7 +672,7 @@ def content():
         "Markers can be renamed after the recording, in the takes and markers panel.",
         "<b>Dropouts</b> counts audio frames the computer could not take from the device "
         "in time. It should stay 0. If it does not, the missing frames are filled with "
-        "silence so every track stays in sync; see chapter 15.",
+        "silence so every track stays in sync; see chapter 18.",
         "Quitting while recording asks first, then stops cleanly.",
     ])
     h2(s, "Splice and auto-splice")
@@ -716,25 +706,33 @@ def content():
         "Stage noise or a loud audience between songs can keep the level above the "
         "threshold: raise the threshold, or listen only to close-miked tracks.",
     ])
-    h2(s, "Markers from console scenes")
-    s.append(p("If you recall a scene on the console at each song, the app can mark it for "
-               "you. In <i>Options → Console…</i> set the console and its address, then tick "
-               "<b>Markers on scene recall</b>. While recording, each scene recalled on the "
-               "console places a marker named after the scene (<i>Scene 12</i> if it has no "
-               "name). Console markers are violet on the ruler and tagged <i>console</i> in "
-               "the markers panel."))
+    h2(s, "After a crash")
+    s.append(p("If the app or the computer stopped during a recording, the next start "
+               "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
+               "rebuilds the session from the audio files; nothing is deleted. Opening "
+               "such a folder later recovers it the same way."))
+
+    # 7 ----------------------------------------------------------------
+    chapter(s, 7, "Line check", "Before doors",
+            "The meter bridge shows every track at once, labeled with its name and "
+            "channel, so a missing or clipping input stands out.")
+    s.append(picture("meter-bridge", "Meter bridge during the show. Toms and backing "
+                     "vocals are quiet between fills and choruses."))
     s += bullets([
-        "The connection stays open while the option is on: the status bar shows "
-        "<b>Console</b> in green when connected and <b>Console: lost</b> in red when the "
-        "console cannot be reached. The app keeps trying and reconnects by itself; "
-        "recording is never affected. Click the item to open the Console window.",
-        "When not recording, a recall is only noted in the log.",
-        "Like the name import, the app only listens and asks: it never changes "
-        "anything on the console. Works with X32/M32, Wing and Yamaha TF, QL, CL, DM3 "
-        "and DM7 (experimental until checked on each).",
-        "A scene recall at a song start counts as the start of that song for "
-        "auto-markers.",
+        "Switch with the <b>Meter bridge</b> button (or <i>View</i>).",
+        "Each meter shows the peak level with a hold line, and the level in dBFS below "
+        "it. Clips stay marked until you press <b>Reset clips</b>.",
+        "Unavailable tracks are shown as such, so a track patched above the device's "
+        "channel count is easy to spot.",
+        "Meters show the inputs while idle or recording, and each track's playback level "
+        "while playing.",
     ])
+
+    # 8 ----------------------------------------------------------------
+    chapter(s, 8, "Setlist, Go and pacing", "Show time",
+            "Give the app the night's setlist and it names your song markers, starts "
+            "each song's backing tracks and click, and tells you whether the show is "
+            "running ahead or behind.")
     h2(s, "Setlist and Go")
     s.append(p("A setlist names your song markers and tells you how the show is doing "
                "against the plan. Open it with the <b>Setlist</b> button under the transport, or "
@@ -776,32 +774,11 @@ def content():
                "the next one before the first song); <b>Use for click</b> gives it to the "
                "click from its next beat. On the phone, taps are timed on the phone itself, "
                "so a slow network does not change the result."))
-    h2(s, "Click")
-    s.append(p("The click is a metronome on a play track of your choice (below), for the "
-               "drummer's in-ears or a monitor mix. Open the Setlist window and, under "
-               "<b>Click</b>, choose its <b>Track</b>, the <b>Sound</b> (beep, woodblock, "
-               "cowbell, stick or hi-hat, all made by the app), <b>Accent beat 1</b> (a "
-               "higher, louder first beat of each bar) and the <b>Level</b>. These are saved "
-               "in the show; whether the click is on is not, so a show never starts "
-               "clicking by itself."))
-    s += bullets([
-        "Switch it on and off with the <b>Click</b> button in the Setlist window, "
-        + key("C") + ", the phone or OSC. It plays while recording and while stopped "
-        "(to practise or count the band in by hand), not in playback of a recording: "
-        "playing back switches it off.",
-        "Switched on, it uses the current song's BPM and time signature, else the next "
-        "song's, else the last tempo used, else 120 BPM in 4/4, with beat 1 at once.",
-        "While it is on, every song start (Go, or a marker that starts a song) whose "
-        "song has a BPM sets that tempo and time signature, with <b>beat 1 exactly on "
-        "the marker</b>. A song without a BPM keeps the tempo. An auto-marker is found "
-        "a moment after the song began; the click then joins the song's beat where it "
-        "is now.",
-        "A tempo set by hand (<b>Use for click</b>, the phone's <b>Use tapped "
-        "tempo</b>, or <i>/osmt/tempo</i>) takes over at the next beat and keeps "
-        "counting the bar.",
-        "The click is mixed into its play track on top of any audio there and follows "
-        "the track's mute. There is no count-in.",
-    ])
+
+    # 9 ----------------------------------------------------------------
+    chapter(s, 9, "Backing tracks and click", "Show time",
+            "Play tracks send stems, a walk-in or a click to the console while every "
+            "other track records.")
     h2(s, "Play tracks")
     s.append(p("A <b>play track</b> sends audio files (stems, a walk-in, a backing "
                "track) to its channel instead of recording one: to the console, a "
@@ -860,32 +837,89 @@ def content():
         "silence because the disk fell behind. It should stay 0, and it never "
         "affects the recording.",
         "<b>A click track</b>: make a play track (it may have no audio) and choose it "
-        "under <i>Setlist → Click</i> (see Click above).",
+        "under <i>Setlist → Click</i> (see Click below).",
     ])
-    h2(s, "After a crash")
-    s.append(p("If the app or the computer stopped during a recording, the next start "
-               "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
-               "rebuilds the session from the audio files; nothing is deleted. Opening "
-               "such a folder later recovers it the same way."))
-
-    # 7 ----------------------------------------------------------------
-    chapter(s, 7, "Line check", "Before doors",
-            "The meter bridge shows every track at once, labeled with its name and "
-            "channel, so a missing or clipping input stands out.")
-    s.append(picture("meter-bridge", "Meter bridge during the show. Toms and backing "
-                     "vocals are quiet between fills and choruses."))
+    h2(s, "Click")
+    s.append(p("The click is a metronome on a play track of your choice (above), for the "
+               "drummer's in-ears or a monitor mix. Open the Setlist window and, under "
+               "<b>Click</b>, choose its <b>Track</b>, the <b>Sound</b> (beep, woodblock, "
+               "cowbell, stick or hi-hat, all made by the app), <b>Accent beat 1</b> (a "
+               "higher, louder first beat of each bar) and the <b>Level</b>. These are saved "
+               "in the show; whether the click is on is not, so a show never starts "
+               "clicking by itself."))
     s += bullets([
-        "Switch with the <b>Meter bridge</b> button (or <i>View</i>).",
-        "Each meter shows the peak level with a hold line, and the level in dBFS below "
-        "it. Clips stay marked until you press <b>Reset clips</b>.",
-        "Unavailable tracks are shown as such, so a track patched above the device's "
-        "channel count is easy to spot.",
-        "Meters show the inputs while idle or recording, and each track's playback level "
-        "while playing.",
+        "Switch it on and off with the <b>Click</b> button in the Setlist window, "
+        + key("C") + ", the phone or OSC. It plays while recording and while stopped "
+        "(to practise or count the band in by hand), not in playback of a recording: "
+        "playing back switches it off.",
+        "Switched on, it uses the current song's BPM and time signature, else the next "
+        "song's, else the last tempo used, else 120 BPM in 4/4, with beat 1 at once.",
+        "While it is on, every song start (Go, or a marker that starts a song) whose "
+        "song has a BPM sets that tempo and time signature, with <b>beat 1 exactly on "
+        "the marker</b>. A song without a BPM keeps the tempo. An auto-marker is found "
+        "a moment after the song began; the click then joins the song's beat where it "
+        "is now.",
+        "A tempo set by hand (<b>Use for click</b>, the phone's <b>Use tapped "
+        "tempo</b>, or <i>/osmt/tempo</i>) takes over at the next beat and keeps "
+        "counting the bar.",
+        "The click is mixed into its play track on top of any audio there and follows "
+        "the track's mute. There is no count-in.",
     ])
 
-    # 8 ----------------------------------------------------------------
-    chapter(s, 8, "Virtual soundcheck", "The next day",
+    # 10 ---------------------------------------------------------------
+    chapter(s, 10, "Console connection", "Show time",
+            "Read the track names and colors from the console, and mark each scene "
+            "recall while recording. The app only reads: it never changes anything on "
+            "the console.")
+    h2(s, "Track names from the console")
+    s.append(p("<i>Tracks → Import names…</i> fills in track names and colors from a CSV "
+               "file, a pasted table, or the console itself. A preview shows each console "
+               "channel, the track it goes to and what changes; nothing changes until you "
+               "click <b>Apply</b>. Importing is locked while recording."))
+    s += bullets([
+        "<b>The console</b>: set it up once under <i>Options → Console…</i>: the console "
+        "type and its IP address, then <b>Test connection</b>. Supported: Behringer "
+        "X32 and Midas M32, Behringer Wing, and Yamaha TF, QL, CL, DM3 and DM7 (allow "
+        "external control on the Yamaha). The app only <i>reads</i>: it sends queries and "
+        "never changes anything on the console. Console support is experimental until "
+        "it has been checked on each model.",
+        "<b>CSV or paste</b>: one row per channel, <i>channel,name,color</i> (color is "
+        "optional), separated by commas, semicolons or tabs, as most consoles and "
+        "spreadsheets export. A first row of headings is skipped; rows that cannot be "
+        "used are listed in the preview. Colors are <i>#RRGGBB</i> or a name such as "
+        "red, blue or light gray.",
+        "<b>Which track</b>: by default console channel 5 goes to the track on channel 5, "
+        "and channel numbers stay. <i>Tracks in order</i> instead gives row 1 to track 1, "
+        "row 2 to track 2…, and each track takes the row's channel number.",
+        "<b>Add tracks</b> adds a track for every console channel that has none, on that "
+        "channel. Existing tracks, lane order and track numbers never change.",
+        "Console colors become the nearest of the 16 track colors. A channel with no "
+        "name or no color on the console leaves the track's name or color as it is "
+        "(untick <i>Keep names where the console has none</i> to reset those names).",
+        "<i>Options → Console</i> is saved in the show.",
+    ])
+    h2(s, "Markers from scene recalls")
+    s.append(p("If you recall a scene on the console at each song, the app can mark it for "
+               "you. In <i>Options → Console…</i> set the console and its address, then tick "
+               "<b>Markers on scene recall</b>. While recording, each scene recalled on the "
+               "console places a marker named after the scene (<i>Scene 12</i> if it has no "
+               "name). Console markers are violet on the ruler and tagged <i>console</i> in "
+               "the markers panel."))
+    s += bullets([
+        "The connection stays open while the option is on: the status bar shows "
+        "<b>Console</b> in green when connected and <b>Console: lost</b> in red when the "
+        "console cannot be reached. The app keeps trying and reconnects by itself; "
+        "recording is never affected. Click the item to open the Console window.",
+        "When not recording, a recall is only noted in the log.",
+        "Like the name import, the app only listens and asks: it never changes "
+        "anything on the console. Works with X32/M32, Wing and Yamaha TF, QL, CL, DM3 "
+        "and DM7 (experimental until checked on each).",
+        "A scene recall at a song start counts as the start of that song for "
+        "auto-markers.",
+    ])
+
+    # 11 ---------------------------------------------------------------
+    chapter(s, 11, "Virtual soundcheck", "The next day",
             "Play the show back into the console, channel for channel, and mix with the "
             "band's real performance.")
     s.append(picture("soundcheck", "Playing back with the ballad selected and looping."))
@@ -901,7 +935,7 @@ def content():
         + key("PgUp") + " / " + key("PgDn") + " jump between markers.",
         "Use <b>M</b> and <b>S</b> on the lanes to mute or solo tracks. They act "
         "instantly and only affect playback.",
-        "Loop a song to work on it (chapter 9).",
+        "Loop a song to work on it (chapter 12).",
     ])
     h2(s, "Takes and markers panel")
     s.append(picture("takes-panel", "Takes named after the songs; markers with their "
@@ -916,8 +950,8 @@ def content():
     s.append(note("Output channels above the device's output count cannot play; those "
                   "tracks show N/A, like unavailable inputs."))
 
-    # 9 ----------------------------------------------------------------
-    chapter(s, 9, "Selecting and looping", "Working with songs")
+    # 12 ---------------------------------------------------------------
+    chapter(s, 12, "Selecting and looping", "Working with songs")
     s.append(picture("selection", "A selection from the Ballad marker to the Closer "
                      "marker, looping. The white line is the playhead."))
     s += bullets([
@@ -937,13 +971,13 @@ def content():
                "adjusting the selection moves the loop with it. Loops are seamless and "
                "may span splices."))
 
-    # 10 ---------------------------------------------------------------
-    chapter(s, 10, "Exporting stems", "Working with songs",
+    # 13 ---------------------------------------------------------------
+    chapter(s, 13, "Exporting stems", "Working with songs",
             "Export a song, or every song at once, as a set of stems for a mix, a "
             "release or the artist.")
     h2(s, "Export the selection")
     s += steps([
-        "Select the range (chapter 9), e.g. double-click between two markers.",
+        "Select the range (chapter 12), e.g. double-click between two markers.",
         "Click <b>Export…</b> in the toolbar (or <i>File → Export selection…</i>).",
         "Check the name: it defaults to the marker at the selection start, otherwise "
         "<i>Export 001</i>, <i>Export 002</i>…",
@@ -982,8 +1016,8 @@ def content():
         "folder.",
     ])
 
-    # 11 ---------------------------------------------------------------
-    chapter(s, 11, "Remote control", "From the stage",
+    # 14 ---------------------------------------------------------------
+    chapter(s, 14, "Remote control", "From the stage",
             "Run the transport, drop markers, record and splice from a phone or an OSC "
             "controller, e.g. while you walk the room or stand at the monitor desk.")
     s.append(p("The remote is <b>off</b> until you switch it on, and while it is off the "
@@ -1028,7 +1062,7 @@ def content():
         "<b>Auto-markers</b> switches auto-markers (chapter 6) on and off.",
         "With a setlist, a card shows the song playing, its time against its target, "
         "ahead or behind the set, the BPM and the next song. Pick another next song "
-        "from the list; <b>Go</b> starts the next song (chapter 6); <i>Waiting for Go</i> "
+        "from the list; <b>Go</b> starts the next song (chapter 8); <i>Waiting for Go</i> "
         "means the next song will not start by itself.",
         "<b>Tap</b> works like the app's tap tempo; the phone times the taps and sends "
         "only the BPM. <b>Click</b> switches the click on and off and shows its tempo; "
@@ -1086,8 +1120,8 @@ def content():
         "in use, the status bar shows <i>Remote: error</i>; the app keeps working.",
     ])
 
-    # 12 ---------------------------------------------------------------
-    chapter(s, 12, "Keyboard shortcuts", "Reference")
+    # 15 ---------------------------------------------------------------
+    chapter(s, 15, "Keyboard shortcuts", "Reference")
     s.append(p("Shortcuts work whenever no text field is being edited.", "body", keep=True))
     s.append(table([
         ["Key", "Action"],
@@ -1110,8 +1144,8 @@ def content():
         ["Hold Stop 1 s, or double-click", "Stop recording"],
     ], [2.1 * inch, W - 2.1 * inch]))
 
-    # 13 ---------------------------------------------------------------
-    chapter(s, 13, "Files and formats", "Reference")
+    # 16 ---------------------------------------------------------------
+    chapter(s, 16, "Files and formats", "Reference")
     h2(s, "The recording folder")
     s.append(code("""
 2026-12-05 Riverside Hall/
@@ -1133,7 +1167,8 @@ def content():
         "File names are <i>&lt;track name&gt;_&lt;take&gt;.wav</i>. Characters not allowed "
         "on some systems (/ \\ : * ? \" &lt; &gt; |) become a dash, and two tracks with "
         "the same name become <i>Vocal_001.wav</i> and <i>Vocal 2_001.wav</i>.",
-        "<i>session.json</i> and <i>.osmt</i> show files are plain JSON. The "
+        "<i>session.json</i> and <i>.osmt</i> show files are plain JSON, format "
+        "version 2 since 0.3 (older files open and are saved as version 2). The "
         "<i>Peaks</i> folder only speeds up waveforms and can be deleted.",
         "Play-track media lives next to the show file in <i>&lt;show name&gt; Media/</i> "
         "(mono 32-bit float WAVs, with its own <i>Peaks</i> cache). The show refers to "
@@ -1159,8 +1194,8 @@ def content():
                "macOS under <i>~/Library/Application Support</i>, on Linux under "
                "<i>~/.local/share</i>."))
 
-    # 14 ---------------------------------------------------------------
-    chapter(s, 14, "Command-line tool", "Reference",
+    # 17 ---------------------------------------------------------------
+    chapter(s, 17, "Command-line tool", "Reference",
             "osmt-cli does the same jobs without a window, for scripts, headless "
             "machines and quick checks.")
     s.append(code("""
@@ -1202,8 +1237,8 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<i>osmt-cli help &lt;command&gt;</i> lists all options.",
     ])
 
-    # 15 ---------------------------------------------------------------
-    chapter(s, 15, "Troubleshooting", "Reference")
+    # 18 ---------------------------------------------------------------
+    chapter(s, 18, "Troubleshooting", "Reference")
     rows = [
         ["Problem", "What to do"],
         ["No ASIO device in the list", "Install the interface's ASIO driver and click "
@@ -1248,11 +1283,11 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
          "Change it under <i>Options → Remote control → Ports</i>."],
     ]
     s.append(table(rows, [1.9 * inch, W - 1.9 * inch]))
-    s.append(p("If something else goes wrong, the log (chapter 13) usually says why. "
+    s.append(p("If something else goes wrong, the log (chapter 16) usually says why. "
                "Please report problems at github.com/CraftedAudio/open-soundcheck."))
 
-    # 16 ---------------------------------------------------------------
-    chapter(s, 16, "About", "Reference")
+    # 19 ---------------------------------------------------------------
+    chapter(s, 19, "About", "Reference")
     s.append(picture("about", None, width=3.4 * inch))
     s.append(p(f"<b>Open Soundcheck MT</b> version {VERSION}, by Crafted Audio. "
                "Copyright © Crafted Audio and contributors."))
