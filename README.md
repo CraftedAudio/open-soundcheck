@@ -90,12 +90,13 @@ cargo run -p osmt-app --release
   - *Export…* writes the selection as stems: one mono WAV per track with audio in the range, into a new folder in `Exports/` named after the marker at the start (you can rename it). Files are `<track name>_<export name>.wav`, sample-exact, in the recording's format, with the original position as the BWF time reference, so they line up in a DAW. Markers inside the range are kept.
   - *Export sections…* exports every marker-to-marker section at once, one folder each.
   - Exports run in the background with a progress bar and can be cancelled. Recordings are never modified, and an existing export is never overwritten.
+- **Auto-markers (v0.3, in development):** with *Auto* on in the transport bar (Shift+M), song starts are marked where the level rises after a silence, and song ends back where the silence began. Right-click *Auto* (or *Options → Auto-markers…*) for the threshold, silence length (default 10 s), minimum sound, song ends and which tracks to listen to; the settings are saved in the show (manual chapter 6).
 - **Meter bridge view:** one meter per track, labeled with its name and channel. Meters show input levels, or playback levels while playing.
 - **Stop while recording:** hold the Stop button for 1 s, or double-click it.
 - **Hotkeys:**
   - Space: play/pause
   - S: splice
-  - M: marker
+  - M: marker; Shift+M: auto-markers on/off
   - Home: start
   - PageUp / PageDown: previous / next marker
   - L: loop the selection, or the section between the markers around the playhead
@@ -147,7 +148,7 @@ Run the transport, add markers, record, splice and stop from a phone or an OSC c
 
 1. In the app, choose **Options → Remote control…** and tick **Remote on**. The status bar shows *Remote on*.
 2. Scan the QR code with a phone on the same network. The code includes the 4-digit PIN, so the phone logs in at once. Or open the address shown (e.g. `http://192.168.1.20:8010`) and type the PIN.
-3. For OSC (TouchOSC, Bitfocus Companion, a console), send to UDP port 9010: `/osmt/play`, `/osmt/marker "Chorus"`, `/osmt/record`, `/osmt/splice`, … Stopping a recording needs `/osmt/record/stop 1`; on the phone, hold Stop for 1 second.
+3. For OSC (TouchOSC, Bitfocus Companion, a console), send to UDP port 9010: `/osmt/play`, `/osmt/marker "Chorus"`, `/osmt/record`, `/osmt/splice`, … Stopping a recording needs `/osmt/record/stop 1`; on the phone, hold Stop for 1 second. `/osmt/automark/on` and `/osmt/automark/off` switch auto-markers.
 
 The first time, your OS may ask whether to allow the app on the network. OSC has no PIN, so use the remote only on a network you trust. Every remote action is logged with the sender's address.
 

@@ -425,6 +425,8 @@ def content():
         "file size.",
         "Markers for songs and moments, a waveform lane for every track, track colors "
         "and lane order to group the band the way you think about it.",
+        "Auto-markers: song starts and ends marked by level, so nobody has to watch the "
+        "transport during the show.",
         "A meter bridge for the line check, labeled with each track's name and channel.",
         "Select a song (or any range), loop it, and export it as stems: one file per "
         "track, sample-exact, ready for a mix or for the artist.",
@@ -502,7 +504,7 @@ def content():
          "counter."),
         (4, "Lanes toolbar", "The row above the lanes: arm all, lane selection and color, "
          "zoom, Follow and Snap, the time selection and the export buttons."),
-        (5, "Ruler", "Time, markers (yellow flags) and the time selection. Click to move "
+        (5, "Ruler", "Time, markers (yellow flags; auto-markers in cyan) and the time selection. Click to move "
          "the playhead; drag to select."),
         (6, "Lane headers", "Track number, name, channel, record arm (R), mute (M), "
          "solo (S) and a meter for every track."),
@@ -658,6 +660,30 @@ def content():
                "it between songs or sets to get smaller files. <i>Options</i> can splice "
                "automatically every N minutes or when files reach N GB; it is off by "
                "default and takes effect at the next recording."))
+    h2(s, "Auto-markers")
+    s.append(p("With <b>Auto</b> on (transport bar, or " + key("Shift") + " + " + key("M")
+               + "), the app marks songs by itself while recording. After a silence, the "
+               "point where the level rises gets a <i>Song 1</i>, <i>Song 2</i>… marker; "
+               "when the music stops and the silence lasts long enough, a <i>Song 1 end</i> "
+               "marker goes back to where the silence began. Auto-markers are cyan on the "
+               "ruler and tagged <i>auto</i> in the markers panel; rename them like any "
+               "other marker."))
+    s += bullets([
+        "Right-click <b>Auto</b>, or <i>Options → Auto-markers…</i>, for the settings: "
+        "threshold (default −50 dBFS), how long a silence must be (default 10 seconds), "
+        "the minimum sound that starts a song (0.5 seconds, so a drum hit does not), "
+        "song ends on or off, and which tracks to listen to (all armed tracks, or the "
+        "ones you choose, e.g. the vocals and the overheads).",
+        "A recording that starts in the middle of a song waits for the first silence.",
+        "Pressing " + key("M") + " (or a remote marker) at a song start counts as that "
+        "song's start, so it is not marked twice; its end is still marked.",
+        "An end found after a splice belongs to the take before it. It is saved in the "
+        "session, but not in that take's WAV files, which are already closed.",
+        "The settings are saved in the show. A change while recording restarts the "
+        "detector, which then waits for silence again.",
+        "Stage noise or a loud audience between songs can keep the level above the "
+        "threshold: raise the threshold, or listen only to close-miked tracks.",
+    ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
                "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
@@ -821,6 +847,7 @@ def content():
         "tap does nothing. During playback a tap pauses.",
         "Type a name and tap <b>Add</b> to drop a marker at the playhead, or leave the "
         "name empty for <i>Marker N</i>.",
+        "<b>Auto-markers</b> switches auto-markers (chapter 6) on and off.",
         "When the app refuses a command (no recording folder, nothing armed), the "
         "phone shows why for a few seconds.",
         "<i>Not connected</i> means the phone cannot reach the computer: check the "
@@ -840,6 +867,7 @@ def content():
         ["/osmt/splice", "Splice"],
         ["/osmt/record/stop 1", "Stop recording. Without the 1 it is ignored, and the "
          "sender is told so."],
+        ["/osmt/automark/on, /osmt/automark/off", "Auto-markers on / off"],
         ["/osmt/status", "One status reply"],
         ["/osmt/subscribe", "Status updates for 60 seconds; send it again to renew"],
     ], [2.6 * inch, W - 2.6 * inch]))
@@ -848,7 +876,7 @@ def content():
         "whose only value is 0 is a release and is ignored.",
         "Replies go to the address and port the message came from, as "
         "<i>/osmt/status/...</i> messages: <i>mode</i>, <i>position</i>, <i>take</i>, "
-        "<i>recording</i>, <i>disk</i>, <i>dropouts</i>, <i>loop</i>, <i>show</i>, "
+        "<i>recording</i>, <i>disk</i>, <i>dropouts</i>, <i>loop</i>, <i>automark</i>, <i>show</i>, "
         "<i>message</i> (why a command was refused), <i>markers</i> and one "
         "<i>marker</i> per marker.",
     ])
@@ -873,6 +901,7 @@ def content():
         [key("Space"), "Play / pause"],
         [key("S"), "Splice (while recording)"],
         [key("M"), "Add a marker at the playhead"],
+        [key("Shift") + " + " + key("M"), "Auto-markers on / off"],
         [key("Home"), "Go to the start"],
         [key("PgUp") + " / " + key("PgDn"), "Previous / next marker"],
         [key("L"), "Loop the selection, or the section between markers; again to stop"],
@@ -984,6 +1013,10 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 
          "is on and the phone is on the computer's network (not a guest Wi-Fi). Allow "
          "the app through the firewall: on Windows, <i>Windows Security → Firewall → "
          "Allow an app</i>. Pick the right network in the Remote window."],
+        ["Auto-markers mark too much or nothing", "Too much: raise the threshold or "
+         "the minimum sound, or listen only to close-miked tracks. Nothing: lower the "
+         "threshold, or shorten the silence if the band plays songs back to back. "
+         "Nothing is marked until the first silence after Record."],
         ["<i>Remote: error</i> in the status bar", "Another program uses the port. "
          "Change it under <i>Options → Remote control → Ports</i>."],
     ]
