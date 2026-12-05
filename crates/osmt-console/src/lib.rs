@@ -8,6 +8,8 @@
 //!   The clients only ever send the queries on their fixed lists
 //!   ([`X32Query`], [`WingQuery`], [`YamahaQuery`]); none of them can change
 //!   the console.
+//! - [`SceneWatch`]: a background connection that reports scene recalls
+//!   and reconnects when the console drops off (FR-28, Milestone 16).
 //! - [`ImportPlan`]: the preview of what an import changes in a show, and
 //!   applying it under the track rules (FR-18 to FR-22).
 //!
@@ -21,14 +23,16 @@ mod error;
 mod import;
 mod osc;
 mod read;
+mod watch;
 mod yamaha;
 
 pub use csv::{parse_channel_list, CsvProblem, CsvResult};
 pub use error::ConsoleError;
 pub use import::{ImportOptions, ImportPlan, ImportRow, Mapping};
-pub use osc::{WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS};
+pub use osc::{WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS, X32_SCENES};
 pub use read::{read_channels, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
-pub use yamaha::{yamaha_channel_limit, YamahaQuery, YAMAHA_MAX_CHANNELS};
+pub use watch::{scene_marker_name, SceneWatch, WatchEvent, WatchTiming};
+pub use yamaha::{yamaha_channel_limit, SceneBook, SceneNumber, YamahaQuery, YAMAHA_MAX_CHANNELS};
 
 pub use osmt_core::{ConsoleKind, ConsoleSettings};
 

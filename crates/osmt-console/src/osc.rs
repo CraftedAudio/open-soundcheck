@@ -28,7 +28,11 @@ pub const X32_CHANNELS: u32 = 32;
 /// Input channels on a Wing.
 pub const WING_CHANNELS: u32 = 40;
 
-/// Every message the X32/M32 client can send: queries only (FR-28).
+/// Scenes on an X32/M32 are numbered 0–99.
+pub const X32_SCENES: u32 = 100;
+
+/// Every message the X32/M32 client can send: queries and the change
+/// subscription only (FR-28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum X32Query {
     /// `/info`: model and firmware.
@@ -37,6 +41,10 @@ pub enum X32Query {
     ChannelName(u32),
     /// `/ch/NN/config/color` for channel 1–32.
     ChannelColor(u32),
+    /// `/xremote`: send me changes for 10 s (renewed; scene recalls).
+    XRemote,
+    /// `/-show/showfile/scene/NNN/name` for scene 0–99.
+    SceneName(u32),
 }
 
 impl X32Query {
@@ -46,27 +54,37 @@ impl X32Query {
             X32Query::Info => "/info".to_owned(),
             X32Query::ChannelName(n) => format!("/ch/{n:02}/config/name"),
             X32Query::ChannelColor(n) => format!("/ch/{n:02}/config/color"),
+            X32Query::XRemote => "/xremote".to_owned(),
+            X32Query::SceneName(n) => format!("/-show/showfile/scene/{n:03}/name"),
         }
     }
 
     /// Every query on the list (for checks that nothing else is sent).
     pub fn all() -> Vec<X32Query> {
-        let mut v = vec![X32Query::Info];
+        let mut v = vec![X32Query::Info, X32Query::XRemote];
         for n in 1..=X32_CHANNELS {
             v.push(X32Query::ChannelName(n));
             v.push(X32Query::ChannelColor(n));
         }
+        v.extend((0..X32_SCENES).map(X32Query::SceneName));
         v
     }
 }
 
-/// Every message the Wing client can send: queries only (FR-28).
+/// Every message the Wing client can send: queries and the change
+/// subscription only (FR-28).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WingQuery {
     /// `/ch/N/name` for channel 1–40.
     ChannelName(u32),
     /// `/ch/N/col` for channel 1–40.
     ChannelColor(u32),
+    /// `/*s`: send me changes as OSC (renewed; scene recalls).
+    Subscribe,
+    /// `/$ctl/lib/$actidx`: number of the loaded scene (0: none).
+    ActiveScene,
+    /// `/$ctl/lib/$active`: name of the loaded scene, e.g. `I:SHOW2/scene_1.snap`.
+    ActiveSceneName,
 }
 
 impl WingQuery {
@@ -75,14 +93,24 @@ impl WingQuery {
         match self {
             WingQuery::ChannelName(n) => format!("/ch/{n}/name"),
             WingQuery::ChannelColor(n) => format!("/ch/{n}/col"),
+            WingQuery::Subscribe => "/*s".to_owned(),
+            WingQuery::ActiveScene => "/$ctl/lib/$actidx".to_owned(),
+            WingQuery::ActiveSceneName => "/$ctl/lib/$active".to_owned(),
         }
     }
 
     /// Every query on the list (for checks that nothing else is sent).
     pub fn all() -> Vec<WingQuery> {
-        (1..=WING_CHANNELS)
-            .flat_map(|n| [WingQuery::ChannelName(n), WingQuery::ChannelColor(n)])
-            .collect()
+        let mut v = vec![
+            WingQuery::Subscribe,
+            WingQuery::ActiveScene,
+            WingQuery::ActiveSceneName,
+        ];
+        v.extend(
+            (1..=WING_CHANNELS)
+                .flat_map(|n| [WingQuery::ChannelName(n), WingQuery::ChannelColor(n)]),
+        );
+        v
     }
 }
 
@@ -95,15 +123,43 @@ struct OscLink {
     buf: Vec<u8>,
 }
 
+/// A UDP socket connected to `peer` (only its datagrams are received).
+pub(crate) fn udp_to(peer: SocketAddr) -> Result<UdpSocket, ConsoleError> {
+    let bind: SocketAddr = if peer.is_ipv4() {
+        SocketAddr::from(([0, 0, 0, 0], 0))
+    } else {
+        SocketAddr::from(([0u16; 8], 0))
+    };
+    let sock = UdpSocket::bind(bind)?;
+    sock.connect(peer)?;
+    Ok(sock)
+}
+
+/// An OSC message with `address` and no arguments (a query).
+pub(crate) fn query_bytes(address: &str) -> Result<Vec<u8>, ConsoleError> {
+    let packet = OscPacket::Message(OscMessage {
+        addr: address.to_owned(),
+        args: Vec::new(),
+    });
+    rosc::encoder::encode(&packet)
+        .map_err(|e| ConsoleError::Protocol(format!("cannot encode {address}: {e}")))
+}
+
+/// Every message in `packet` (bundles flattened).
+pub(crate) fn messages(packet: OscPacket, out: &mut Vec<OscMessage>) {
+    match packet {
+        OscPacket::Message(m) => out.push(m),
+        OscPacket::Bundle(b) => {
+            for p in b.content {
+                messages(p, out);
+            }
+        }
+    }
+}
+
 impl OscLink {
     fn open(peer: SocketAddr, timeout: Duration) -> Result<Self, ConsoleError> {
-        let bind: SocketAddr = if peer.is_ipv4() {
-            SocketAddr::from(([0, 0, 0, 0], 0))
-        } else {
-            SocketAddr::from(([0u16; 8], 0))
-        };
-        let sock = UdpSocket::bind(bind)?;
-        sock.connect(peer)?;
+        let sock = udp_to(peer)?;
         Ok(OscLink {
             sock,
             peer,
@@ -115,12 +171,7 @@ impl OscLink {
     /// Sends the query `address` (no arguments) and returns the arguments of
     /// the reply with the same address; asks twice before giving up.
     fn ask(&mut self, address: &str) -> Result<Option<Vec<OscType>>, ConsoleError> {
-        let packet = OscPacket::Message(OscMessage {
-            addr: address.to_owned(),
-            args: Vec::new(),
-        });
-        let bytes = rosc::encoder::encode(&packet)
-            .map_err(|e| ConsoleError::Protocol(format!("cannot encode {address}: {e}")))?;
+        let bytes = query_bytes(address)?;
         for _ in 0..2 {
             self.sock.send(&bytes)?;
             if let Some(args) = self.wait_for(address)? {
@@ -174,14 +225,14 @@ fn find_reply(packet: OscPacket, address: &str) -> Option<Vec<OscType>> {
     }
 }
 
-fn string_arg(args: &[OscType]) -> Option<String> {
+pub(crate) fn string_arg(args: &[OscType]) -> Option<String> {
     args.iter().find_map(|a| match a {
         OscType::String(s) => Some(s.trim().to_owned()),
         _ => None,
     })
 }
 
-fn int_arg(args: &[OscType]) -> Option<i32> {
+pub(crate) fn int_arg(args: &[OscType]) -> Option<i32> {
     // Wing sends `,sfi` (text, raw, value): the int is the value.
     if let Some(i) = args.iter().find_map(|a| match a {
         OscType::Int(i) => Some(*i),
@@ -270,8 +321,12 @@ mod tests {
         assert_eq!(X32Query::ChannelColor(32).address(), "/ch/32/config/color");
         assert_eq!(WingQuery::ChannelName(40).address(), "/ch/40/name");
         assert_eq!(WingQuery::ChannelColor(1).address(), "/ch/1/col");
-        assert_eq!(X32Query::all().len(), 65);
-        assert_eq!(WingQuery::all().len(), 80);
+        assert_eq!(
+            X32Query::SceneName(7).address(),
+            "/-show/showfile/scene/007/name"
+        );
+        assert_eq!(X32Query::all().len(), 166);
+        assert_eq!(WingQuery::all().len(), 83);
     }
 
     #[test]

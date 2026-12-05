@@ -6,8 +6,9 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -17,61 +18,120 @@ use rosc::{OscMessage, OscPacket, OscType};
 
 type Log<T> = Arc<Mutex<Vec<T>>>;
 
+/// What a simulated OSC console knows and does; changed by the tests.
+#[derive(Default)]
+pub struct SimState {
+    /// Receive but never answer or send (a console that dropped off).
+    pub silent: bool,
+    /// Where replies and change notifications go (the last sender).
+    pub client: Option<SocketAddr>,
+    /// Scene names by number.
+    pub scenes: HashMap<u32, String>,
+    /// The loaded scene.
+    pub active: i32,
+}
+
+type Reply = dyn Fn(&OscMessage, &SimState) -> Option<Vec<OscType>> + Send;
+
 /// A console that answers OSC queries over UDP.
 pub struct OscSim {
     pub addr: SocketAddr,
     log: Log<OscMessage>,
+    state: Arc<Mutex<SimState>>,
+    sock: UdpSocket,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl OscSim {
-    fn start(reply: impl Fn(&OscMessage) -> Option<Vec<OscType>> + Send + 'static) -> Self {
+    fn start(reply: Box<Reply>) -> Self {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
         let addr = sock.local_addr().unwrap();
         let log: Log<OscMessage> = Arc::default();
+        let state: Arc<Mutex<SimState>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let (log2, stop2) = (log.clone(), stop.clone());
+        let (log2, state2, stop2) = (log.clone(), state.clone(), stop.clone());
+        let sock2 = sock.try_clone().unwrap();
         let thread = std::thread::spawn(move || {
             let mut buf = vec![0u8; 65_536];
             while !stop2.load(Ordering::Relaxed) {
-                let Ok((n, from)) = sock.recv_from(&mut buf) else {
+                let Ok((n, from)) = sock2.recv_from(&mut buf) else {
                     continue;
                 };
                 let Ok((_, OscPacket::Message(m))) = rosc::decoder::decode_udp(&buf[..n]) else {
                     panic!("not an OSC message: {:?}", &buf[..n]);
                 };
                 log2.lock().unwrap().push(m.clone());
+                let mut st = state2.lock().unwrap();
+                if st.silent {
+                    continue;
+                }
+                st.client = Some(from);
                 // Some unrelated traffic first, as a live console sends.
-                let noise = OscPacket::Message(OscMessage {
-                    addr: "/ch/05/mix/fader".into(),
-                    args: vec![OscType::Float(0.75)],
-                });
-                let _ = sock.send_to(&rosc::encoder::encode(&noise).unwrap(), from);
-                if let Some(args) = reply(&m) {
-                    let p = OscPacket::Message(OscMessage {
-                        addr: m.addr.clone(),
-                        args,
-                    });
-                    let _ = sock.send_to(&rosc::encoder::encode(&p).unwrap(), from);
+                send(&sock2, from, "/ch/05/mix/fader", vec![OscType::Float(0.75)]);
+                if let Some(args) = reply(&m, &st) {
+                    send(&sock2, from, &m.addr, args);
                 }
             }
         });
         OscSim {
             addr,
             log,
+            state,
+            sock,
             stop,
             thread: Some(thread),
         }
     }
 
+    /// Changes the console's state.
+    pub fn with_state<R>(&self, f: impl FnOnce(&mut SimState) -> R) -> R {
+        f(&mut self.state.lock().unwrap())
+    }
+
+    /// Sends a change notification to the client, unless silent.
+    pub fn push(&self, addr: &str, args: Vec<OscType>) {
+        let st = self.state.lock().unwrap();
+        if let (false, Some(c)) = (st.silent, st.client) {
+            send(&self.sock, c, addr, args);
+        }
+    }
+
+    /// X32: scene `n` is recalled.
+    pub fn x32_recall(&self, n: i32) {
+        self.with_state(|s| s.active = n);
+        self.push("/-show/prepos/current", vec![OscType::Int(n)]);
+    }
+
+    /// Wing: scene `n` is recalled.
+    pub fn wing_recall(&self, n: i32) {
+        self.with_state(|s| s.active = n);
+        self.push("/$ctl/lib/$actidx", wing_int(n));
+    }
+
+    /// Stops or resumes answering (the console drops off and comes back).
+    pub fn set_silent(&self, silent: bool) {
+        self.with_state(|s| s.silent = silent);
+    }
+
     /// An X32 with these channel names and color values (channels 1…32;
     /// missing ones are empty and off).
     pub fn x32(model: &'static str, channels: Vec<(&'static str, i32)>) -> Self {
-        OscSim::start(move |m| {
+        OscSim::start(Box::new(move |m, st| {
             let a = &m.addr;
+            if let Some(n) = a
+                .strip_prefix("/-show/showfile/scene/")
+                .and_then(|r| r.strip_suffix("/name"))
+            {
+                let n: u32 = n.parse().ok()?;
+                let name = st.scenes.get(&n).cloned().unwrap_or_default();
+                return Some(vec![OscType::String(name)]);
+            }
+            if a == "/-show/prepos/current" {
+                return Some(vec![OscType::Int(st.active)]);
+            }
             if a == "/info" {
                 return Some(vec![
                     OscType::String("V2.05".into()),
@@ -92,12 +152,21 @@ impl OscSim {
                 "color" => Some(vec![OscType::Int(color)]),
                 _ => None,
             }
-        })
+        }))
     }
 
     /// A Wing with these channel names and color values (channels 1…40).
     pub fn wing(channels: Vec<(&'static str, i32)>) -> Self {
-        OscSim::start(move |m| {
+        OscSim::start(Box::new(move |m, st| {
+            match m.addr.as_str() {
+                "/$ctl/lib/$actidx" => return Some(wing_int(st.active)),
+                "/$ctl/lib/$active" => {
+                    let n = u32::try_from(st.active).ok()?;
+                    let name = st.scenes.get(&n).cloned().unwrap_or_default();
+                    return Some(vec![OscType::String(format!("I:SHOW1/{name}.snap"))]);
+                }
+                _ => {}
+            }
             let rest = m.addr.strip_prefix("/ch/")?;
             let (n, param) = rest.split_once('/')?;
             let n: usize = n.parse().ok()?;
@@ -107,25 +176,38 @@ impl OscSim {
             let (name, color) = channels.get(n - 1).copied().unwrap_or(("", 1));
             match param {
                 "name" => Some(vec![OscType::String(name.into())]),
-                "col" => Some(vec![
-                    OscType::String(color.to_string()),
-                    OscType::Float(color as f32 / 12.0),
-                    OscType::Int(color),
-                ]),
+                "col" => Some(wing_int(color)),
                 _ => None,
             }
-        })
+        }))
     }
 
     /// A UDP port that never answers.
     pub fn silent() -> Self {
-        OscSim::start(|_| None)
+        OscSim::start(Box::new(|_, _| None))
     }
 
     /// Every message received so far.
     pub fn received(&self) -> Vec<OscMessage> {
         self.log.lock().unwrap().clone()
     }
+}
+
+/// A Wing `,sfi` value (text, raw, value).
+fn wing_int(v: i32) -> Vec<OscType> {
+    vec![
+        OscType::String(v.to_string()),
+        OscType::Float(v as f32 / 15.0),
+        OscType::Int(v),
+    ]
+}
+
+fn send(sock: &UdpSocket, to: SocketAddr, addr: &str, args: Vec<OscType>) {
+    let p = OscPacket::Message(OscMessage {
+        addr: addr.to_owned(),
+        args,
+    });
+    let _ = sock.send_to(&rosc::encoder::encode(&p).unwrap(), to);
 }
 
 impl Drop for OscSim {
@@ -152,6 +234,8 @@ pub struct YamahaOptions {
     pub notify_noise: bool,
     /// Never answer anything.
     pub silent: bool,
+    /// Scene names by number as written (`"5"`, `"1.00"`).
+    pub scenes: Vec<(&'static str, &'static str)>,
 }
 
 impl Default for YamahaOptions {
@@ -163,6 +247,7 @@ impl Default for YamahaOptions {
             reply_with_get: true,
             notify_noise: false,
             silent: false,
+            scenes: Vec::new(),
         }
     }
 }
@@ -171,6 +256,8 @@ impl Default for YamahaOptions {
 pub struct YamahaSim {
     pub addr: SocketAddr,
     log: Log<String>,
+    opts: Arc<Mutex<YamahaOptions>>,
+    conn: Arc<Mutex<Option<TcpStream>>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -181,12 +268,17 @@ impl YamahaSim {
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let log: Log<String> = Arc::default();
+        let opts = Arc::new(Mutex::new(opts));
+        let conn: Arc<Mutex<Option<TcpStream>>> = Arc::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let (log2, stop2) = (log.clone(), stop.clone());
+        let (log2, opts2, conn2, stop2) = (log.clone(), opts.clone(), conn.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             while !stop2.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((s, _)) => serve(s, &opts, &log2, &stop2),
+                    Ok((s, _)) => {
+                        *conn2.lock().unwrap() = s.try_clone().ok();
+                        serve(s, &opts2, &log2, &stop2);
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
@@ -194,6 +286,8 @@ impl YamahaSim {
         YamahaSim {
             addr,
             log,
+            opts,
+            conn,
             stop,
             thread: Some(thread),
         }
@@ -203,9 +297,28 @@ impl YamahaSim {
     pub fn received(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
+
+    /// Sends a line to the connected client (e.g. a `NOTIFY`).
+    pub fn send_line(&self, line: &str) {
+        if let Some(c) = self.conn.lock().unwrap().as_mut() {
+            let _ = c.write_all(format!("{line}\n").as_bytes());
+        }
+    }
+
+    /// Closes the client's connection (the console dropped it).
+    pub fn drop_connection(&self) {
+        if let Some(c) = self.conn.lock().unwrap().take() {
+            let _ = c.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Stops or resumes answering.
+    pub fn set_silent(&self, silent: bool) {
+        self.opts.lock().unwrap().silent = silent;
+    }
 }
 
-fn serve(stream: TcpStream, o: &YamahaOptions, log: &Log<String>, stop: &AtomicBool) {
+fn serve(stream: TcpStream, o: &Mutex<YamahaOptions>, log: &Log<String>, stop: &AtomicBool) {
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_millis(20)))
@@ -217,20 +330,31 @@ fn serve(stream: TcpStream, o: &YamahaOptions, log: &Log<String>, stop: &AtomicB
         match r.read_line(&mut line) {
             Ok(0) => return,
             Ok(_) if line.ends_with('\n') => {}
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return
+            }
             _ => continue, // timeout: keep any partial line
         }
         let req = std::mem::take(&mut line)
             .trim_end_matches(['\r', '\n'])
             .to_owned();
         log.lock().unwrap().push(req.clone());
+        let o = o.lock().unwrap().clone();
         if o.silent {
             continue;
         }
         if o.notify_noise {
             let _ = w.write_all(b"NOTIFY set MIXER:Current/InCh/Fader/Level 2 0 -1000\n");
         }
-        let reply = answer(&req, o);
-        let _ = w.write_all(format!("{reply}\n").as_bytes());
+        let reply = answer(&req, &o);
+        if w.write_all(format!("{reply}\n").as_bytes()).is_err() {
+            return;
+        }
     }
 }
 
@@ -241,7 +365,16 @@ fn answer(req: &str, o: &YamahaOptions) -> String {
             None => "ERROR devinfo productname UnknownCommand".into(),
         };
     }
+    if req == "devstatus runmode" {
+        return "OK devstatus runmode \"normal\"".into();
+    }
     let words: Vec<&str> = req.split(' ').collect();
+    if let [cmd @ ("ssinfo_ex" | "ssinfot_ex"), book, number] = words.as_slice() {
+        return match o.scenes.iter().find(|(n, _)| n == number) {
+            Some((_, name)) => format!("OK {cmd} {book} {number} \"{name}\" \"\""),
+            None => format!("ERROR {req} InvalidArgument"),
+        };
+    }
     let ["get", path, x, "0"] = words.as_slice() else {
         return format!("ERROR {req} InvalidArgument");
     };

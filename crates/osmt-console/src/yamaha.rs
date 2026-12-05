@@ -33,12 +33,95 @@ const LABEL_NAME: &str = "MIXER:Current/InCh/Label/Name";
 const FADER_NAME: &str = "MIXER:Current/InCh/Fader/Name";
 const LABEL_COLOR: &str = "MIXER:Current/InCh/Label/Color";
 
+/// The scene memory a scene number belongs to, as the console names it in
+/// its scene notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneBook {
+    /// `MIXER:Lib/Scene` (CL, QL, DM7, Rivage).
+    Lib,
+    /// `scene_a` (TF, DM3, DM7).
+    A,
+    /// `scene_b` (TF, DM3, DM7).
+    B,
+}
+
+impl SceneBook {
+    fn word(self) -> &'static str {
+        match self {
+            SceneBook::Lib => "MIXER:Lib/Scene",
+            SceneBook::A => "scene_a",
+            SceneBook::B => "scene_b",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        [SceneBook::Lib, SceneBook::A, SceneBook::B]
+            .into_iter()
+            .find(|b| b.word() == word)
+    }
+}
+
+/// A scene number as the console writes it: `5`, or `1.00` on consoles
+/// with sub-scenes (DM7, Rivage).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SceneNumber {
+    /// The number × 100.
+    pub hundredths: u32,
+    /// Written with two decimals.
+    pub decimal: bool,
+}
+
+impl SceneNumber {
+    /// Parses `5` or `1.00` (up to 99999).
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Ok(n) = text.parse::<u32>() {
+            return (n < 100_000).then_some(SceneNumber {
+                hundredths: n * 100,
+                decimal: false,
+            });
+        }
+        let (whole, frac) = text.split_once('.')?;
+        let whole: u32 = whole.parse().ok()?;
+        if whole >= 100_000 || frac.is_empty() || frac.len() > 2 {
+            return None;
+        }
+        let frac: u32 = format!("{frac:0<2}").parse().ok()?;
+        Some(SceneNumber {
+            hundredths: whole * 100 + frac,
+            decimal: true,
+        })
+    }
+}
+
+impl std::fmt::Display for SceneNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.decimal {
+            write!(f, "{}.{:02}", self.hundredths / 100, self.hundredths % 100)
+        } else {
+            write!(f, "{}", self.hundredths / 100)
+        }
+    }
+}
+
 /// Every request the Yamaha client can send: queries only (FR-28).
 /// Channel numbers are 1-based here and sent 0-based.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YamahaQuery {
     /// `devinfo productname`: the model.
     ProductName,
+    /// `devstatus runmode`: a keep-alive query.
+    RunMode,
+    /// `ssinfo_ex <book> <number>` (or `ssinfot_ex` when `timed`): a
+    /// scene's name.
+    SceneInfo {
+        /// The console uses the `…t_ex` commands (DM7, Rivage).
+        timed: bool,
+        /// Scene memory.
+        book: SceneBook,
+        /// Scene number.
+        number: SceneNumber,
+    },
     /// `get MIXER:Current/InCh/Label/Name <ch-1> 0`.
     LabelName(u32),
     /// `get MIXER:Current/InCh/Fader/Name <ch-1> 0` (older paths).
@@ -52,15 +135,27 @@ impl YamahaQuery {
     pub fn line(self) -> String {
         match self {
             YamahaQuery::ProductName => "devinfo productname".to_owned(),
+            YamahaQuery::RunMode => "devstatus runmode".to_owned(),
+            YamahaQuery::SceneInfo {
+                timed,
+                book,
+                number,
+            } => format!(
+                "{} {} {number}",
+                if timed { "ssinfot_ex" } else { "ssinfo_ex" },
+                book.word()
+            ),
             YamahaQuery::LabelName(n) => get_line(LABEL_NAME, n),
             YamahaQuery::FaderName(n) => get_line(FADER_NAME, n),
             YamahaQuery::LabelColor(n) => get_line(LABEL_COLOR, n),
         }
     }
 
-    /// Every request on the list (for checks that nothing else is sent).
+    /// The fixed requests (all but [`SceneInfo`](Self::SceneInfo), whose
+    /// number comes from the console; use [`parse`](Self::parse) to check a
+    /// line).
     pub fn all() -> Vec<YamahaQuery> {
-        let mut v = vec![YamahaQuery::ProductName];
+        let mut v = vec![YamahaQuery::ProductName, YamahaQuery::RunMode];
         for n in 1..=YAMAHA_MAX_CHANNELS {
             v.extend([
                 YamahaQuery::LabelName(n),
@@ -71,14 +166,63 @@ impl YamahaQuery {
         v
     }
 
+    /// The query a line was made from, if it is one ([`line`](Self::line)
+    /// gives the same line back). Used to check that nothing else is sent.
+    pub fn parse(line: &str) -> Option<YamahaQuery> {
+        let w: Vec<&str> = line.split(' ').collect();
+        let q = match w.as_slice() {
+            ["devinfo", "productname"] => YamahaQuery::ProductName,
+            ["devstatus", "runmode"] => YamahaQuery::RunMode,
+            [cmd @ ("ssinfo_ex" | "ssinfot_ex"), book, number] => YamahaQuery::SceneInfo {
+                timed: *cmd == "ssinfot_ex",
+                book: SceneBook::parse(book)?,
+                number: SceneNumber::parse(number)?,
+            },
+            ["get", path, x, "0"] => {
+                let n = x.parse::<u32>().ok()?.checked_add(1)?;
+                if n > YAMAHA_MAX_CHANNELS {
+                    return None;
+                }
+                match *path {
+                    LABEL_NAME => YamahaQuery::LabelName(n),
+                    FADER_NAME => YamahaQuery::FaderName(n),
+                    LABEL_COLOR => YamahaQuery::LabelColor(n),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        (q.line() == line).then_some(q)
+    }
+
     fn path(self) -> Option<(&'static str, u32)> {
         match self {
-            YamahaQuery::ProductName => None,
             YamahaQuery::LabelName(n) => Some((LABEL_NAME, n - 1)),
             YamahaQuery::FaderName(n) => Some((FADER_NAME, n - 1)),
             YamahaQuery::LabelColor(n) => Some((LABEL_COLOR, n - 1)),
+            _ => None,
         }
     }
+}
+
+/// A scene recall the console announced: `NOTIFY sscurrent_ex <book>
+/// <number>` (or `sscurrentt_ex`). Returns whether the `…t_ex` form was
+/// used, the scene memory and the number.
+pub(crate) fn parse_scene_notify(line: &str) -> Option<(bool, SceneBook, SceneNumber)> {
+    let w = words(line);
+    if !w.first()?.eq_ignore_ascii_case("NOTIFY") {
+        return None;
+    }
+    let timed = match w.get(1)?.as_str() {
+        "sscurrent_ex" => false,
+        "sscurrentt_ex" => true,
+        _ => return None,
+    };
+    Some((
+        timed,
+        SceneBook::parse(w.get(2)?)?,
+        SceneNumber::parse(w.get(3)?)?,
+    ))
 }
 
 fn get_line(path: &str, channel: u32) -> String {
@@ -107,7 +251,7 @@ pub fn yamaha_channel_limit(model: Option<&str>) -> u32 {
 
 /// A console reply to one request.
 #[derive(Debug, PartialEq, Eq)]
-enum Reply {
+pub(crate) enum Reply {
     /// `OK …` with the value (unquoted).
     Ok(String),
     /// `ERROR …`.
@@ -116,7 +260,7 @@ enum Reply {
 
 /// Splits a line into words; `"…"` is one word (quotes removed, `\"` kept
 /// as a quote).
-fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -152,7 +296,7 @@ fn words(line: &str) -> Vec<String> {
 }
 
 /// Whether `line` answers `query`, and how.
-fn match_reply(line: &str, query: YamahaQuery) -> Option<Reply> {
+pub(crate) fn match_reply(line: &str, query: YamahaQuery) -> Option<Reply> {
     let w = words(line);
     let status = w.first()?.to_ascii_uppercase();
     if status == "ERROR" {
@@ -162,14 +306,39 @@ fn match_reply(line: &str, query: YamahaQuery) -> Option<Reply> {
         return None; // NOTIFY and anything else
     }
     let mut rest = &w[1..];
-    match query.path() {
-        None => {
-            // `OK devinfo productname <value>`
-            if rest.first().map(String::as_str) == Some("devinfo") {
-                rest = &rest[1..];
-            }
-            (rest.first()?.as_str() == "productname").then(|| Reply::Ok(rest[1..].join(" ")))
+    let skip = |rest: &mut &[String], word: &str| {
+        if rest.first().map(String::as_str) == Some(word) {
+            *rest = &rest[1..];
         }
+    };
+    match query.path() {
+        None => match query {
+            YamahaQuery::ProductName | YamahaQuery::RunMode => {
+                // `OK devinfo productname <value>`, `OK devstatus runmode <value>`
+                let (cmd, what) = if query == YamahaQuery::RunMode {
+                    ("devstatus", "runmode")
+                } else {
+                    ("devinfo", "productname")
+                };
+                skip(&mut rest, cmd);
+                (rest.first()?.as_str() == what).then(|| Reply::Ok(rest[1..].join(" ")))
+            }
+            YamahaQuery::SceneInfo {
+                timed,
+                book,
+                number,
+                ..
+            } => {
+                // `OK ssinfo_ex <book> <number> "<name>" …`
+                skip(&mut rest, if timed { "ssinfot_ex" } else { "ssinfo_ex" });
+                let [b, n, value @ ..] = rest else {
+                    return None;
+                };
+                (b == book.word() && SceneNumber::parse(n) == Some(number))
+                    .then(|| Reply::Ok(value.first().cloned().unwrap_or_default()))
+            }
+            _ => None,
+        },
         Some((path, index)) => {
             if rest.first().map(String::as_str) == Some("get") {
                 rest = &rest[1..];
@@ -326,6 +495,66 @@ mod tests {
             "get MIXER:Current/InCh/Fader/Name 2 0"
         );
         assert_eq!(YamahaQuery::ProductName.line(), "devinfo productname");
+        let q = YamahaQuery::SceneInfo {
+            timed: true,
+            book: SceneBook::A,
+            number: SceneNumber::parse("1.5").unwrap(),
+        };
+        assert_eq!(q.line(), "ssinfot_ex scene_a 1.50");
+    }
+
+    #[test]
+    fn queries_parse_back_and_nothing_else_does() {
+        for q in YamahaQuery::all() {
+            assert_eq!(YamahaQuery::parse(&q.line()), Some(q), "{}", q.line());
+        }
+        for bad in [
+            "set MIXER:Current/InCh/Label/Name 0 0 \"x\"",
+            "ssrecall_ex MIXER:Lib/Scene 5",
+            "scpmode keepalive 10000",
+            "get MIXER:Current/InCh/Fader/Level 0 0",
+            "get MIXER:Current/InCh/Label/Name 256 0",
+            "ssinfo_ex MIXER:Lib/Scene 5 extra",
+            "devinfo productname ",
+        ] {
+            assert_eq!(YamahaQuery::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn scene_notifications() {
+        let n5 = SceneNumber::parse("5").unwrap();
+        assert_eq!(
+            parse_scene_notify("NOTIFY sscurrent_ex MIXER:Lib/Scene 5"),
+            Some((false, SceneBook::Lib, n5))
+        );
+        assert_eq!(
+            parse_scene_notify("NOTIFY sscurrentt_ex scene_b 2.00 modified\r\n")
+                .map(|t| t.2.to_string()),
+            Some("2.00".into())
+        );
+        assert_eq!(
+            parse_scene_notify("NOTIFY set MIXER:Current/InCh/Fader/Level 0 0 1"),
+            None
+        );
+        assert_eq!(
+            parse_scene_notify("OK sscurrent_ex MIXER:Lib/Scene 5"),
+            None
+        );
+        let q = YamahaQuery::SceneInfo {
+            timed: false,
+            book: SceneBook::Lib,
+            number: n5,
+        };
+        assert_eq!(
+            match_reply("OK ssinfo_ex MIXER:Lib/Scene 5 \"Verse\" \"comment\"", q),
+            Some(Reply::Ok("Verse".into()))
+        );
+        assert_eq!(match_reply("OK ssinfo_ex MIXER:Lib/Scene 6 \"x\"", q), None);
+        assert_eq!(
+            match_reply("OK devstatus runmode \"normal\"", YamahaQuery::RunMode),
+            Some(Reply::Ok("normal".into()))
+        );
     }
 
     #[test]
