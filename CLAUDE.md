@@ -41,7 +41,7 @@ open-soundcheck/
     osmt-cli/           # headless binary: devices, meter, record, play
     osmt-app/           # eframe/egui GUI binary "Open Soundcheck MT"
     osmt-remote/        # v0.2: OSC + phone web remote (commands, status, servers). No audio/GUI deps.
-    osmt-console/       # v0.3: console names (CSV, X32/M32, Wing, Yamaha TF), scene recalls. No audio/GUI deps.
+    osmt-console/       # v0.3: console names (CSV, X32/M32, Wing, Yamaha), scene recalls. No audio/GUI deps.
   .github/workflows/ci.yml
 ```
 
@@ -188,7 +188,7 @@ See SPEC "Remote control". Off by default; record-safe stop applies to remotes t
 See SPEC "Auto-markers", "Setlist and pacing", "Console connection" and "Play tracks". The "Done when" checks are in SPEC.
 
 14. **Auto-markers.** Formats v2, level measurement on the writer, detector in `osmt-core`, panel, remote on/off.
-15. **Console names.** `osmt-console`: CSV, X32/M32, Wing, Yamaha TF; import preview in the app.
+15. **Console names.** `osmt-console`: CSV, X32/M32, Wing, Yamaha (TF, QL, CL, DM3, DM7); import preview in the app.
 16. **Console scene recalls.** Scene-recall markers, reconnects.
 17. **Setlist, pacing, tap tempo.** Setlist panel, song names on markers, ahead/behind in app and phone, Go, tap (timed on the phone).
 18. **Play tracks: engine and media.** Track mode, output while recording, fixed segments, media conversion (`symphonia`, `rubato`), lanes, playback.
