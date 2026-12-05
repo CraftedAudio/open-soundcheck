@@ -23,6 +23,7 @@
 //!
 //! Front ends use only this public API.
 
+mod automark;
 mod capture;
 mod device;
 mod error;

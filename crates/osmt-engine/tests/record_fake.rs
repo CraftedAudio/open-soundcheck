@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use osmt_core::{RecordingFolder, Session, ShowConfig, Take};
+use osmt_core::{AutoState, RecordingFolder, Session, ShowConfig, Take};
 use osmt_engine::*;
 use osmt_wav::peaks::{peaks_from_wav, read_peaks, Peak};
 use osmt_wav::WavReader;
@@ -637,4 +637,218 @@ fn disk_time_left_measures_an_existing_ancestor() {
     .unwrap();
     assert!(free > 0);
     assert!((secs - free as f64 / (48_000.0 * 3.0 * 2.0)).abs() < 1e-6);
+}
+
+// ------------------------------------------------------- auto-markers (FR-27)
+
+const AUTO_RATE: u32 = 8_000;
+
+/// A manual fake device at 8 kHz whose channel 1 plays `parts` (seconds,
+/// loud?) once from frame 0, then loops; channel 2 is silent.
+fn auto_device(parts: &[(f64, bool)]) -> Device {
+    let mut clip = Vec::new();
+    for &(secs, loud) in parts {
+        let n = (secs * f64::from(AUTO_RATE)) as usize;
+        clip.extend((0..n).map(|i| match (loud, i % 2) {
+            (false, _) => 0.0,
+            (true, 0) => 0.3,
+            (true, _) => -0.3,
+        }));
+    }
+    Device::fake(FakeConfig {
+        channels: 2,
+        sample_rate: AUTO_RATE,
+        buffer_frames: B,
+        signal: FakeSignal::Clips(Arc::new(vec![clip])),
+        speed: FakeSpeed::Manual,
+        ..FakeConfig::default()
+    })
+}
+
+fn auto_show(enabled: bool) -> ShowConfig {
+    let mut s = show(&[1, 2]);
+    s.sample_rate = AUTO_RATE;
+    s.auto_markers = Some(osmt_core::AutoMarkerSettings {
+        enabled,
+        ..Default::default()
+    });
+    s
+}
+
+fn step_seconds(rec: &mut Recorder, secs: f64) {
+    let blocks = (secs * f64::from(AUTO_RATE) / f64::from(B)).round() as usize;
+    rec.input_mut().step(blocks).unwrap();
+}
+
+fn wait_marker(rec: &Recorder, name: &str) {
+    wait_event(
+        rec,
+        Duration::from_secs(20),
+        |e| matches!(e, RecorderEvent::MarkerAdded(m) if m.name == name),
+    );
+}
+
+fn cue_labels(folder: &RecordingFolder, take: &Take) -> Vec<(u64, String)> {
+    let f = &take.files[0];
+    let info = WavReader::open(folder.root().join(&take.folder).join(&f.file))
+        .unwrap()
+        .info()
+        .clone();
+    info.markers
+        .iter()
+        .map(|m| (m.position, m.label.clone()))
+        .collect()
+}
+
+#[test]
+fn auto_markers_find_songs_and_place_ends_back_across_a_splice() {
+    use osmt_core::{MarkerKind, MarkerSource};
+    let dir = TestDir::new("automark");
+    let folder = folder(&dir);
+    let dev = auto_device(&[
+        (12.0, false),
+        (20.0, true),
+        (12.0, false),
+        (10.0, true),
+        (20.0, false),
+    ]);
+    let opts = RecorderOptions {
+        ring_seconds: 80.0,
+        // A splice at 36 s, in the silence after song 1 and before its end
+        // marker is found (at 42 s).
+        auto_splice: AutoSplice {
+            every_minutes: Some(0.6),
+            every_gb: None,
+        },
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&dev, opts);
+    rec.record(folder.clone(), Session::new(auto_show(true), None))
+        .unwrap();
+    wait_event(&rec, Duration::from_secs(5), |e| {
+        matches!(
+            e,
+            RecorderEvent::AutoMarkers(Some(AutoState::WaitingForSilence))
+        )
+    });
+    step_seconds(&mut rec, 65.0);
+    wait_marker(&rec, "Song 2 end");
+    let s = rec.stop().unwrap();
+
+    let r = u64::from(AUTO_RATE);
+    let got: Vec<_> = s
+        .markers
+        .iter()
+        .map(|m| {
+            (
+                m.name.as_str(),
+                m.take,
+                s.marker_timeline_position(m).unwrap(),
+                m.source,
+                m.kind,
+            )
+        })
+        .collect();
+    let start = Some(MarkerKind::SongStart);
+    let end = Some(MarkerKind::SongEnd);
+    let auto = MarkerSource::Auto;
+    assert_eq!(
+        got,
+        [
+            ("Song 1", 1, 12 * r, auto, start),
+            ("Song 1 end", 1, 32 * r, auto, end),
+            ("Song 2", 2, 44 * r, auto, start),
+            ("Song 2 end", 2, 54 * r, auto, end),
+        ]
+    );
+    assert_eq!(s.takes[1].start_sample, 36 * r);
+    // Take 1 was closed before its end marker was found: the marker is in
+    // the session only. Take 2's markers are in its WAV cue chunks too.
+    assert_eq!(
+        cue_labels(&folder, &s.takes[0]),
+        [(12 * r, "Song 1".into())]
+    );
+    assert_eq!(
+        cue_labels(&folder, &s.takes[1]),
+        [(8 * r, "Song 2".into()), (18 * r, "Song 2 end".into())]
+    );
+    // The audio itself is untouched.
+    let t1 = read_track(&folder, &s.takes[0], 1);
+    assert_eq!(t1.len() as u64, 36 * r);
+    assert!(t1[..(12 * r) as usize].iter().all(|&x| x == 0.0));
+    assert!((t1[(12 * r) as usize] - 0.3).abs() < 1e-6);
+}
+
+#[test]
+fn manual_markers_start_songs_and_auto_markers_switch_off_live() {
+    use osmt_core::{MarkerKind, MarkerSource};
+    let dir = TestDir::new("automark-live");
+    let folder = folder(&dir);
+    let dev = auto_device(&[
+        (15.0, false),
+        (10.0, true),
+        (15.0, false),
+        (5.0, true),
+        (15.0, false),
+    ]);
+    let opts = RecorderOptions {
+        ring_seconds: 80.0,
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&dev, opts);
+    rec.record(folder.clone(), Session::new(auto_show(true), None))
+        .unwrap();
+    step_seconds(&mut rec, 15.0);
+    wait_event(&rec, Duration::from_secs(20), |e| {
+        matches!(e, RecorderEvent::AutoMarkers(Some(AutoState::Silent)))
+    });
+    // The engineer marks the song by hand just before the band starts.
+    rec.add_marker("Opener").unwrap(); // frame 15 s
+    step_seconds(&mut rec, 21.0); // to 36 s: the end is found at 35 s
+    wait_marker(&rec, "Opener end");
+    rec.set_auto_markers(None).unwrap();
+    wait_event(&rec, Duration::from_secs(5), |e| {
+        matches!(e, RecorderEvent::AutoMarkers(None))
+    });
+    step_seconds(&mut rec, 24.0); // a second song at 40 s: not marked
+    let s = rec.stop().unwrap();
+
+    let r = u64::from(AUTO_RATE);
+    let got: Vec<_> = s
+        .markers
+        .iter()
+        .map(|m| (m.name.as_str(), m.position_samples, m.source, m.kind))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Opener", 15 * r, MarkerSource::Manual, None),
+            (
+                "Opener end",
+                25 * r,
+                MarkerSource::Auto,
+                Some(MarkerKind::SongEnd)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn auto_markers_off_in_the_show_place_nothing() {
+    let dir = TestDir::new("automark-off");
+    let folder = folder(&dir);
+    let dev = auto_device(&[(12.0, false), (5.0, true), (12.0, false)]);
+    let opts = RecorderOptions {
+        ring_seconds: 40.0,
+        ..RecorderOptions::default()
+    };
+    let mut rec = open(&dev, opts);
+    rec.record(folder.clone(), Session::new(auto_show(false), None))
+        .unwrap();
+    wait_event(&rec, Duration::from_secs(5), |e| {
+        matches!(e, RecorderEvent::AutoMarkers(None))
+    });
+    step_seconds(&mut rec, 30.0);
+    let s = rec.stop().unwrap();
+    assert!(s.markers.is_empty());
 }

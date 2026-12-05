@@ -22,10 +22,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use osmt_core::{naming, rfc3339_utc, RecordingFolder, Session, Take, TakeAllocation};
+use osmt_core::{
+    naming, rfc3339_utc, AutoEvent, AutoMarkerSettings, AutoState, MarkerKind, MarkerSource,
+    NewMarker, RecordingFolder, Session, Take, TakeAllocation,
+};
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
 
+use crate::automark::AutoLevels;
 use crate::capture::{CaptureConsumer, Dropout};
 use crate::device::Device;
 use crate::error::{EngineError, Result};
@@ -143,8 +147,11 @@ pub enum RecorderEvent {
         /// The peaks (each covers [`osmt_wav::peaks::SAMPLES_PER_PEAK`] samples).
         peaks: Vec<Peak>,
     },
-    /// A marker was placed (FR-10).
+    /// A marker was placed (FR-10, FR-27).
     MarkerAdded(osmt_core::Marker),
+    /// Auto-markers were switched on or off, or the detector's state
+    /// changed (FR-27). `None` when off (or no recording track is watched).
+    AutoMarkers(Option<AutoState>),
     /// Frames were lost and replaced by silence (NFR-03). Must not happen.
     Dropout {
         /// Frames replaced by silence.
@@ -186,7 +193,9 @@ enum Command {
     Marker {
         at: u64,
         name: String,
+        source: MarkerSource,
     },
+    AutoMarkers(Option<AutoMarkerSettings>),
     Stop {
         at: u64,
         reply: Sender<Result<Session>>,
@@ -277,12 +286,26 @@ impl Recorder {
         })
     }
 
-    /// Adds a marker at the current device frame (FR-10).
+    /// Adds a manual marker at the current device frame (FR-10).
     pub fn add_marker(&self, name: impl Into<String>) -> Result<()> {
+        self.add_marker_from(name, MarkerSource::Manual)
+    }
+
+    /// Adds a marker from `source` at the current device frame. Any marker
+    /// tells the auto-marker detector that a song is under way (FR-27).
+    pub fn add_marker_from(&self, name: impl Into<String>, source: MarkerSource) -> Result<()> {
         self.send(Command::Marker {
             at: self.input.stats().frames(),
             name: name.into(),
+            source,
         })
+    }
+
+    /// Switches auto-markers on (with these settings) or off for the
+    /// current recording (FR-27). The detector starts over, waiting for
+    /// silence. A new recording takes its settings from the show config.
+    pub fn set_auto_markers(&self, settings: Option<AutoMarkerSettings>) -> Result<()> {
+        self.send(Command::AutoMarkers(settings))
     }
 
     /// Stops at the current device frame, closes every file and returns the
@@ -356,6 +379,15 @@ struct OpenTake {
     files: Vec<TrackFiles>,
 }
 
+/// A marker waiting for the writer to reach its frame.
+struct PendingMarker {
+    at: u64,
+    /// `None` for auto-markers: named when placed (Song N, Song N end).
+    name: Option<String>,
+    source: MarkerSource,
+    kind: Option<MarkerKind>,
+}
+
 /// A requested stop: the frame to stop at and who is waiting for the session.
 struct PendingStop {
     at: u64,
@@ -380,7 +412,11 @@ struct Recording {
     base_sample: u64,
     first_frame: u64,
     splices: VecDeque<u64>,
-    markers: Vec<(u64, String)>,
+    markers: Vec<PendingMarker>,
+    /// Auto-marker levels and detector, if on (FR-27).
+    auto: Option<AutoLevels>,
+    /// Name of the song under way, for its end marker.
+    song_name: Option<String>,
     stop: Option<PendingStop>,
     auto_limit: Option<u64>,
     last_autosave: Instant,
@@ -401,6 +437,7 @@ struct Writer {
     zeros: Vec<f32>,
     scratch: Vec<f32>,
     chunk_buf: Vec<f32>,
+    auto_events: Vec<AutoEvent>,
     rec: Option<Recording>,
     paused: bool,
 }
@@ -425,6 +462,7 @@ impl Writer {
             zeros: vec![0.0; MAX_CHUNK * channels.max(1)],
             scratch: Vec::with_capacity(MAX_CHUNK),
             chunk_buf: Vec::with_capacity(MAX_CHUNK * channels.max(1)),
+            auto_events: Vec::new(),
             rec: None,
             paused: false,
         }
@@ -486,9 +524,26 @@ impl Writer {
                     rec.splices.push_back(at);
                 }
             }
-            Command::Marker { at, name } => {
+            Command::Marker { at, name, source } => {
                 if let Some(rec) = &mut self.rec {
-                    rec.markers.push((at, name));
+                    if let Some(auto) = &mut rec.auto {
+                        auto.song_started_at(at);
+                    }
+                    rec.markers.push(PendingMarker {
+                        at,
+                        name: Some(name),
+                        source,
+                        kind: None,
+                    });
+                }
+            }
+            Command::AutoMarkers(settings) => {
+                if let Some(rec) = &mut self.rec {
+                    rec.auto = settings
+                        .filter(|s| s.enabled)
+                        .and_then(|s| auto_levels(&s, self.sample_rate, &rec.tracks));
+                    let state = rec.auto.as_ref().map(AutoLevels::state);
+                    self.emit(RecorderEvent::AutoMarkers(state));
                 }
             }
             Command::Stop { at, reply } => match &mut self.rec {
@@ -568,6 +623,12 @@ impl Writer {
 
         let start_frame = at.max(self.next_frame);
         let now = Instant::now();
+        let auto_settings = session.show.auto_marker_settings();
+        let auto = auto_settings
+            .enabled
+            .then(|| auto_levels(&auto_settings, self.sample_rate, &tracks))
+            .flatten();
+        let auto_state = auto.as_ref().map(AutoLevels::state);
         let mut rec = Recording {
             folder,
             session,
@@ -583,6 +644,8 @@ impl Writer {
             first_frame: start_frame,
             splices: VecDeque::new(),
             markers: Vec::new(),
+            auto,
+            song_name: None,
             stop: None,
             auto_limit,
             last_autosave: now,
@@ -597,6 +660,7 @@ impl Writer {
             start_sample: base_sample,
             spliced: false,
         });
+        self.emit(RecorderEvent::AutoMarkers(auto_state));
         Ok(number)
     }
 
@@ -622,10 +686,12 @@ impl Writer {
 
     // ----------------------------------------------------------------- pump
 
-    /// Moves available audio from the ring into files. Returns whether
+    /// Moves audio from the ring into files, at most one chunk per call so
+    /// that commands (markers, splices) are handled between chunks, before
+    /// the writer gets far past the frame they were sent at. Returns whether
     /// anything was consumed.
     fn pump(&mut self) -> bool {
-        let mut ring_frames = self.cap.audio.slots() / self.channels;
+        let ring_frames = self.cap.audio.slots() / self.channels;
         // Read dropout records after the audio count: any gap before audio we
         // can see was recorded before that audio (see capture.rs).
         while let Ok(d) = self.cap.drops.pop() {
@@ -686,9 +752,9 @@ impl Writer {
             }
             self.consume(&buf, &[], n);
             self.chunk_buf = buf;
-            ring_frames -= n;
             self.next_frame += n as u64;
             progressed = true;
+            break;
         }
         progressed
     }
@@ -722,7 +788,15 @@ impl Writer {
         }
         let ch = self.channels;
         let mut failed = None;
-        for (track, files) in rec.tracks.iter().zip(rec.current.files.iter_mut()) {
+        if let Some(auto) = &mut rec.auto {
+            auto.begin_block(self.next_frame);
+        }
+        for (i, (track, files)) in rec
+            .tracks
+            .iter()
+            .zip(rec.current.files.iter_mut())
+            .enumerate()
+        {
             self.scratch.clear();
             for part in [a, b] {
                 self.scratch.extend(
@@ -734,6 +808,9 @@ impl Writer {
                 failed = Some(format!("writing {}: {e}", track.name));
                 break;
             }
+            if let Some(auto) = &mut rec.auto {
+                auto.add(i, &self.scratch);
+            }
             let TrackFiles {
                 builder, pending, ..
             } = files;
@@ -742,6 +819,27 @@ impl Writer {
         rec.take_frames += n as u64;
         if let Some(msg) = failed {
             self.fail(msg);
+            return;
+        }
+        if let Some(auto) = &mut rec.auto {
+            let before = auto.state();
+            auto.end_block(n, &mut self.auto_events);
+            let after = auto.state();
+            for e in self.auto_events.drain(..) {
+                let (at, kind) = match e {
+                    AutoEvent::SongStart { at } => (at, MarkerKind::SongStart),
+                    AutoEvent::SongEnd { at } => (at, MarkerKind::SongEnd),
+                };
+                rec.markers.push(PendingMarker {
+                    at,
+                    name: None,
+                    source: MarkerSource::Auto,
+                    kind: Some(kind),
+                });
+            }
+            if before != after {
+                let _ = self.events.send(RecorderEvent::AutoMarkers(Some(after)));
+            }
         }
     }
 
@@ -784,28 +882,79 @@ impl Writer {
     }
 
     /// Places pending markers that are behind the writer (or at the stop
-    /// frame) into the current take, in the session and the WAV cue lists.
+    /// frame), in frame order. A marker in the current take goes into the
+    /// session and the take's WAV cue lists; one in an earlier, already
+    /// closed take (an auto-marker placed back in time, FR-27) goes into the
+    /// session only, since a finished WAV is never reopened.
     fn place_markers(&mut self, stop_due: bool) {
         let f = self.next_frame;
         let Some(rec) = self.rec.as_mut() else {
             return;
         };
-        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut rec.markers)
+        let (mut due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut rec.markers)
             .into_iter()
-            .partition(|(at, _)| *at < f || (stop_due && *at <= f));
+            .partition(|m| m.at < f || (stop_due && m.at <= f));
         rec.markers = later;
-        for (at, name) in due {
-            let take = rec.current.alloc.number;
-            let pos = at.saturating_sub(rec.take_start_frame).min(rec.take_frames);
-            let Ok(id) = rec.session.add_marker(take, pos, &name) else {
+        due.sort_by_key(|m| m.at);
+        for m in due {
+            let name = match (m.kind, m.name) {
+                (_, Some(name)) => {
+                    // Any other marker starts a song for the detector; if it
+                    // did, it names the song for its end marker.
+                    if rec
+                        .auto
+                        .as_mut()
+                        .is_some_and(|a| a.marker_started_song(m.at))
+                    {
+                        rec.song_name = Some(name.clone());
+                        let _ = self
+                            .events
+                            .send(RecorderEvent::AutoMarkers(Some(AutoState::InSong)));
+                    }
+                    name
+                }
+                (Some(MarkerKind::SongStart), None) => {
+                    let n = rec
+                        .session
+                        .markers
+                        .iter()
+                        .filter(|m| m.kind == Some(MarkerKind::SongStart))
+                        .count();
+                    let name = format!("Song {}", n + 1);
+                    rec.song_name = Some(name.clone());
+                    name
+                }
+                (_, None) => format!("{} end", rec.song_name.as_deref().unwrap_or("Song")),
+            };
+            let in_current = m.at >= rec.take_start_frame;
+            let (take, pos) = if in_current {
+                let pos = (m.at - rec.take_start_frame).min(rec.take_frames);
+                (rec.current.alloc.number, pos)
+            } else {
+                let timeline = rec.base_sample + m.at.saturating_sub(rec.first_frame);
+                match rec.session.take_at(timeline) {
+                    Some(t) => (t.id, timeline - t.start_sample),
+                    None => (rec.current.alloc.number, 0),
+                }
+            };
+            let Ok(id) = rec.session.add_marker_with(NewMarker {
+                take,
+                position_samples: pos,
+                name: name.clone(),
+                source: m.source,
+                kind: m.kind,
+                song: None,
+            }) else {
                 continue;
             };
-            for files in &mut rec.current.files {
-                let _ = files.wav.add_marker(osmt_wav::Marker {
-                    id,
-                    position: pos,
-                    label: name.clone(),
-                });
+            if take == rec.current.alloc.number {
+                for files in &mut rec.current.files {
+                    let _ = files.wav.add_marker(osmt_wav::Marker {
+                        id,
+                        position: pos,
+                        label: name.clone(),
+                    });
+                }
             }
             if let Some(m) = rec.session.markers.iter().find(|m| m.id == id) {
                 let _ = self.events.send(RecorderEvent::MarkerAdded(m.clone()));
@@ -1041,6 +1190,16 @@ impl Writer {
             self.finish(StopReason::DiskFull, reply);
         }
     }
+}
+
+/// Auto-marker levels for the recording tracks, if any is watched.
+fn auto_levels(
+    settings: &AutoMarkerSettings,
+    sample_rate: u32,
+    tracks: &[RecTrack],
+) -> Option<AutoLevels> {
+    let ids: Vec<u32> = tracks.iter().map(|t| t.track_id).collect();
+    AutoLevels::new(settings, sample_rate, &ids)
 }
 
 /// Claims the next take number and creates its WAV and peak files.

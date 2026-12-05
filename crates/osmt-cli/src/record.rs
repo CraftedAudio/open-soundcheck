@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::{unbounded, Receiver};
-use osmt_core::{DeviceInfo, RecordingFolder, Session, ShowConfig};
+use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig};
 use osmt_engine::{
     open_device, AutoSplice, InputConfig, Recorder, RecorderEvent, RecorderOptions, StopReason,
 };
@@ -192,9 +192,20 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     hms_tenths(length_samples as f64 / f64::from(rec.input().sample_rate()))
                 ),
                 RecorderEvent::MarkerAdded(m) => eprintln!(
-                    "Marker \"{}\" in take {:03} at sample {}.",
-                    m.name, m.take, m.position_samples
+                    "Marker \"{}\" ({}) in take {:03} at sample {}.",
+                    m.name,
+                    m.source.label(),
+                    m.take,
+                    m.position_samples
                 ),
+                RecorderEvent::AutoMarkers(state) => match state {
+                    Some(AutoState::WaitingForSilence) => {
+                        eprintln!("Auto-markers on: waiting for silence.");
+                    }
+                    Some(AutoState::Silent) => eprintln!("Auto-markers: silence."),
+                    Some(AutoState::InSong) => eprintln!("Auto-markers: in a song."),
+                    None => {}
+                },
                 RecorderEvent::Dropout { frames } => {
                     eprintln!("DROPOUT: {frames} frames replaced by silence.");
                 }
