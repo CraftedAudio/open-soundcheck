@@ -694,7 +694,8 @@ def content():
     h2(s, "Auto-markers")
     s.append(p("With <b>Auto</b> on (transport bar, or " + key("Shift") + " + " + key("M")
                + "), the app marks songs by itself while recording. After a silence, the "
-               "point where the level rises gets a <i>Song 1</i>, <i>Song 2</i>… marker; "
+               "point where the level rises gets a song start marker, named from the "
+               "setlist if the show has one, else <i>Song 1</i>, <i>Song 2</i>…; "
                "when the music stops and the silence lasts long enough, a <i>Song 1 end</i> "
                "marker goes back to where the silence began. Auto-markers are cyan on the "
                "ruler and tagged <i>auto</i> in the markers panel; rename them like any "
@@ -734,6 +735,46 @@ def content():
         "A scene recall at a song start counts as the start of that song for "
         "auto-markers.",
     ])
+    h2(s, "Setlist and Go")
+    s.append(p("A setlist names your song markers and tells you how the show is doing "
+               "against the plan. Open it with the <b>Setlist</b> button under the transport, or "
+               "<i>View → Setlist</i>. It is saved in the show."))
+    s += bullets([
+        "<b>Add song</b>, or <b>Paste list…</b> with one song per line: just the name, "
+        "or <i>name</i>, <i>m:ss</i> and <i>BPM</i> separated by tabs (a copy from a "
+        "spreadsheet works) or semicolons.",
+        "For each song: name, target duration (m:ss), BPM, time signature (default "
+        "4/4) and <b>Auto</b> (an auto-marker may start this song; otherwise it waits "
+        "for Go). Use the up and down arrows to reorder and × to remove. <b>Changeover</b> is the planned "
+        "time between songs.",
+        "While recording, every song start takes the next song's name: a <b>Go</b>, an "
+        "auto-marker start, or, with auto-markers on, a marker you add, a remote marker "
+        "or a console scene recall that starts a song. With auto-markers off, only Go "
+        "moves through the setlist; other markers keep their own names. When the setlist "
+        "is used up, song starts are named <i>Song N</i> again.",
+        "<b>Go</b> (" + key("G") + ", or the phone, or OSC) places the next song's start "
+        "marker at once. It works only while recording and while there is a next song. "
+        "A second Go within 2 seconds is ignored, so a double press cannot skip a song.",
+        "The next song is the one after the last song started. To play songs out of "
+        "order (an encore, a cut song) choose another one under <b>Next</b> in the "
+        "Setlist window or on the phone; <b>Follow the setlist</b> goes back to the "
+        "order. A pick is used once.",
+    ])
+    s.append(p("Under the transport you see the song playing, its time against its "
+               "target (red once it runs over), its BPM, how far <b>ahead or behind</b> the "
+               "set the show is, and the next song. The plan starts when the first song "
+               "starts; each song's planned start adds the targets and changeovers of the "
+               "songs before it (songs without a target count as 0, skipped songs still "
+               "count). <i>1:20 behind</i> means this song started 1 minute 20 later than "
+               "planned, or the current song is running that much over its target."))
+    h2(s, "Tap tempo")
+    s.append(p("Press <b>Tap</b> (or " + key("T") + ") along with the band, at least 4 "
+               "times. The BPM is the average of the last taps (up to 8) and is shown "
+               "next to the current song's BPM with the difference, e.g. <i>124.0 BPM "
+               "(song 128.0, −4.0)</i>. A pause of over 2 seconds starts over. "
+               "<b>Save</b> stores the tapped BPM as the song's BPM (the current song, or "
+               "the next one before the first song). On the phone, taps are timed on the "
+               "phone itself, so a slow network does not change the result."))
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
                "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
@@ -898,6 +939,12 @@ def content():
         "Type a name and tap <b>Add</b> to drop a marker at the playhead, or leave the "
         "name empty for <i>Marker N</i>.",
         "<b>Auto-markers</b> switches auto-markers (chapter 6) on and off.",
+        "With a setlist, a card shows the song playing, its time against its target, "
+        "ahead or behind the set, the BPM and the next song. Pick another next song "
+        "from the list; <b>Go</b> starts the next song (chapter 6); <i>Waiting for Go</i> "
+        "means the next song will not start by itself.",
+        "<b>Tap</b> works like the app's tap tempo; the phone times the taps and sends "
+        "only the BPM.",
         "When the app refuses a command (no recording folder, nothing armed), the "
         "phone shows why for a few seconds.",
         "<i>Not connected</i> means the phone cannot reach the computer: check the "
@@ -918,6 +965,10 @@ def content():
         ["/osmt/record/stop 1", "Stop recording. Without the 1 it is ignored, and the "
          "sender is told so."],
         ["/osmt/automark/on, /osmt/automark/off", "Auto-markers on / off"],
+        ["/osmt/go", "Go: start the next song now"],
+        ["/osmt/song/next 3", "Make song 3 of the setlist the next song"],
+        ["/osmt/tap", "One tap of tap tempo (timed when it arrives, so less precise "
+         "than the phone)"],
         ["/osmt/status", "One status reply"],
         ["/osmt/subscribe", "Status updates for 60 seconds; send it again to renew"],
     ], [2.6 * inch, W - 2.6 * inch]))
@@ -927,8 +978,10 @@ def content():
         "Replies go to the address and port the message came from, as "
         "<i>/osmt/status/...</i> messages: <i>mode</i>, <i>position</i>, <i>take</i>, "
         "<i>recording</i>, <i>disk</i>, <i>dropouts</i>, <i>loop</i>, <i>automark</i>, <i>show</i>, "
-        "<i>message</i> (why a command was refused), <i>markers</i> and one "
-        "<i>marker</i> per marker.",
+        "<i>song</i>, <i>next</i>, <i>songtime</i>, <i>target</i>, <i>ahead</i> (seconds, "
+        "negative = behind), <i>pacing</i> (as text), <i>bpm</i>, <i>tap</i>, "
+        "<i>waitgo</i>, <i>message</i> (why a command was refused), <i>markers</i> and one "
+        "<i>marker</i> per marker. Times and BPMs are −1 when there is none.",
     ])
     h2(s, "Safety")
     s += bullets([
@@ -952,6 +1005,8 @@ def content():
         [key("S"), "Splice (while recording)"],
         [key("M"), "Add a marker at the playhead"],
         [key("Shift") + " + " + key("M"), "Auto-markers on / off"],
+        [key("G"), "Go: start the next song of the setlist (while recording)"],
+        [key("T"), "Tap tempo"],
         [key("Home"), "Go to the start"],
         [key("PgUp") + " / " + key("PgDn"), "Previous / next marker"],
         [key("L"), "Loop the selection, or the section between markers; again to stop"],
