@@ -627,7 +627,11 @@ fn an_auto_marker_start_skips_exactly_the_elapsed_samples() {
     let mut want = expected_click(joined, tail.len(), &grid, ClickSound::Stick, 1.0, AUTO_RATE);
     // A beat that began just before it was found sounds with its start cut.
     let prev = osmt_core::click::beat_frame(at, 4000.0, first_beat - 1);
-    let sound = click_sound(ClickSound::Stick, (first_beat - 1).is_multiple_of(4), AUTO_RATE);
+    let sound = click_sound(
+        ClickSound::Stick,
+        (first_beat - 1).is_multiple_of(4),
+        AUTO_RATE,
+    );
     for (i, &x) in sound.iter().enumerate() {
         let f = prev + i as u64;
         if f >= joined {
