@@ -427,6 +427,8 @@ def content():
         "and lane order to group the band the way you think about it.",
         "Auto-markers: song starts and ends marked by level, so nobody has to watch the "
         "transport during the show.",
+        "Track names and colors from the console (Behringer X32/M32 and Wing, Yamaha TF, "
+        "QL, CL, DM3 and DM7) or from a CSV file, read-only.",
         "A meter bridge for the line check, labeled with each track's name and channel.",
         "Select a song (or any range), loop it, and export it as stems: one file per "
         "track, sample-exact, ready for a mix or for the artist.",
@@ -601,11 +603,40 @@ def content():
     s += bullets([
         "<b>Paste names…</b> takes one name per line, e.g. copied from the console or a "
         "spreadsheet: line 1 names track 1, and so on.",
+        "<b>Import names…</b> takes names, colors and channel numbers from the console "
+        "or a CSV file (see <i>Names from the console</i> below).",
         "<b>Format</b>: 24-bit PCM (the default) or 32-bit float.",
         "Lowering the track count removes tracks from the end, after asking. Existing "
         "names and channels never change when you add tracks.",
         "Save with <i>File → Save show</i> (or <i>Save show as…</i>). The title bar shows "
         "* while there are unsaved changes.",
+    ])
+    h2(s, "Names from the console")
+    s.append(p("<i>Tracks → Import names…</i> fills in track names and colors from a CSV "
+               "file, a pasted table, or the console itself. A preview shows each console "
+               "channel, the track it goes to and what changes; nothing changes until you "
+               "click <b>Apply</b>. Importing is locked while recording."))
+    s += bullets([
+        "<b>The console</b>: set it up once under <i>Options → Console…</i>: the console "
+        "type and its IP address, then <b>Test connection</b>. Supported: Behringer "
+        "X32 and Midas M32, Behringer Wing, and Yamaha TF, QL, CL, DM3 and DM7 (allow "
+        "external control on the Yamaha). The app only <i>reads</i>: it sends queries and "
+        "never changes anything on the console. Console support is experimental until "
+        "it has been checked on each model.",
+        "<b>CSV or paste</b>: one row per channel, <i>channel,name,color</i> (color is "
+        "optional), separated by commas, semicolons or tabs, as most consoles and "
+        "spreadsheets export. A first row of headings is skipped; rows that cannot be "
+        "used are listed in the preview. Colors are <i>#RRGGBB</i> or a name such as "
+        "red, blue or light gray.",
+        "<b>Which track</b>: by default console channel 5 goes to the track on channel 5, "
+        "and channel numbers stay. <i>Tracks in order</i> instead gives row 1 to track 1, "
+        "row 2 to track 2…, and each track takes the row's channel number.",
+        "<b>Add tracks</b> adds a track for every console channel that has none, on that "
+        "channel. Existing tracks, lane order and track numbers never change.",
+        "Console colors become the nearest of the 16 track colors. A channel with no "
+        "name or no color on the console leaves the track's name or color as it is "
+        "(untick <i>Keep names where the console has none</i> to reset those names).",
+        "<i>Options → Console</i> is saved in the show.",
     ])
     h2(s, "Arrange the lanes")
     s.append(picture("lane-headers", "Lane headers: drag handle, number, name, channel, "
@@ -968,6 +999,7 @@ osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
+osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 """))
     s += bullets([
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
@@ -979,6 +1011,9 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 
         "channel layout.",
         "<b>export</b>: <i>--range A-B</i>, <i>--take N</i> or <i>--sections</i>, with "
         "<i>--name</i> for the folder.",
+        "<b>console-names</b>: reads the channel names and colors from an X32/M32 "
+        "(<i>x32</i>), Wing (<i>wing</i>) or Yamaha (<i>yamaha</i>); <i>--csv</i> writes "
+        "a list for <i>Import names…</i>.",
         "<b>meter</b>, <b>record</b> and <b>play</b> take <i>--host</i> and "
         "<i>--device</i>; <i>--host fake</i> needs no hardware. "
         "<i>osmt-cli help &lt;command&gt;</i> lists all options.",
@@ -1017,6 +1052,11 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 
          "the minimum sound, or listen only to close-miked tracks. Nothing: lower the "
          "threshold, or shorten the silence if the band plays songs back to back. "
          "Nothing is marked until the first silence after Record."],
+        ["The console does not answer", "Check the IP address and that the computer is "
+         "on the console's network. X32/M32: remote control on, UDP port 10023. Wing: "
+         "UDP port 2223. Yamaha: external control allowed, TCP port 49280. A firewall "
+         "may block the replies. If it still fails, export a CSV channel list from the "
+         "console and import that."],
         ["<i>Remote: error</i> in the status bar", "Another program uses the port. "
          "Change it under <i>Options → Remote control → Ports</i>."],
     ]
