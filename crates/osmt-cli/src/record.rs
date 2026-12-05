@@ -5,16 +5,22 @@
 //! While recording, type a line and press Enter:
 //! - `s` splices (new take, gapless, FR-23)
 //! - `m [name]` adds a marker (FR-10)
+//! - `g` is Go: the next setlist song starts now, with its tied segments
+//!   (FR-31)
+//! - `c` switches the click on or off (FR-30)
 //! - `stop` stops (typed in full: a small record-safe guard, FR-06)
 //!
 //! A show with play tracks plays their fixed segments from the record start
-//! on the play tracks' outputs (FR-31), from the show's media folder.
+//! on the play tracks' outputs (FR-31), from the show's media folder, and
+//! tied segments on their songs' start markers. `--click` starts with the
+//! click on, on the show's click track.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::{unbounded, Receiver};
+use osmt_core::click::initial_tempo;
 use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig, ShowFolder};
 use osmt_engine::{
     open_device, AutoSplice, InputConfig, OutputConfig, Recorder, RecorderEvent, RecorderOptions,
@@ -31,14 +37,19 @@ pub struct RecordArgs {
     pub seconds: Option<f64>,
     pub auto_splice_min: Option<f64>,
     pub auto_splice_gb: Option<f64>,
+    pub click: bool,
 }
 
 enum Input {
     Splice,
     Marker(String),
+    Go,
+    Click,
     Stop,
     Help(String),
 }
+
+const HELP: &str = "s = splice, m [name] = marker, g = Go, c = click on/off, stop = stop";
 
 fn read_stdin() -> Receiver<Input> {
     let (tx, rx) = unbounded();
@@ -48,6 +59,8 @@ fn read_stdin() -> Receiver<Input> {
             let t = line.trim();
             let cmd = match t {
                 "s" | "splice" => Input::Splice,
+                "g" | "go" => Input::Go,
+                "c" | "click" => Input::Click,
                 "stop" => Input::Stop,
                 _ if t == "m" || t.starts_with("m ") => Input::Marker(t[1..].trim().to_owned()),
                 _ => Input::Help(t.to_owned()),
@@ -141,6 +154,14 @@ pub fn record(args: RecordArgs) -> Result<()> {
         bail!("no armed track is available on this device");
     }
 
+    if args.click {
+        if let Some(p) = session.show.click_problem() {
+            bail!("--click: {p}");
+        }
+        if session.show.click.is_none() {
+            bail!("--click: the show has no click track (\"click\" in the show config)");
+        }
+    }
     // Play tracks (FR-31): open the outputs and cue before recording.
     let show_dir = crate::media::show_dir(&args.show)?;
     session.show_folder = Some(ShowFolder::new(&show_dir, folder.root()));
@@ -172,13 +193,28 @@ pub fn record(args: RecordArgs) -> Result<()> {
                 eprintln!("ERROR: {msg}");
             }
         }
+        if session.show.click_problem().is_none() {
+            rec.set_click(session.show.click.clone());
+        }
+    }
+    let setlist = session.show.setlist.clone();
+    // The first song's tempo, else 120 BPM in 4/4.
+    let first_song = setlist.as_ref().and_then(|l| l.songs.first()).map(|s| s.id);
+    let click_start = initial_tempo(setlist.as_ref(), None, first_song, None);
+    if args.click {
+        if rec.play_lanes().is_empty() {
+            bail!("--click: the click's track is not on this device's outputs");
+        }
+        rec.set_click_on(true, click_start);
+        eprintln!("Click on: {:.1} BPM.", click_start.bpm);
     }
 
     let take = rec.record(folder.clone(), session)?;
     eprintln!(
-        "Recording {armed} tracks into {}, take {take:03}. Type: s = splice, m [name] = marker, stop = stop.",
+        "Recording {armed} tracks into {}, take {take:03}. Type: {HELP}.",
         folder.root().display()
     );
+    let mut next_song: Option<u32> = None;
 
     let input = read_stdin();
     let start = Instant::now();
@@ -204,10 +240,26 @@ pub fn record(args: RecordArgs) -> Result<()> {
                 };
                 rec.add_marker(name)?;
             }
+            Ok(Input::Go) => {
+                let song = next_song.and_then(|id| setlist.as_ref()?.song(id));
+                match song {
+                    Some(s) => rec.start_song(s.name.clone(), s.id)?,
+                    None => eprintln!("Go: there is no next song in the setlist."),
+                }
+            }
+            Ok(Input::Click) => {
+                if rec.play_lanes().is_empty() {
+                    eprintln!("Click: the show has no play track on this device.");
+                } else {
+                    let (on, _) = rec.click();
+                    rec.set_click_on(!on, click_start);
+                    eprintln!("Click {}.", if on { "off" } else { "on" });
+                }
+            }
             Ok(Input::Stop) => break rec.stop()?,
             Ok(Input::Help(t)) => {
                 if !t.is_empty() {
-                    eprintln!("Unknown command \"{t}\". Type: s = splice, m [name] = marker, stop = stop.");
+                    eprintln!("Unknown command \"{t}\". Type: {HELP}.");
                 }
             }
             Err(_) => {}
@@ -244,7 +296,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     None => {}
                 },
                 // Song names come with the markers.
-                RecorderEvent::NextSong(_) => {}
+                RecorderEvent::NextSong(n) => next_song = n,
                 RecorderEvent::Dropout { frames } => {
                     eprintln!("DROPOUT: {frames} frames replaced by silence.");
                 }
@@ -270,8 +322,12 @@ pub fn record(args: RecordArgs) -> Result<()> {
             let play = if rec.play_lanes().is_empty() {
                 String::new()
             } else {
+                let click = match rec.click() {
+                    (true, Some(t)) => format!("  click {:.1} BPM", t.bpm),
+                    _ => String::new(),
+                };
                 format!(
-                    "  play underruns {}  limited {}",
+                    "  play underruns {}  limited {}{click}",
                     rec.play_underruns(),
                     rec.play_limited()
                 )

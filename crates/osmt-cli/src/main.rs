@@ -86,7 +86,8 @@ enum Command {
     /// Record a show's armed tracks into a recording folder.
     ///
     /// While recording, type `s` + Enter to splice, `m [name]` + Enter for a
-    /// marker, `stop` + Enter to stop.
+    /// marker, `g` for Go (the next setlist song), `c` to switch the click
+    /// on or off, `stop` + Enter to stop.
     Record {
         /// Show config (.osmt): tracks, names, channels, sample rate and format.
         #[arg(long)]
@@ -112,6 +113,9 @@ enum Command {
         /// Auto-splice when files reach N GB.
         #[arg(long)]
         auto_splice_gb: Option<f64>,
+        /// Start with the click on, on the show's click track (FR-30).
+        #[arg(long)]
+        click: bool,
     },
     /// Play a recording folder back to a device's outputs (virtual soundcheck).
     ///
@@ -265,6 +269,7 @@ fn main() -> Result<()> {
             seconds,
             auto_splice_min,
             auto_splice_gb,
+            click,
         } => record::record(record::RecordArgs {
             show,
             out,
@@ -274,6 +279,7 @@ fn main() -> Result<()> {
             seconds,
             auto_splice_min,
             auto_splice_gb,
+            click,
         }),
         Command::Play {
             folder,
