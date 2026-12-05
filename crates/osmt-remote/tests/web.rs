@@ -192,6 +192,9 @@ fn status_json_matches_the_board() {
             pacing: "0:45 ahead".into(),
             bpm: None,
             tapped_bpm: Some(120.0),
+            click: false,
+            click_bpm: Some(120.0),
+            click_available: true,
         },
         markers: vec![MarkerStatus {
             name: "Ballad".into(),
@@ -234,6 +237,9 @@ fn status_json_matches_the_board() {
                 "pacing": "0:45 ahead",
                 "bpm": null,
                 "tapped_bpm": 120.0,
+                "click": false,
+                "click_bpm": 120.0,
+                "click_available": true,
             },
             "markers": [{"name": "Ballad", "time": 106.0}],
             "message": {"id": 3, "text": "Splice refused: not recording."},
@@ -325,6 +331,12 @@ fn every_command_arrives_from_the_phone() {
             json!({"command": "tap", "bpm": 126.5}),
             RemoteCommand::TappedBpm(126.5),
         ),
+        (json!({"command": "click_on"}), RemoteCommand::Click(true)),
+        (json!({"command": "click_off"}), RemoteCommand::Click(false)),
+        (
+            json!({"command": "tempo", "bpm": 126.5}),
+            RemoteCommand::ClickTempo(126.5),
+        ),
     ];
     let n = cases.len();
     for (body, want) in cases {
@@ -335,7 +347,7 @@ fn every_command_arrives_from_the_phone() {
         assert_eq!(got.from, RemoteSource::Web(a.me));
     }
     assert_eq!(r.wakes.load(Ordering::SeqCst), n);
-    assert_eq!(COMMAND_NAMES.len(), 16);
+    assert_eq!(COMMAND_NAMES.len(), 19);
 }
 
 #[test]
@@ -360,6 +372,9 @@ fn every_command_the_page_sends_is_accepted() {
         "go",
         "next_song",
         "tap",
+        "click_on",
+        "click_off",
+        "tempo",
     ] {
         assert!(used.contains(&want), "the page never sends {want}");
     }
@@ -406,6 +421,8 @@ fn bad_requests_send_no_command() {
         json!({"command": "tap", "bpm": 0}),
         json!({"command": "tap", "bpm": -90}),
         json!({"command": "tap", "bpm": "fast"}),
+        json!({"command": "tempo"}),
+        json!({"command": "tempo", "bpm": -1}),
     ] {
         let a = r.command(body.clone(), Some(PIN));
         assert_eq!(a.code, 400, "{body}");

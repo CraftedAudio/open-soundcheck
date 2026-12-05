@@ -17,6 +17,8 @@
 //! | `/osmt/go` | Go: start the next song (FR-31) |
 //! | `/osmt/song/next` (int, 1-based) | choose the next song (FR-29) |
 //! | `/osmt/tap` | one tap of tap tempo, timed on arrival (FR-30) |
+//! | `/osmt/click/on`, `/osmt/click/off` | click on / off (FR-30) |
+//! | `/osmt/tempo` (float BPM) | the click tempo, from the next beat (FR-30) |
 //! | `/osmt/status`, `/osmt/subscribe` | one status reply / updates for a while |
 //!
 //! Many OSC buttons send `1` when pressed and `0` when released, so a
@@ -123,6 +125,12 @@ pub fn parse_message(msg: &OscMessage) -> OscAction {
         "/osmt/automark/off" => C::AutoMarkers(false),
         "/osmt/go" => C::Go,
         "/osmt/tap" => C::Tap,
+        "/osmt/click/on" => C::Click(true),
+        "/osmt/click/off" => C::Click(false),
+        "/osmt/tempo" => match args.first().and_then(number) {
+            Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::ClickTempo(bpm),
+            _ => return OscAction::Ignore,
+        },
         "/osmt/song/next" => match args.first().and_then(number) {
             Some(n) if n >= 1.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => {
                 C::NextSong(Some(n as u32))
@@ -183,6 +191,8 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
         msg("pacing", vec![OscType::String(sl.pacing.clone())]),
         msg("bpm", vec![opt_float(sl.bpm)]),
         msg("tap", vec![opt_float(sl.tapped_bpm)]),
+        msg("click", vec![OscType::Int(i32::from(sl.click))]),
+        msg("clicktempo", vec![opt_float(sl.click_bpm)]),
         msg("waitgo", vec![OscType::Int(i32::from(sl.waiting_for_go))]),
         msg(
             "message",

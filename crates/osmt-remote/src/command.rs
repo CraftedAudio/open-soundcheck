@@ -47,6 +47,10 @@ pub enum RemoteCommand {
     /// A BPM tapped and timed on the phone (FR-30): only the result is
     /// sent, so network delay does not change it.
     TappedBpm(f64),
+    /// Switch the click on (`true`) or off (FR-30).
+    Click(bool),
+    /// Set the click tempo in BPM (FR-30): it takes over at the next beat.
+    ClickTempo(f64),
 }
 
 /// Where a remote command came from, for the app's log.

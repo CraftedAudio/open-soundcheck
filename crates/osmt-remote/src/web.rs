@@ -205,7 +205,7 @@ struct CommandBody {
     /// the last one started.
     #[serde(default)]
     song: Option<u32>,
-    /// `tap`: the BPM tapped on the phone.
+    /// `tap`: the BPM tapped on the phone; `tempo`: the click tempo.
     #[serde(default)]
     bpm: Option<f64>,
 }
@@ -220,7 +220,7 @@ struct ErrorBody<'a> {
 }
 
 /// Command names of the API, for [`command_from`].
-pub const COMMAND_NAMES: [&str; 16] = [
+pub const COMMAND_NAMES: [&str; 19] = [
     "play",
     "pause",
     "toggle",
@@ -237,6 +237,9 @@ pub const COMMAND_NAMES: [&str; 16] = [
     "go",
     "next_song",
     "tap",
+    "click_on",
+    "click_off",
+    "tempo",
 ];
 
 /// Maps an API command to a [`RemoteCommand`]. `Err` has the error code and
@@ -267,6 +270,12 @@ fn command_from(
         "tap" => match body.bpm {
             Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::TappedBpm(bpm),
             _ => return Err(("bpm", "Tap needs a BPM")),
+        },
+        "click_on" => C::Click(true),
+        "click_off" => C::Click(false),
+        "tempo" => match body.bpm {
+            Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::ClickTempo(bpm),
+            _ => return Err(("bpm", "Tempo needs a BPM")),
         },
         "stop_recording" if body.confirm => C::StopRecording,
         "stop_recording" => return Err(("confirm", "Hold Stop for 1 second to stop recording")),

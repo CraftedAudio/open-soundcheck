@@ -78,6 +78,12 @@ pub struct SetlistStatus {
     pub bpm: Option<f64>,
     /// The last tapped BPM (tap tempo).
     pub tapped_bpm: Option<f64>,
+    /// Whether the click is on (FR-30).
+    pub click: bool,
+    /// The click's tempo in BPM, once it has one.
+    pub click_bpm: Option<f64>,
+    /// Whether there is a click to switch on (its play track is set).
+    pub click_available: bool,
 }
 
 /// Snapshot of the app's state for remotes.

@@ -146,6 +146,10 @@
     <button id="b-tap" class="big">Tap<small id="tap-bpm">tap 4 times</small></button>
   </div>
   <div id="tap-info" class="facts tapinfo hidden"></div>
+  <div id="click-row" class="grid two hidden">
+    <button id="b-click" aria-pressed="false">Click: off<small id="click-bpm"></small></button>
+    <button id="b-use-tap" disabled>Use tapped tempo<small>for the click</small></button>
+  </div>
 
   <div class="grid">
     <button id="b-start" aria-label="Go to start">&#9198; Start</button>
@@ -345,6 +349,7 @@
       }
       text(info, t);
     }
+    $("b-use-tap").disabled = tapped == null;
   }
   $("b-tap").addEventListener("pointerdown", (e) => {
     e.preventDefault();
@@ -406,6 +411,24 @@
     }
     renderTap();
   }
+  function renderClick(s) {
+    const sl = s.setlist || {};
+    $("click-row").classList.toggle("hidden", !sl.click_available);
+    const on = !!sl.click;
+    const b = $("b-click");
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+    b.firstChild.textContent = on ? "Click: on" : "Click: off";
+    text($("click-bpm"), sl.click_bpm != null ? bpmText(sl.click_bpm) + " BPM" : "");
+    $("b-use-tap").disabled = tapped == null;
+  }
+  $("b-click").addEventListener("click", () => {
+    if (status && status.setlist && status.setlist.click) cmd("click_off");
+    else cmd("click_on");
+  });
+  $("b-use-tap").addEventListener("click", () => {
+    if (tapped != null) cmd("tempo", { bpm: Math.round(tapped * 100) / 100 });
+  });
   $("next-pick").addEventListener("change", (e) => {
     const v = e.target.value;
     cmd("next_song", { song: v ? Number(v) : null });
@@ -443,6 +466,7 @@
     $("b-auto").setAttribute("aria-pressed", String(auto));
     text($("b-auto"), auto ? "Auto-markers: on" : "Auto-markers: off");
     renderSetlist(s);
+    renderClick(s);
     const key = JSON.stringify(s.markers);
     if (key !== lastMarkers) {
       lastMarkers = key;

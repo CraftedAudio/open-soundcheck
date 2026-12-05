@@ -138,6 +138,8 @@ fn every_address_gives_its_command_from_the_sender() {
         ("/osmt/automark/off", RemoteCommand::AutoMarkers(false)),
         ("/osmt/go", RemoteCommand::Go),
         ("/osmt/tap", RemoteCommand::Tap),
+        ("/osmt/click/on", RemoteCommand::Click(true)),
+        ("/osmt/click/off", RemoteCommand::Click(false)),
     ];
     let n = cases.len();
     for (addr, want) in cases {
@@ -175,6 +177,26 @@ fn next_song_takes_a_setlist_number() {
 }
 
 #[test]
+fn tempo_takes_a_bpm() {
+    let r = rig();
+    use OscType::*;
+    r.send(&msg("/osmt/tempo", vec![Float(126.5)]));
+    assert_eq!(r.next().command, RemoteCommand::ClickTempo(126.5));
+    r.send(&msg("/osmt/tempo", vec![Int(90)]));
+    assert_eq!(r.next().command, RemoteCommand::ClickTempo(90.0));
+    // No number, a release (0), a negative or text: nothing.
+    for args in [
+        vec![],
+        vec![Float(0.0)],
+        vec![Float(-90.0)],
+        vec![String("fast".into())],
+    ] {
+        r.send(&msg("/osmt/tempo", args));
+    }
+    r.assert_nothing_before_sentinel();
+}
+
+#[test]
 fn button_releases_are_ignored() {
     let r = rig();
     for addr in [
@@ -184,6 +206,8 @@ fn button_releases_are_ignored() {
         "/osmt/loop",
         "/osmt/go",
         "/osmt/tap",
+        "/osmt/click/on",
+        "/osmt/click/off",
     ] {
         r.send(&msg(addr, vec![OscType::Float(0.0)]));
         r.send(&msg(addr, vec![OscType::Int(0)]));
@@ -280,6 +304,9 @@ fn status_reply_matches_the_board() {
             pacing: "1:20 behind".into(),
             bpm: Some(128.0),
             tapped_bpm: Some(126.5),
+            click: true,
+            click_bpm: Some(128.0),
+            click_available: true,
         },
         markers: vec![
             MarkerStatus {
@@ -326,6 +353,8 @@ fn status_reply_matches_the_board() {
     );
     assert_eq!(arg(&s, "/osmt/status/bpm"), [Float(128.0)]);
     assert_eq!(arg(&s, "/osmt/status/tap"), [Float(126.5)]);
+    assert_eq!(arg(&s, "/osmt/status/click"), [Int(1)]);
+    assert_eq!(arg(&s, "/osmt/status/clicktempo"), [Float(128.0)]);
     assert_eq!(arg(&s, "/osmt/status/waitgo"), [Int(1)]);
     assert_eq!(arg(&s, "/osmt/status/markers"), [Int(2)]);
     let markers: Vec<_> = s
@@ -350,6 +379,8 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/song"), [String("".into())]);
     assert_eq!(arg(&s, "/osmt/status/target"), [Float(-1.0)]);
     assert_eq!(arg(&s, "/osmt/status/tap"), [Float(-1.0)]);
+    assert_eq!(arg(&s, "/osmt/status/click"), [Int(0)]);
+    assert_eq!(arg(&s, "/osmt/status/clicktempo"), [Float(-1.0)]);
     assert_eq!(
         arg(&s, "/osmt/status/message"),
         [String(std::string::String::new())]
