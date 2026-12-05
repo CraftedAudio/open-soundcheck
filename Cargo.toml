@@ -7,6 +7,7 @@ members = [
     "crates/osmt-cli",
     "crates/osmt-app",
     "crates/osmt-remote",
+    "crates/osmt-console",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ osmt-core = { path = "crates/osmt-core" }
 osmt-wav = { path = "crates/osmt-wav" }
 osmt-engine = { path = "crates/osmt-engine" }
 osmt-remote = { path = "crates/osmt-remote" }
+osmt-console = { path = "crates/osmt-console" }
 
 # External crates (see CLAUDE.md "Preferred crates"; ask before adding others)
 cpal = "0.18.2"

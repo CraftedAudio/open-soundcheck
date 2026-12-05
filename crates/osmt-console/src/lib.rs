@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Console channel names for Open Soundcheck MT (FR-28).
+//!
+//! - [`parse_channel_list`]: a CSV file or pasted table (`channel,name[,color]`).
+//! - [`read_channels`]: a one-way read from a Behringer X32/M32 or Wing (OSC
+//!   over UDP) or a Yamaha TF, QL, CL, DM3 or DM7 (text protocol over TCP).
+//!   The clients only ever send the queries on their fixed lists
+//!   ([`X32Query`], [`WingQuery`], [`YamahaQuery`]); none of them can change
+//!   the console.
+//! - [`ImportPlan`]: the preview of what an import changes in a show, and
+//!   applying it under the track rules (FR-18 to FR-22).
+//!
+//! Console colors map to the nearest FR-25 preset ([`colors`]).
+//!
+//! This crate has no audio, GUI or engine dependencies.
+
+pub mod colors;
+mod csv;
+mod error;
+mod import;
+mod osc;
+mod read;
+mod yamaha;
+
+pub use csv::{parse_channel_list, CsvProblem, CsvResult};
+pub use error::ConsoleError;
+pub use import::{ImportOptions, ImportPlan, ImportRow, Mapping};
+pub use osc::{WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS};
+pub use read::{read_channels, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
+pub use yamaha::{yamaha_channel_limit, YamahaQuery, YAMAHA_MAX_CHANNELS};
+
+pub use osmt_core::{ConsoleKind, ConsoleSettings};
+
+/// One console input channel: its number, name and color.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleChannel {
+    /// 1-based console channel number.
+    pub channel: u32,
+    /// Name on the console (trimmed; may be empty).
+    pub name: String,
+    /// Color as `#RRGGBB` (a preset for console colors), or `None` for no
+    /// color (off) or none given.
+    pub color: Option<String>,
+}

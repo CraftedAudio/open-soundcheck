@@ -488,7 +488,7 @@ fn hand_edited_colors_and_lane_order_load_leniently() {
 
 #[test]
 fn v2_auto_markers_and_marker_sources_round_trip() {
-    // The parts of the SPEC v2 examples implemented so far (Milestone 14).
+    // The parts of the SPEC v2 examples implemented so far (Milestones 14, 15).
     let show_json = r#"{
   "format": "osmt-show",
   "version": 2,
@@ -497,10 +497,19 @@ fn v2_auto_markers_and_marker_sources_round_trip() {
   "sample_format": "pcm24",
   "tracks": [ { "id": 1, "name": "Kick In", "channel": 1, "armed": true } ],
   "auto_markers": { "enabled": false, "track_ids": null, "threshold_db": -50.0,
-                    "silence_s": 10.0, "min_sound_s": 0.5, "mark_ends": true }
+                    "silence_s": 10.0, "min_sound_s": 0.5, "mark_ends": true },
+  "console": { "kind": "x32", "address": "192.168.1.50", "markers_on_scene_recall": false }
 }"#;
     let show = ShowConfig::from_json(show_json).unwrap();
     assert_eq!(show.auto_markers, Some(AutoMarkerSettings::default()));
+    assert_eq!(
+        show.console,
+        Some(ConsoleSettings {
+            kind: ConsoleKind::X32,
+            address: "192.168.1.50".into(),
+            markers_on_scene_recall: false,
+        })
+    );
     let a: Value = serde_json::from_str(show_json).unwrap();
     let b: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
     assert_eq!(a, b);

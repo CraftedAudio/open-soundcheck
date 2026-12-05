@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Console clients against simulated consoles on loopback (FR-28): names
+//! and colors are read, and nothing but the allowed queries is sent.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::collections::HashSet;
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
+use common::{OscSim, YamahaOptions, YamahaSim};
+use osmt_console::{
+    colors, read_channels, ConsoleError, ConsoleKind, ConsoleRead, WingQuery, X32Query, YamahaQuery,
+};
+use osmt_core::preset_color;
+
+const TIMEOUT: Duration = Duration::from_millis(500);
+
+fn read(kind: ConsoleKind, addr: std::net::SocketAddr) -> Result<ConsoleRead, ConsoleError> {
+    read_channels(kind, &addr.to_string(), TIMEOUT, &mut |_, _| true)
+}
+
+fn preset(name: &str) -> Option<String> {
+    preset_color(name).map(str::to_owned)
+}
+
+/// Every OSC message was a query (no arguments) on the allowed list.
+fn assert_only_osc_queries(sim: &OscSim, allowed: &HashSet<String>) {
+    let got = sim.received();
+    assert!(!got.is_empty());
+    for m in got {
+        assert!(m.args.is_empty(), "{} sent with arguments", m.addr);
+        assert!(
+            allowed.contains(&m.addr),
+            "{} is not an allowed query",
+            m.addr
+        );
+    }
+}
+
+#[test]
+fn x32_names_and_colors() {
+    let sim = OscSim::x32(
+        "X32C",
+        vec![("Kick In", 1), ("Snare  ", 12), ("", 0), ("Vox", 7)],
+    );
+    let r = read(ConsoleKind::X32, sim.addr).unwrap();
+    assert_eq!(r.model.as_deref(), Some("X32C"));
+    assert_eq!(r.channels.len(), 32);
+    let c = &r.channels;
+    assert_eq!((c[0].channel, c[0].name.as_str()), (1, "Kick In"));
+    assert_eq!(c[0].color, preset("red"));
+    assert_eq!(c[1].name, "Snare", "trimmed");
+    assert_eq!(c[1].color, preset("blue"), "inverted blue");
+    assert_eq!((c[2].name.as_str(), c[2].color.as_ref()), ("", None));
+    assert_eq!(c[3].color, preset("light gray"));
+    assert_eq!(c[31].channel, 32);
+
+    let allowed: HashSet<String> = X32Query::all().into_iter().map(|q| q.address()).collect();
+    assert_only_osc_queries(&sim, &allowed);
+}
+
+#[test]
+fn wing_names_and_colors() {
+    let sim = OscSim::wing(vec![("Kick", 9), ("Bass DI", 2)]);
+    let r = read(ConsoleKind::Wing, sim.addr).unwrap();
+    assert_eq!(r.channels.len(), 40);
+    assert_eq!(r.channels[0].name, "Kick");
+    assert_eq!(r.channels[0].color, colors::wing_color(9));
+    assert_eq!(r.channels[0].color, preset("red"));
+    assert_eq!(r.channels[1].color, preset("blue"));
+    assert_eq!(r.channels[39].channel, 40);
+
+    let allowed: HashSet<String> = WingQuery::all().into_iter().map(|q| q.address()).collect();
+    assert_only_osc_queries(&sim, &allowed);
+}
+
+fn assert_only_yamaha_queries(sim: &YamahaSim) {
+    let allowed: HashSet<String> = YamahaQuery::all().into_iter().map(|q| q.line()).collect();
+    let got = sim.received();
+    assert!(!got.is_empty());
+    for line in got {
+        assert!(allowed.contains(&line), "{line:?} is not an allowed query");
+        assert!(!line.starts_with("set"), "{line}");
+    }
+}
+
+#[test]
+fn yamaha_tf_reads_40_channels() {
+    let names: Vec<(&str, &str)> = (0..48)
+        .map(|i| {
+            if i == 0 {
+                ("Lead Vox", "SkyBlue")
+            } else {
+                ("ch", "Off")
+            }
+        })
+        .collect();
+    let sim = YamahaSim::start(YamahaOptions {
+        model: Some("TF5"),
+        channels: names,
+        notify_noise: true,
+        ..Default::default()
+    });
+    let r = read(ConsoleKind::Yamaha, sim.addr).unwrap();
+    assert_eq!(r.model.as_deref(), Some("TF5"));
+    assert_eq!(r.channels.len(), 40, "TF limit, though the sim has more");
+    assert_eq!(r.channels[0].name, "Lead Vox");
+    assert_eq!(r.channels[0].color, preset("cyan"));
+    assert_eq!(r.channels[1].color, None, "Off");
+    assert_only_yamaha_queries(&sim);
+}
+
+#[test]
+fn yamaha_unknown_model_stops_at_error() {
+    let sim = YamahaSim::start(YamahaOptions {
+        model: None,
+        channels: vec![("Kick", "Red"), ("Snare", "MAGENTA"), ("Hat", "Green")],
+        reply_with_get: false,
+        ..Default::default()
+    });
+    let r = read(ConsoleKind::Yamaha, sim.addr).unwrap();
+    assert_eq!(r.model, None);
+    let names: Vec<&str> = r.channels.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Kick", "Snare", "Hat"]);
+    assert_eq!(r.channels[1].color, preset("pink"));
+    assert_only_yamaha_queries(&sim);
+}
+
+#[test]
+fn yamaha_dm3_and_fader_name_fallback() {
+    let chans: Vec<(&str, &str)> = (0..20).map(|_| ("Gtr", "Yellow")).collect();
+    let sim = YamahaSim::start(YamahaOptions {
+        model: Some("DM3"),
+        channels: chans,
+        fader_name_only: true,
+        ..Default::default()
+    });
+    let r = read(ConsoleKind::Yamaha, sim.addr).unwrap();
+    assert_eq!(r.channels.len(), 16);
+    assert!(r.channels.iter().all(|c| c.name == "Gtr"));
+    let got = sim.received();
+    let label_tries = got.iter().filter(|l| l.contains("Label/Name")).count();
+    assert_eq!(label_tries, 1, "Label/Name tried once, then Fader/Name");
+    assert_only_yamaha_queries(&sim);
+}
+
+#[test]
+fn silent_consoles_time_out() {
+    let sim = OscSim::silent();
+    let t = Instant::now();
+    let e = read_channels(
+        ConsoleKind::X32,
+        &sim.addr.to_string(),
+        Duration::from_millis(100),
+        &mut |_, _| true,
+    );
+    assert!(matches!(e, Err(ConsoleError::NoReply(_))), "{e:?}");
+    assert!(t.elapsed() < Duration::from_secs(2));
+    assert!(sim.received().iter().all(|m| m.addr == "/info"));
+
+    let sim = YamahaSim::start(YamahaOptions {
+        silent: true,
+        ..Default::default()
+    });
+    let e = read_channels(
+        ConsoleKind::Yamaha,
+        &sim.addr.to_string(),
+        Duration::from_millis(100),
+        &mut |_, _| true,
+    );
+    assert!(matches!(e, Err(ConsoleError::NoReply(_))), "{e:?}");
+}
+
+#[test]
+fn nothing_listening_is_an_error() {
+    let port = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let e = read_channels(
+        ConsoleKind::Yamaha,
+        &format!("127.0.0.1:{port}"),
+        Duration::from_millis(200),
+        &mut |_, _| true,
+    );
+    assert!(e.is_err());
+    let e = read_channels(
+        ConsoleKind::Wing,
+        &format!("127.0.0.1:{port}"),
+        Duration::from_millis(100),
+        &mut |_, _| true,
+    );
+    assert!(matches!(e, Err(ConsoleError::NoReply(_))), "{e:?}");
+}
+
+#[test]
+fn progress_can_cancel() {
+    let sim = OscSim::wing(Vec::new());
+    let mut calls = Vec::new();
+    let e = read_channels(
+        ConsoleKind::Wing,
+        &sim.addr.to_string(),
+        TIMEOUT,
+        &mut |d, t| {
+            calls.push((d, t));
+            d < 3
+        },
+    );
+    assert!(matches!(e, Err(ConsoleError::Cancelled)));
+    assert_eq!(calls, [(0, 40), (1, 40), (2, 40), (3, 40)]);
+    // Name and color for channels 1–3 only.
+    assert_eq!(sim.received().len(), 6);
+}

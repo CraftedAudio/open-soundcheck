@@ -10,6 +10,7 @@
 //! - [`RecordingFolder`]: folder layout and take-number allocation.
 //! - [`ExportSection`] and export names: what an export covers (FR-16, FR-24).
 //! - [`automark`]: auto-marker settings and the song start/end detector (FR-27).
+//! - [`ConsoleSettings`]: which console channel names are read from (FR-28).
 //!
 //! Both file types carry a `format` and a `version`; newer versions are
 //! refused and older ones migrated on load.
@@ -17,6 +18,7 @@
 //! This crate has no audio or GUI dependencies.
 
 pub mod automark;
+mod console;
 mod error;
 mod export;
 mod folder;
@@ -26,6 +28,7 @@ mod session;
 mod show;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
+pub use console::{ConsoleKind, ConsoleSettings};
 pub use error::{CoreError, Result};
 pub use export::{
     export_bext_description, export_file_name, numbered_export_name, ExportDir, ExportSection,
@@ -39,8 +42,9 @@ pub use session::{
     Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
 };
 pub use show::{
-    default_track_name, normalize_color, SampleFormat, ShowConfig, Track, DEFAULT_SAMPLE_RATE,
-    MAX_TRACKS, MIN_TRACKS, PRESET_COLORS, SHOW_FORMAT, SHOW_VERSION,
+    default_track_name, normalize_color, preset_color, SampleFormat, ShowConfig, Track,
+    DEFAULT_SAMPLE_RATE, MAX_TRACKS, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT,
+    SHOW_VERSION,
 };
 
 /// The short name used for binaries, the config directory and file prefixes.

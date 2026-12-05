@@ -2133,6 +2133,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "osmt-console"
+version = "0.2.0"
+dependencies = [
+ "osmt-core",
+ "rosc",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "osmt-core"
 version = "0.2.0"
 dependencies = [

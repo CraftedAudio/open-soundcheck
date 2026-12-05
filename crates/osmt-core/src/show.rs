@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::automark::AutoMarkerSettings;
+use crate::console::ConsoleSettings;
 use crate::error::{CoreError, Result};
 
 /// `format` value of a show config file.
@@ -92,6 +93,9 @@ pub struct ShowConfig {
     /// Auto-marker settings (FR-27, v2); `None` means the defaults (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_markers: Option<AutoMarkerSettings>,
+    /// The console channel names are read from (FR-28, v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub console: Option<ConsoleSettings>,
 }
 
 /// Default name for the track at 1-based `position` in a show with `count`
@@ -119,6 +123,7 @@ impl ShowConfig {
             lane_order: None,
             last_recording_folder: None,
             auto_markers: None,
+            console: None,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -324,6 +329,9 @@ impl ShowConfig {
         if let Some(a) = &mut self.auto_markers {
             a.repair();
         }
+        if let Some(c) = &mut self.console {
+            c.address = c.address.trim().to_owned();
+        }
         Ok(())
     }
 
@@ -498,6 +506,46 @@ pub const PRESET_COLORS: [&str; 16] = [
     "#D9D9D9", // light gray
 ];
 
+/// Names of the [`PRESET_COLORS`], in the same order (CSV import, FR-28).
+pub const PRESET_NAMES: [&str; 16] = [
+    "red",
+    "orange",
+    "amber",
+    "yellow",
+    "lime",
+    "green",
+    "teal",
+    "cyan",
+    "blue",
+    "indigo",
+    "violet",
+    "purple",
+    "pink",
+    "brown",
+    "gray",
+    "light gray",
+];
+
+/// The preset color named `name` (case, spaces, `-` and `_` ignored;
+/// `grey`, `white` and `magenta` are accepted too), as `#RRGGBB`.
+pub fn preset_color(name: &str) -> Option<&'static str> {
+    let key: String = name
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '-' | '_'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    let key = match key.as_str() {
+        "grey" => "gray",
+        "lightgrey" | "white" => "lightgray",
+        "magenta" => "purple",
+        k => k,
+    };
+    PRESET_NAMES
+        .iter()
+        .position(|n| n.replace(' ', "") == key)
+        .map(|i| PRESET_COLORS[i])
+}
+
 /// Validates a `#RRGGBB` color and returns it upper case, or `None`.
 pub fn normalize_color(color: &str) -> Option<String> {
     let hex = color.trim().strip_prefix('#')?;
@@ -671,6 +719,12 @@ mod tests {
             .all(|c| normalize_color(c).as_deref() == Some(*c)));
         let unique: HashSet<_> = PRESET_COLORS.iter().collect();
         assert_eq!(unique.len(), 16);
+        for (name, color) in PRESET_NAMES.iter().zip(PRESET_COLORS) {
+            assert_eq!(preset_color(name), Some(color), "{name}");
+        }
+        assert_eq!(preset_color("Light-Grey"), Some(PRESET_COLORS[15]));
+        assert_eq!(preset_color("WHITE"), Some(PRESET_COLORS[15]));
+        assert_eq!(preset_color("chartreuse"), None);
 
         let mut s = ShowConfig::new("x", 4).unwrap();
         s.set_color(&[1, 3], Some("#0090ff")).unwrap();

@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Reading channel names from a console (FR-28).
+
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::Duration;
+
+use osmt_core::ConsoleKind;
+
+use crate::{osc, yamaha, ConsoleChannel, ConsoleError};
+
+/// How long to wait for each reply by default.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// What was read from a console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsoleRead {
+    /// Model as the console reports it (e.g. `X32`, `TF5`), if it does.
+    pub model: Option<String>,
+    /// Input channels 1…n in order.
+    pub channels: Vec<ConsoleChannel>,
+}
+
+/// Resolves `address` (`host`, `host:port` or `[v6]:port`) with the kind's
+/// default port.
+pub fn resolve_address(kind: ConsoleKind, address: &str) -> Result<SocketAddr, ConsoleError> {
+    let address = address.trim();
+    if address.is_empty() {
+        return Err(ConsoleError::Address(String::new()));
+    }
+    if let Ok(a) = address.parse::<SocketAddr>() {
+        return Ok(a);
+    }
+    let resolved = if address.contains(':') && !address.contains("::") {
+        address.to_socket_addrs()
+    } else {
+        (address.trim_matches(['[', ']']), kind.default_port()).to_socket_addrs()
+    };
+    resolved
+        .ok()
+        .and_then(|mut it| it.next())
+        .ok_or_else(|| ConsoleError::Address(address.to_owned()))
+}
+
+/// Reads every input channel's name and color from the console at `address`.
+/// Blocking: run it on a background thread. `timeout` is the wait for each
+/// reply. `progress(done, total)` is called as channels arrive; returning
+/// `false` cancels the read. Only the queries on the console's fixed list
+/// are sent.
+pub fn read_channels(
+    kind: ConsoleKind,
+    address: &str,
+    timeout: Duration,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<ConsoleRead, ConsoleError> {
+    let addr = resolve_address(kind, address)?;
+    tracing::info!("reading channel names from {} at {addr}", kind.label());
+    match kind {
+        ConsoleKind::X32 => osc::read_x32(addr, timeout, progress),
+        ConsoleKind::Wing => osc::read_wing(addr, timeout, progress),
+        ConsoleKind::Yamaha => yamaha::read_yamaha(addr, timeout, progress),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_get_the_default_port() {
+        let a = resolve_address(ConsoleKind::X32, " 192.168.1.50 ").ok();
+        assert_eq!(a, "192.168.1.50:10023".parse().ok());
+        let a = resolve_address(ConsoleKind::Yamaha, "10.0.0.2:5000").ok();
+        assert_eq!(a, "10.0.0.2:5000".parse().ok());
+        let a = resolve_address(ConsoleKind::Wing, "::1").ok();
+        assert_eq!(a, "[::1]:2223".parse().ok());
+        assert!(resolve_address(ConsoleKind::Wing, "").is_err());
+        assert!(resolve_address(ConsoleKind::Wing, "1.2.3.4:notaport").is_err());
+    }
+}
