@@ -321,6 +321,9 @@ impl OsmtApp {
         if pressed(Key::T) {
             self.ctl.tap();
         }
+        if pressed(Key::C) {
+            self.toggle_click();
+        }
     }
 
     /// Opens the export dialog for the time selection (FR-16).

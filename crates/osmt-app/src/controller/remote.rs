@@ -283,6 +283,8 @@ impl Controller {
                 Ok(())
             }
             C::TappedBpm(bpm) => self.set_tapped_bpm(bpm),
+            C::Click(on) => self.set_click_on(on),
+            C::ClickTempo(bpm) => self.set_click_bpm(bpm),
         };
         match result {
             Ok(()) if quiet => {}
@@ -367,6 +369,9 @@ impl Controller {
         let Some(setlist) = self.setlist() else {
             return SetlistStatus {
                 tapped_bpm: self.tapped_bpm(),
+                click: self.click_on(),
+                click_bpm: self.click_tempo().map(|t| t.bpm),
+                click_available: self.click_problem().is_none(),
                 ..SetlistStatus::default()
             };
         };
@@ -394,6 +399,9 @@ impl Controller {
                 .unwrap_or_default(),
             bpm: self.tap_song().and_then(|s| s.bpm),
             tapped_bpm: self.tapped_bpm(),
+            click: self.click_on(),
+            click_bpm: self.click_tempo().map(|t| t.bpm),
+            click_available: self.click_problem().is_none(),
         }
     }
 }
@@ -431,6 +439,9 @@ fn command_label(c: &RemoteCommand) -> String {
         C::NextSong(Some(n)) => format!("Next song: {n}"),
         C::Tap => "Tap".into(),
         C::TappedBpm(bpm) => format!("Tapped {bpm:.1} BPM"),
+        C::Click(true) => "Click on".into(),
+        C::Click(false) => "Click off".into(),
+        C::ClickTempo(bpm) => format!("Click tempo {bpm:.1} BPM"),
     }
 }
 

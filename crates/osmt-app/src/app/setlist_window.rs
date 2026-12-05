@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Setlist in the app (FR-29, FR-30, FR-31): the setlist bar under the
-//! transport (Go, current and next song, pacing, tap tempo) and the
-//! Setlist window (View → Setlist).
+//! transport (Go, current and next song, pacing, tap tempo, the click) and
+//! the Setlist window (View → Setlist) with the click settings.
 
 use std::collections::HashMap;
 
 use eframe::egui::{self, Button, Color32, DragValue, RichText, ScrollArea, Ui};
+use osmt_core::click::LEVEL_DB_RANGE;
 use osmt_core::setlist::{
     ahead_text, format_duration, parse_duration, BPM_RANGE, MAX_SECONDS, MIN_TAPS,
 };
-use osmt_core::Song;
+use osmt_core::{ClickSettings, ClickSound, Song};
 
 use super::OsmtApp;
 use crate::controller::GoResult;
@@ -107,7 +108,35 @@ impl OsmtApp {
             }
             ui.separator();
             self.tap_controls(ui);
+            ui.separator();
+            self.click_toggle(ui);
         });
+    }
+
+    /// Click on/off (button, hotkey C).
+    pub(super) fn toggle_click(&mut self) {
+        if let Err(e) = self.ctl.toggle_click() {
+            self.ctl.warn(format!("Click: {e}"));
+        }
+    }
+
+    /// The click button: on/off and its tempo.
+    fn click_toggle(&mut self, ui: &mut Ui) {
+        let on = self.ctl.click_on();
+        let problem = self.ctl.click_problem();
+        let label = match self.ctl.click_tempo().filter(|_| on) {
+            Some(t) => format!("🔔 Click {} BPM", bpm_text(t.bpm)),
+            None => "🔔 Click".to_owned(),
+        };
+        let r = ui
+            .add_enabled(problem.is_none() || on, Button::new(label).selected(on))
+            .on_hover_text(
+                "The click on its play track (C): follows the BPM of each song started;                  plays while recording and while stopped",
+            )
+            .on_disabled_hover_text(problem.unwrap_or_default());
+        if r.clicked() {
+            self.toggle_click();
+        }
     }
 
     fn song_info(&self, ui: &mut Ui, next: Option<&str>) {
@@ -168,6 +197,15 @@ impl OsmtApp {
         match self.ctl.tapped_bpm() {
             Some(b) => {
                 ui.label(RichText::new(tap_text(b, song_bpm)).monospace());
+                if self.ctl.click_problem().is_none()
+                    && ui
+                        .small_button("Use for click")
+                        .on_hover_text("The click takes this tempo from its next beat")
+                        .clicked()
+                {
+                    let r = self.ctl.use_tapped_for_click().map(|_| ());
+                    self.report(r);
+                }
                 if let Some(song) = self.ctl.tap_song().map(|s| s.name.clone()) {
                     if ui
                         .small_button("Save")
@@ -226,6 +264,10 @@ impl OsmtApp {
     }
 
     fn setlist_body(&mut self, ui: &mut Ui) {
+        egui::CollapsingHeader::new("Click")
+            .default_open(self.ctl.click_settings().is_none())
+            .show(ui, |ui| self.click_settings_ui(ui));
+        ui.separator();
         let Some(setlist) = self.ctl.setlist().cloned() else {
             ui.label("This show has no setlist. Songs in a setlist name the song markers, and the app shows how far ahead or behind the set the show is.");
             ui.horizontal(|ui| {
@@ -293,6 +335,86 @@ impl OsmtApp {
                     }
                 });
         });
+    }
+
+    /// The click's track, sound, accent and level (FR-30).
+    fn click_settings_ui(&mut self, ui: &mut Ui) {
+        let current = self.ctl.click_settings().cloned();
+        let play_tracks: Vec<(u32, String)> = self
+            .ctl
+            .show()
+            .tracks()
+            .iter()
+            .filter(|t| t.is_play())
+            .map(|t| (t.id, format!("{} (ch {})", t.name, t.channel)))
+            .collect();
+        let mut next = current.clone();
+        ui.horizontal(|ui| {
+            ui.label("Track");
+            let selected = current.as_ref().map_or_else(
+                || "None".to_owned(),
+                |c| {
+                    play_tracks
+                        .iter()
+                        .find(|(id, _)| *id == c.track_id)
+                        .map_or_else(
+                            || format!("track {} (not a play track)", c.track_id),
+                            |(_, n)| n.clone(),
+                        )
+                },
+            );
+            egui::ComboBox::from_id_salt("click-track")
+                .selected_text(selected)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(current.is_none(), "None").clicked() {
+                        next = None;
+                    }
+                    for (id, name) in &play_tracks {
+                        let sel = current.as_ref().is_some_and(|c| c.track_id == *id);
+                        if ui.selectable_label(sel, name).clicked() {
+                            next = Some(match &current {
+                                Some(c) => ClickSettings {
+                                    track_id: *id,
+                                    ..c.clone()
+                                },
+                                None => ClickSettings::new(*id),
+                            });
+                        }
+                    }
+                });
+            if play_tracks.is_empty() {
+                ui.label(RichText::new("Make a track a play track first (Mode column)").weak());
+            }
+        });
+        if let Some(c) = next.as_mut() {
+            ui.horizontal(|ui| {
+                ui.label("Sound");
+                egui::ComboBox::from_id_salt("click-sound")
+                    .selected_text(c.sound.label())
+                    .show_ui(ui, |ui| {
+                        for s in ClickSound::ALL {
+                            ui.selectable_value(&mut c.sound, s, s.label());
+                        }
+                    });
+                ui.checkbox(&mut c.accent, "Accent beat 1");
+                ui.label("Level");
+                ui.add(
+                    DragValue::new(&mut c.level_db)
+                        .range(LEVEL_DB_RANGE.0..=LEVEL_DB_RANGE.1)
+                        .speed(0.5)
+                        .max_decimals(1)
+                        .suffix(" dB"),
+                );
+                ui.separator();
+                self.click_toggle(ui);
+            });
+        }
+        if next != current {
+            self.ctl.set_click_settings(next);
+        }
+        if let (Some(p), Some(_)) = (self.ctl.click_problem(), self.ctl.click_settings()) {
+            ui.label(RichText::new(p).color(BEHIND));
+        }
     }
 
     fn song_row(

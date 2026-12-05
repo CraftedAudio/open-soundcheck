@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use osmt_core::segment::media_folder_name;
-use osmt_core::{Anchor, CoreError, Segment, Session, ShowFolder, TrackMode};
+use osmt_core::{Anchor, ClickSettings, CoreError, Segment, Session, ShowFolder, TrackMode};
 use osmt_engine::{ChannelChoice, ConvertRequest, MediaEvent, MediaJob, OutputConfig};
 
 use super::{msg, AppError, AppResult, Controller};
@@ -89,6 +89,8 @@ pub(super) struct PlayCtl {
     cue_key: Option<(Vec<Segment>, Option<PathBuf>)>,
     /// Segments whose media file is missing (checked when they change).
     missing: Vec<u32>,
+    /// The click settings last given to the recorder (`None`: not yet).
+    pub(super) click_sent: Option<Option<ClickSettings>>,
 }
 
 impl Default for PlayCtl {
@@ -104,6 +106,7 @@ impl Default for PlayCtl {
             output_failed: None,
             cue_key: None,
             missing: Vec::new(),
+            click_sent: None,
         }
     }
 }
@@ -527,6 +530,7 @@ impl Controller {
             }
         }
         self.keep_play_output(key);
+        self.sync_click();
     }
 
     fn request_wave(&mut self, path: PathBuf) {

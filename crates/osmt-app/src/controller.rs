@@ -17,6 +17,7 @@
 //!   methods as the buttons, in [`Controller::tick`].
 
 mod automark;
+mod click;
 mod console;
 mod play;
 mod remote;
@@ -486,6 +487,9 @@ impl Controller {
         )?;
         self.input_meter = MeterReader::new(usize::from(rec.input().channels()));
         self.recorder = Some(rec);
+        // A new recorder: the click settings go to it (and it starts off).
+        self.play.click_sent = None;
+        self.sync_click();
         Ok(())
     }
 
@@ -1010,7 +1014,14 @@ impl Controller {
         s.show = self.show.clone();
         s.show.sample_rate = session.show.sample_rate;
         let range = self.play_take.and_then(|t| s.take_range(t));
-        // One output stream at a time: the play tracks' live output closes.
+        // One output stream at a time: the play tracks' live output closes,
+        // and with it the click (FR-30: not in playback).
+        if self.click_on() {
+            if let Some(r) = &self.recorder {
+                r.set_click_on(false, osmt_core::Tempo::default());
+            }
+            self.info("Click off: it does not play in playback.");
+        }
         self.close_play_output();
         let (Some(dev), Some(folder)) = (&self.device, &self.folder) else {
             return msg("Open a recording and a device to play back.");
