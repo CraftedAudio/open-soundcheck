@@ -21,6 +21,8 @@ crossbeam-channel.workspace = true
 fs4.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+symphonia.workspace = true
+rubato.workspace = true
 
 # FR-01: ASIO is required on Windows, so every Windows build has cpal's ASIO
 # host. Needs LLVM/Clang (libclang, or LIBCLANG_PATH) and the Steinberg ASIO

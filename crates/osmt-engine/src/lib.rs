@@ -31,6 +31,7 @@ mod export;
 #[cfg(feature = "fake-device")]
 mod fake;
 mod input;
+mod media;
 mod meters;
 mod output;
 mod peaks;
@@ -56,6 +57,9 @@ pub use fake::{
     COUNTER_FRAME_BITS, FAKE_HOST,
 };
 pub use input::{open_input, InputConfig, InputStream, StreamStats};
+pub use media::{
+    convert, probe, ChannelChoice, ConvertRequest, Converted, MediaEvent, MediaInfo, MediaJob,
+};
 pub use meters::{to_db, MeterReader, MeterValue, Meters, CLIP_LEVEL, MIN_DB};
 pub use output::OutputConfig;
 pub use peaks::{load_peaks, PeakLoader, PeakResult};

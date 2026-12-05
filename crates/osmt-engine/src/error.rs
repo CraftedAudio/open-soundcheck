@@ -74,6 +74,14 @@ pub enum EngineError {
         free: u64,
     },
 
+    /// A media file could not be read or converted (FR-31).
+    #[error("{0}")]
+    Media(String),
+
+    /// A media conversion was cancelled.
+    #[error("conversion cancelled")]
+    MediaCancelled,
+
     /// The disk writer thread is gone or did not answer.
     #[error("disk writer thread is not responding")]
     WriterGone,

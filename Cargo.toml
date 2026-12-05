@@ -68,6 +68,14 @@ qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
 # v0.2 remote: list the computer's IPv4 addresses for the phone link
 # (maintainer-approved 2026-12-04; MIT OR BSD-3-Clause).
 if-addrs = "0.15.0"
+# v0.3 play tracks (FR-31; maintainer-approved 2026-12-04): decoding (MPL-2.0)
+# of WAV, AIFF, FLAC, MP3, OGG Vorbis and M4A/AAC, and resampling (MIT OR Apache-2.0).
+symphonia = { version = "0.6.1", default-features = false, features = [
+    "wav", "aiff", "pcm", "flac", "mp3", "ogg", "vorbis", "isomp4", "aac", "id3v2",
+] }
+# The FFT resampler (fixed ratio, the one for converting files) needs the
+# default `fft_resampler` feature (realfft, num-complex: MIT OR Apache-2.0).
+rubato = "5.1.0"
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 
