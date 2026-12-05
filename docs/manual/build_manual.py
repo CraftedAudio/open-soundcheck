@@ -773,8 +773,35 @@ def content():
                "next to the current song's BPM with the difference, e.g. <i>124.0 BPM "
                "(song 128.0, −4.0)</i>. A pause of over 2 seconds starts over. "
                "<b>Save</b> stores the tapped BPM as the song's BPM (the current song, or "
-               "the next one before the first song). On the phone, taps are timed on the "
-               "phone itself, so a slow network does not change the result."))
+               "the next one before the first song); <b>Use for click</b> gives it to the "
+               "click from its next beat. On the phone, taps are timed on the phone itself, "
+               "so a slow network does not change the result."))
+    h2(s, "Click")
+    s.append(p("The click is a metronome on a play track of your choice (below), for the "
+               "drummer's in-ears or a monitor mix. Open the Setlist window and, under "
+               "<b>Click</b>, choose its <b>Track</b>, the <b>Sound</b> (beep, woodblock, "
+               "cowbell, stick or hi-hat, all made by the app), <b>Accent beat 1</b> (a "
+               "higher, louder first beat of each bar) and the <b>Level</b>. These are saved "
+               "in the show; whether the click is on is not, so a show never starts "
+               "clicking by itself."))
+    s += bullets([
+        "Switch it on and off with the <b>Click</b> button in the Setlist window, "
+        + key("C") + ", the phone or OSC. It plays while recording and while stopped "
+        "(to practise or count the band in by hand), not in playback of a recording: "
+        "playing back switches it off.",
+        "Switched on, it uses the current song's BPM and time signature, else the next "
+        "song's, else the last tempo used, else 120 BPM in 4/4, with beat 1 at once.",
+        "While it is on, every song start (Go, or a marker that starts a song) whose "
+        "song has a BPM sets that tempo and time signature, with <b>beat 1 exactly on "
+        "the marker</b>. A song without a BPM keeps the tempo. An auto-marker is found "
+        "a moment after the song began; the click then joins the song's beat where it "
+        "is now.",
+        "A tempo set by hand (<b>Use for click</b>, the phone's <b>Use tapped "
+        "tempo</b>, or <i>/osmt/tempo</i>) takes over at the next beat and keeps "
+        "counting the bar.",
+        "The click is mixed into its play track on top of any audio there and follows "
+        "the track's mute. There is no count-in.",
+    ])
     h2(s, "Play tracks")
     s.append(p("A <b>play track</b> sends audio files (stems, a walk-in, a backing "
                "track) to its channel instead of recording one: to the console, a "
@@ -795,9 +822,16 @@ def content():
         "<b>While recording</b>, fixed segments play at their time from the moment you "
         "press Record, on exact samples, every time you record. Splices do not "
         "interrupt them; stopping the recording stops them. What a play track sends is "
-        "not recorded. In this development version tied segments play in playback, "
-        "at their song's start markers; starting them live on the marker comes in "
-        "the next update.",
+        "not recorded.",
+        "<b>Tied segments</b> start on their song's start marker plus their offset: "
+        "press <b>Go</b> and they start at once, on that exact sample. A marker you add, "
+        "a remote marker or a console scene recall that starts a song starts them too; "
+        "an auto-marker only if the song's <b>Auto</b> box is ticked, and then a moment "
+        "after the song began: the part already gone is skipped, so they stay in time. "
+        "A song played twice plays its segments twice. The first 3 seconds of every "
+        "tied segment are kept in memory so they can start at once (up to 256 MB; "
+        "above that, the next song's are loaded first, and the app says so). Up to 32 "
+        "can sound at once.",
         "<b>On the lane</b>, each segment is drawn as a waveform with its name and "
         "time. A tied segment whose song has not started yet is hatched at the "
         "song's planned start. Fixed segments that overlap show a warning: their audio "
@@ -825,6 +859,8 @@ def content():
         "<i>Play underruns</i> in the transport counts play-track samples sent as "
         "silence because the disk fell behind. It should stay 0, and it never "
         "affects the recording.",
+        "<b>A click track</b>: make a play track (it may have no audio) and choose it "
+        "under <i>Setlist → Click</i> (see Click above).",
     ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
@@ -995,7 +1031,8 @@ def content():
         "from the list; <b>Go</b> starts the next song (chapter 6); <i>Waiting for Go</i> "
         "means the next song will not start by itself.",
         "<b>Tap</b> works like the app's tap tempo; the phone times the taps and sends "
-        "only the BPM.",
+        "only the BPM. <b>Click</b> switches the click on and off and shows its tempo; "
+        "<b>Use tapped tempo</b> gives the tapped BPM to the click.",
         "When the app refuses a command (no recording folder, nothing armed), the "
         "phone shows why for a few seconds.",
         "<i>Not connected</i> means the phone cannot reach the computer: check the "
@@ -1020,6 +1057,8 @@ def content():
         ["/osmt/song/next 3", "Make song 3 of the setlist the next song"],
         ["/osmt/tap", "One tap of tap tempo (timed when it arrives, so less precise "
          "than the phone)"],
+        ["/osmt/click/on, /osmt/click/off", "Click on / off"],
+        ["/osmt/tempo 126.5", "Click tempo in BPM, from the next beat"],
         ["/osmt/status", "One status reply"],
         ["/osmt/subscribe", "Status updates for 60 seconds; send it again to renew"],
     ], [2.6 * inch, W - 2.6 * inch]))
@@ -1031,7 +1070,7 @@ def content():
         "<i>recording</i>, <i>disk</i>, <i>dropouts</i>, <i>loop</i>, <i>automark</i>, <i>show</i>, "
         "<i>song</i>, <i>next</i>, <i>songtime</i>, <i>target</i>, <i>ahead</i> (seconds, "
         "negative = behind), <i>pacing</i> (as text), <i>bpm</i>, <i>tap</i>, "
-        "<i>waitgo</i>, <i>message</i> (why a command was refused), <i>markers</i> and one "
+        "<i>click</i> (1 = on), <i>clicktempo</i>, <i>waitgo</i>, <i>message</i> (why a command was refused), <i>markers</i> and one "
         "<i>marker</i> per marker. Times and BPMs are −1 when there is none.",
     ])
     h2(s, "Safety")
@@ -1058,6 +1097,7 @@ def content():
         [key("Shift") + " + " + key("M"), "Auto-markers on / off"],
         [key("G"), "Go: start the next song of the setlist (while recording)"],
         [key("T"), "Tap tempo"],
+        [key("C"), "Click on / off"],
         [key("Left") + " / " + key("Right"), "Nudge the selected play-track segment by "
          "10 ms (with " + key("Shift") + ": 1 ms)"],
         [key("Home"), "Go to the start"],
@@ -1126,7 +1166,7 @@ def content():
     s.append(code("""
 osmt-cli devices                          hosts, devices, channels, rates
 osmt-cli meter --device "Dante"           live text meter bridge
-osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min 10
+osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min 10 --click
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
@@ -1137,8 +1177,10 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
 """))
     s += bullets([
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
-        "marker, <i>stop</i> + Enter to stop. Running it again on the same folder adds "
-        "takes.",
+        "marker, <i>g</i> for Go (the next setlist song, with its tied segments), "
+        "<i>c</i> to switch the click on or off, <i>stop</i> + Enter to stop. "
+        "<i>--click</i> starts with the click on. Running it again on the same folder "
+        "adds takes.",
         "<b>play</b>: Enter or <i>p</i> play/pause, <i>0</i> start, <i>n</i>/<i>b</i> "
         "next/previous marker, <i>l</i> loop, <i>seek 1:23</i>, <i>mute 3</i>, "
         "<i>solo 3</i>, <i>q</i> quit. <i>--show</i> plays into another console's "
