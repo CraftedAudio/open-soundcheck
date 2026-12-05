@@ -14,6 +14,7 @@
 //!   section to stems (FR-16).
 //! - `osmt-cli console-names`: read channel names and colors from an
 //!   X32/M32, Wing or Yamaha console, read-only (FR-28).
+//! - `osmt-cli console-watch`: print scene recalls and drop-outs (FR-28).
 
 mod console;
 mod export;
@@ -181,6 +182,19 @@ enum Command {
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
     },
+    /// Watch a console for scene recalls and print them, with connection
+    /// losses and reconnects (read-only).
+    ConsoleWatch {
+        /// Console: x32 (also M32), wing or yamaha (TF, QL, CL, DM3, DM7).
+        #[arg(long)]
+        kind: String,
+        /// Console IP address or host name, optionally with :port.
+        #[arg(long)]
+        address: String,
+        /// Stop after this many seconds (default: on Enter).
+        #[arg(long)]
+        seconds: Option<f64>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -267,6 +281,11 @@ fn main() -> Result<()> {
             csv,
             timeout_ms,
         } => console::console_names(&kind, &address, csv, Duration::from_millis(timeout_ms)),
+        Command::ConsoleWatch {
+            kind,
+            address,
+            seconds,
+        } => console::console_watch(&kind, &address, seconds.map(Duration::from_secs_f64)),
     }
 }
 
