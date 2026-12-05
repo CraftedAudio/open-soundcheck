@@ -5,6 +5,7 @@
 //! after a crash) or does not match the WAV. Rebuilding happens on a
 //! background thread ([`PeakLoader`]), never on an audio thread.
 
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use crossbeam_channel::{unbounded, Receiver};
@@ -18,18 +19,37 @@ use crate::error::{EngineError, Result};
 /// the WAV if the cache is unusable. The WAV is only read.
 pub fn load_peaks(folder: &RecordingFolder, take: &Take, file: &TakeFile) -> Result<Peaks> {
     let wav = folder.root().join(&take.folder).join(&file.file);
-    let samples = WavReader::open(&wav)?.info().num_samples;
     let cache = folder.peaks_path(take.id, &file.file);
-    if let Ok(p) = read_peaks(&cache, samples) {
+    load_cached_peaks(&wav, &cache)
+}
+
+/// Loads the peaks of a play-track media file (FR-31) from its cache,
+/// `Peaks/<file name>.peaks` next to it (in the show's media folder),
+/// rebuilding the cache if it is unusable. The media file is only read.
+pub fn load_media_peaks(media: &Path) -> Result<Peaks> {
+    let name = media
+        .file_name()
+        .map(|n| format!("{}.peaks", n.to_string_lossy()))
+        .unwrap_or_else(|| "media.peaks".into());
+    let cache = media
+        .parent()
+        .map_or_else(|| PathBuf::from("Peaks"), |d| d.join("Peaks"))
+        .join(name);
+    load_cached_peaks(media, &cache)
+}
+
+fn load_cached_peaks(wav: &Path, cache: &Path) -> Result<Peaks> {
+    let samples = WavReader::open(wav)?.info().num_samples;
+    if let Ok(p) = read_peaks(cache, samples) {
         return Ok(p);
     }
-    let peaks = peaks_from_wav(&wav)?;
+    let peaks = peaks_from_wav(wav)?;
     // The cache file is ours and holds no audio: replace a stale one.
-    let _ = std::fs::remove_file(&cache);
+    let _ = std::fs::remove_file(cache);
     if let Some(dir) = cache.parent() {
         std::fs::create_dir_all(dir).map_err(|e| EngineError::Io(dir.to_path_buf(), e))?;
     }
-    if let Err(e) = write_peaks(&cache, &peaks) {
+    if let Err(e) = write_peaks(cache, &peaks) {
         tracing::warn!("could not write peak cache {}: {e}", cache.display());
     }
     Ok(peaks)

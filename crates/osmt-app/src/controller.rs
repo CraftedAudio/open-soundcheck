@@ -18,9 +18,11 @@
 
 mod automark;
 mod console;
+mod play;
 mod remote;
 mod setlist;
 pub use console::ConsoleLink;
+pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;
 pub use setlist::{GoResult, GO_GUARD};
 
@@ -141,7 +143,7 @@ pub struct Controller {
     session: Option<Session>,
     rec: Option<RecState>,
     player: Option<Player>,
-    player_key: Vec<(u32, u32)>,
+    player_key: Vec<(u32, u32, bool)>,
     play_meter: MeterReader,
     play_take: Option<u32>,
     playhead: u64,
@@ -162,6 +164,7 @@ pub struct Controller {
     auto_state: Option<AutoState>,
     set: setlist::SetlistCtl,
     console: console::ConsoleCtl,
+    play: play::PlayCtl,
 }
 
 impl std::fmt::Debug for Controller {
@@ -247,6 +250,7 @@ impl Controller {
             auto_state: None,
             set: setlist::SetlistCtl::default(),
             console: console::ConsoleCtl::default(),
+            play: play::PlayCtl::default(),
         }
     }
 
@@ -526,6 +530,7 @@ impl Controller {
         if let Some(p) = &mut self.player {
             let _ = p.set_mute(id, muted);
         }
+        self.mute_play_output(id, muted);
     }
 
     /// Solos or unsolos a track.
@@ -756,7 +761,7 @@ impl Controller {
             ex.cancel();
             self.warn("Export cancelled: recording started.");
         }
-        let session = match &self.session {
+        let mut session = match &self.session {
             Some(s) => {
                 let mut s = s.clone();
                 s.show = self.show.clone();
@@ -772,6 +777,8 @@ impl Controller {
             }
         };
         let start_pos = session.timeline_length();
+        // Play tracks (FR-31): the media folder, and the outputs cued.
+        self.prepare_play_for_record(&mut session);
         let Some(rec) = &mut self.recorder else {
             return msg("No input device is open.");
         };
@@ -991,8 +998,7 @@ impl Controller {
         if self.rec.is_some() {
             return msg("Stop recording to play back.");
         }
-        let (Some(dev), Some(folder), Some(session)) = (&self.device, &self.folder, &self.session)
-        else {
+        let (Some(_), Some(_), Some(session)) = (&self.device, &self.folder, &self.session) else {
             return msg("Open a recording and a device to play back.");
         };
         if session.takes.is_empty() {
@@ -1004,6 +1010,11 @@ impl Controller {
         s.show = self.show.clone();
         s.show.sample_rate = session.show.sample_rate;
         let range = self.play_take.and_then(|t| s.take_range(t));
+        // One output stream at a time: the play tracks' live output closes.
+        self.close_play_output();
+        let (Some(dev), Some(folder)) = (&self.device, &self.folder) else {
+            return msg("Open a recording and a device to play back.");
+        };
         let mut p = Player::open(
             dev,
             &OutputConfig {
@@ -1017,6 +1028,9 @@ impl Controller {
                 ..PlayerOptions::default()
             },
         )?;
+        if s.show.has_play_tracks() {
+            p.set_play_tracks(&s, self.media_root().as_deref());
+        }
         if self.loop_range.is_some() {
             p.set_loop(self.loop_range);
         }
@@ -1350,6 +1364,8 @@ impl Controller {
                 let i = p.routes().iter().position(|r| r.track_id == t.id)?;
                 self.play_meter.values().get(i).copied()
             }
+            // A play track's channel is an output: no input meter.
+            MeterSource::Input if t.is_play() => None,
             MeterSource::Input => {
                 let i = usize::try_from(t.channel).ok()?.checked_sub(1)?;
                 self.input_meter.values().get(i).copied()
@@ -1422,6 +1438,7 @@ impl Controller {
         self.check_disk(now);
         self.remote_tick(now);
         self.console_tick();
+        self.play_tick();
     }
 
     /// The input stream reported errors. A driver reset (e.g. after a change
@@ -1716,6 +1733,9 @@ pub fn pick_rate(current: u32, info: &osmt_engine::DeviceInfo) -> Option<u32> {
         .or_else(|| rates.iter().copied().min_by_key(|r| r.abs_diff(current)))
 }
 
-fn routing_key(show: &ShowConfig) -> Vec<(u32, u32)> {
-    show.tracks().iter().map(|t| (t.id, t.channel)).collect()
+fn routing_key(show: &ShowConfig) -> Vec<(u32, u32, bool)> {
+    show.tracks()
+        .iter()
+        .map(|t| (t.id, t.channel, t.is_play()))
+        .collect()
 }

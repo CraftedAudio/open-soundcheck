@@ -68,7 +68,7 @@ pub use media::{
 };
 pub use meters::{to_db, MeterReader, MeterValue, Meters, CLIP_LEVEL, MIN_DB};
 pub use output::OutputConfig;
-pub use peaks::{load_peaks, PeakLoader, PeakResult};
+pub use peaks::{load_media_peaks, load_peaks, PeakLoader, PeakResult};
 pub use player::{Player, PlayerEvent, PlayerOptions, Route, DEFAULT_PLAYBACK_RING_SECONDS};
 pub use playout::PlayLane;
 pub use recorder::{

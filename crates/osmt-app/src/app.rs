@@ -15,10 +15,12 @@
 //! between two markers. Export (FR-16) works on the selection or on every
 //! marker section.
 //!
-//! Options → Remote control (FR-17) is in [`remote_window`].
+//! Options → Remote control (FR-17) is in [`remote_window`]. Play-track
+//! lanes and the Add audio file dialog (FR-31) are in [`play_lanes`].
 
 pub mod automark_window;
 pub mod console_window;
+pub mod play_lanes;
 pub mod remote_window;
 pub mod setlist_window;
 
@@ -31,7 +33,10 @@ use eframe::egui::{
     Popup, PopupCloseBehavior, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui,
     UiBuilder,
 };
-use osmt_core::{naming, SampleFormat, Track, MAX_TRACKS, MIN_TRACKS, PRESET_COLORS};
+use osmt_core::{
+    naming, SampleFormat, Track, TrackMode, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MIN_TRACKS,
+    PRESET_COLORS,
+};
 use osmt_engine::{DeviceInfo, HostInfo, MeterValue, MIN_DB};
 
 use crate::controller::{Controller, Level, MeterSource, Mode};
@@ -131,6 +136,8 @@ pub struct OsmtApp {
     pub console: console_window::ConsoleWindows,
     /// View → Setlist (FR-29).
     pub setlist: setlist_window::SetlistWindow,
+    /// Play-track lanes (FR-31).
+    pub play_lanes: play_lanes::PlayLanes,
 }
 
 impl OsmtApp {
@@ -167,6 +174,7 @@ impl OsmtApp {
             auto_markers_open: false,
             console: console_window::ConsoleWindows::default(),
             setlist: setlist_window::SetlistWindow::default(),
+            play_lanes: play_lanes::PlayLanes::default(),
         }
     }
 
@@ -208,6 +216,7 @@ impl OsmtApp {
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.setlist_window(&ctx);
+        self.add_media_window(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
         self.update_title(&ctx);
@@ -266,6 +275,7 @@ impl OsmtApp {
         if ctx.egui_wants_keyboard_input() || self.dialog.is_some() {
             return;
         }
+        self.play_hotkeys(ctx);
         let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, k));
         if pressed(Key::Space) && !self.ctl.is_recording() {
             let r = self.ctl.toggle_play();
@@ -937,11 +947,13 @@ impl OsmtApp {
                     format!("Underruns: {under}"),
                 );
             }
+            self.play_counters(ui);
         });
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            self.media_progress(ui);
             if let Some((done, total)) = self.ctl.export_progress() {
                 let f = if total > 0 {
                     done as f32 / total as f32
@@ -1093,6 +1105,8 @@ impl OsmtApp {
                 self.ctl.reset_clips();
             }
         });
+
+        self.missing_media_banner(ui);
 
         let full = ui.available_rect_before_wrap();
         self.lanes_width = (full.width() - HEADER_W - 14.0).max(50.0);
@@ -1394,14 +1408,35 @@ impl OsmtApp {
             );
         self.color_popup(&strip_resp, &color_targets);
         let mut ctx_apply = None;
+        let mut mode_change = None;
         let custom = &mut self.custom_color;
         bg.context_menu(|ui| {
+            let (label, mode) = if t.is_play() {
+                ("Make record track", TrackMode::Record)
+            } else {
+                ("Make play track", TrackMode::Play)
+            };
+            if ui
+                .add_enabled(!lc.recording, Button::new(label))
+                .on_hover_text(
+                    "Play tracks play audio files to their channel and are never recorded (FR-31)",
+                )
+                .clicked()
+            {
+                mode_change = Some(mode);
+                ui.close();
+            }
+            ui.separator();
             ctx_apply = color_choices(ui, custom, color_targets.len());
             if ctx_apply.is_some() {
                 ui.close();
             }
         });
         self.apply_color(ctx_apply, &color_targets);
+        if let Some(m) = mode_change {
+            let r = self.ctl.set_track_mode(t.id, m);
+            self.report(r);
+        }
         painter.hline(
             rect.x_range(),
             rect.max.y - 0.5,
@@ -1426,6 +1461,10 @@ impl OsmtApp {
             });
             ui.label(RichText::new(format!("{number:>3}")).monospace().strong());
             self.name_field(ui, t, 150.0);
+            if t.is_play() && self.ctl.overlapping_segments(t.id) {
+                ui.colored_label(Color32::from_rgb(240, 160, 40), "⚠")
+                    .on_hover_text("Fixed segments overlap on this track: their audio is summed (and limited if it clips)");
+            }
             if !available {
                 ui.label(
                     RichText::new("N/A")
@@ -1453,6 +1492,9 @@ impl OsmtApp {
             if r.changed() {
                 let _ = self.ctl.edit_show(|s| s.set_channel(t.id, ch));
             }
+            if t.is_play() {
+                self.play_header_controls(ui, t, lc.recording);
+            }
             let arm = ui.add_enabled(
                 available && !lc.recording,
                 Button::new(RichText::new("R").strong())
@@ -1463,7 +1505,7 @@ impl OsmtApp {
                         v.widgets.inactive.weak_bg_fill
                     }),
             );
-            if arm.on_hover_text("Record arm").clicked() {
+            if !t.is_play() && arm.on_hover_text("Record arm").clicked() {
                 let r = self.ctl.set_armed(t.id, !t.armed);
                 self.report(r);
             }
@@ -1504,6 +1546,9 @@ impl OsmtApp {
 
         // Waveform area.
         self.draw_wave(ui, wave, t, color, available, lc);
+        if t.is_play() && available {
+            self.play_segment_input(ui, wave, t, lc.recording);
+        }
 
         // Drop indicator / drop.
         if let Some(dragged) = drop.dnd_hover_payload::<u32>() {
@@ -1623,7 +1668,9 @@ impl OsmtApp {
         let mid = wave.center().y;
         let half = wave.height() * 0.45;
         let mut mesh = Mesh::default();
-        for &(take, start, len) in lc.takes {
+        // Play tracks show their segments, not what they once recorded.
+        let takes: &[(u32, u64, u64)] = if t.is_play() { &[] } else { lc.takes };
+        for &(take, start, len) in takes {
             let Some(peaks) = self.ctl.waves().get(take, t.id) else {
                 continue;
             };
@@ -1673,6 +1720,9 @@ impl OsmtApp {
             mid,
             Stroke::new(1.0, Color32::from_gray(50)),
         );
+        if t.is_play() {
+            self.draw_play_segments(ui, wave, t, color);
+        }
 
         for &m in lc.markers {
             let x = wave.min.x + self.view.x_of(m as f64);
@@ -1979,6 +2029,20 @@ impl OsmtApp {
                 }
             }
             ui.separator();
+            let mut off = self.ctl.show().play_offset_ms;
+            ui.label("Play offset");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut off)
+                        .range(-MAX_PLAY_OFFSET_MS..=MAX_PLAY_OFFSET_MS)
+                        .suffix(" ms"),
+                )
+                .on_hover_text("Shifts play tracks in playback only, to line them up with the recorded band (FR-31)")
+                .changed()
+            {
+                self.ctl.set_play_offset_ms(off);
+            }
+            ui.separator();
             ui.label("Format");
             let mut fmt = self.ctl.show().sample_format;
             egui::ComboBox::from_id_salt("format")
@@ -2029,10 +2093,11 @@ impl OsmtApp {
             .show(ui, |ui| {
                 egui::Grid::new("show-grid")
                     .striped(true)
-                    .num_columns(5)
+                    .num_columns(6)
                     .show(ui, |ui| {
                         ui.strong("#");
                         ui.strong("Name");
+                        ui.strong("Mode");
                         ui.strong("Channel");
                         ui.strong("Color");
                         ui.strong("");
@@ -2045,6 +2110,23 @@ impl OsmtApp {
                                     .click(t.id, Click::from_modifiers(&m), &lane_ids);
                             }
                             self.name_field(ui, t, 200.0);
+                            let mut mode = t.mode;
+                            ui.add_enabled_ui(!self.ctl.is_recording(), |ui| {
+                                egui::ComboBox::from_id_salt(("mode", t.id))
+                                    .width(70.0)
+                                    .selected_text(match mode {
+                                        TrackMode::Record => "Record",
+                                        TrackMode::Play => "Play",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut mode, TrackMode::Record, "Record");
+                                        ui.selectable_value(&mut mode, TrackMode::Play, "Play");
+                                    });
+                            });
+                            if mode != t.mode {
+                                let r = self.ctl.set_track_mode(t.id, mode);
+                                self.report(r);
+                            }
                             let mut ch = t.channel;
                             if ui
                                 .add(egui::DragValue::new(&mut ch).range(1..=1024).speed(0.1))
