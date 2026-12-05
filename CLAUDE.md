@@ -41,12 +41,14 @@ open-soundcheck/
     osmt-cli/           # headless binary: devices, meter, record, play
     osmt-app/           # eframe/egui GUI binary "Open Soundcheck MT"
     osmt-remote/        # v0.2: OSC + phone web remote (commands, status, servers). No audio/GUI deps.
+    osmt-console/       # v0.3: console names (CSV, X32/M32, Wing, Yamaha TF), scene recalls. No audio/GUI deps.
   .github/workflows/ci.yml
 ```
 
 - `osmt-core` and `osmt-wav` must **not** depend on `cpal`, `egui` or any audio/GUI crate.
 - `osmt-engine` must not depend on `egui`.
 - `osmt-remote` must not depend on `cpal`, `egui` or `osmt-engine`; the app connects it to its controller. Remote commands go through the same controller methods as the app's buttons.
+- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28).
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
 
 ## Non-negotiable rules
@@ -58,6 +60,7 @@ Breaking any of these is a bug, even if tests pass.
 - It only copies samples to/from `rtrb` ring buffers and reads/writes atomics.
 - Enable `assert_no_alloc` around the callback in debug builds and tests.
 - Ring buffers hold at least 2 s of audio (NFR-03). Overruns/underruns increment a dropout counter; they are logged from a non-RT thread.
+- v0.3: the callback may mix tied-segment starts and click buffers prepared ahead in memory by other threads (copying and arithmetic only). Decoding, resampling and media reads never run on the audio thread, and a play-track underrun never affects recording (NFR-11).
 
 ### Never lose or overwrite audio
 - The app **never opens an existing WAV for writing** and never deletes or truncates a recording.
@@ -74,6 +77,13 @@ Breaking any of these is a bug, even if tests pass.
 - If a track's channel is higher than the device's channel count, the track is **unavailable**: it cannot be armed and is not recorded or played back. Its `channel` value is left unchanged in the config (FR-22).
 - A track's **number** is its position in the show's `tracks` list. **Lane order** (FR-26) is a separate, optional `lane_order` list of track IDs: reordering lanes never changes track numbers, IDs, names, channels or file names.
 - Tracks may have an optional `"#RRGGBB"` color (FR-25), set for one or a selected group (16 presets + custom).
+- v0.3: a track's `mode` is `record` (default) or `play` (FR-31). Play tracks are never armed or recorded; they output segments (and the click) to their channel. What play tracks send is not recorded.
+
+### v0.3 markers, setlist and play tracks (FR-27–FR-31)
+- Show config and session are format **version 2** from Milestone 14; v1 files load and migrate. v2 fields may change until v0.3 ships.
+- Every marker has a `source` (manual, remote, auto, console, go). Auto-markers are detected from levels measured on the disk writer, with the state machine in `osmt-core`. Retroactive markers in an already closed take go in `session.json` only: never reopen a finished WAV to add a cue.
+- Media for play tracks is converted once into the show's media folder (`<show> Media/`); the original file is never changed and no media file is overwritten.
+- Where each tied segment actually started is saved in `session.json` (`segment_starts`) and used for playback.
 
 ### Waveforms (FR-12, NFR-10)
 - Peaks are computed on the disk-writer thread (recording) or a background thread (playback), **never in the audio callback**.
@@ -119,7 +129,7 @@ Breaking any of these is a bug, even if tests pass.
 - Logging with `tracing`, never from the audio callback.
 - Paths: use `std::path` / `directories`; never hard-code separators or user paths.
 - Keep public APIs small and documented (`///` on every public item).
-- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04). Ask before adding others.
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04). Ask before adding others.
 
 ## Testing
 
@@ -135,6 +145,7 @@ Breaking any of these is a bug, even if tests pass.
   - File-name sanitizing and duplicate-name suffixes.
   - Peaks: peaks streamed while recording equal peaks rebuilt from the finished WAV; a partial or corrupt peak file is detected and rebuilt.
   - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
+  - v0.3: v1 → v2 migration; auto-marker detector cases (FR-27); console clients against simulated consoles, sending only allowed queries; pacing; Go double-press; tied segments sample-exact at their marker, late starts skip exactly the elapsed samples; click beats on exact samples; a slow media reader never causes a recording dropout.
 
 ## Milestones (build in this order)
 
@@ -171,6 +182,18 @@ See SPEC "Remote control". Off by default; record-safe stop applies to remotes t
 13. **Release v0.2.** Version 0.2.0, release candidate, human checks, draft release from the Release workflow.
 
 (Waveform track lanes, FR-12, and selection/export, FR-24/FR-16, moved into v0.1; the release after v0.1 is therefore v0.2, not v0.3.)
+
+### v0.3: hands-off show and backing tracks (FR-27–FR-31; v0.2 shipped on 2026-12-04)
+
+See SPEC "Auto-markers", "Setlist and pacing", "Console connection" and "Play tracks". The "Done when" checks are in SPEC.
+
+14. **Auto-markers.** Formats v2, level measurement on the writer, detector in `osmt-core`, panel, remote on/off.
+15. **Console names.** `osmt-console`: CSV, X32/M32, Wing, Yamaha TF; import preview in the app.
+16. **Console scene recalls.** Scene-recall markers, reconnects.
+17. **Setlist, pacing, tap tempo.** Setlist panel, song names on markers, ahead/behind in app and phone, Go, tap (timed on the phone).
+18. **Play tracks: engine and media.** Track mode, output while recording, fixed segments, media conversion (`symphonia`, `rubato`), lanes, playback.
+19. **Tied segments, Go and click.** Pre-loaded starts mixed in the callback, late-start skip, `segment_starts`, click generator.
+20. **Release v0.3.** Version 0.3.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
 
