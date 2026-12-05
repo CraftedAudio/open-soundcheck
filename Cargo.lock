@@ -2095,7 +2095,7 @@ dependencies = [
 
 [[package]]
 name = "osmt-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assert_no_alloc",
  "crossbeam-channel",
@@ -2119,7 +2119,7 @@ dependencies = [
 
 [[package]]
 name = "osmt-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "assert_no_alloc",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "osmt-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2143,7 +2143,7 @@ dependencies = [
 
 [[package]]
 name = "osmt-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "assert_no_alloc",
  "cpal",
@@ -2159,7 +2159,7 @@ dependencies = [
 
 [[package]]
 name = "osmt-remote"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "if-addrs",
@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "osmt-wav"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "hound",
  "thiserror 2.0.21",

@@ -8,7 +8,7 @@ An open-source, cross-platform multitrack recorder and player for live sound, wr
 
 Open Soundcheck MT (`osmt`) records every console channel to its own WAV file during a show. The next day it plays those files back into the console, so you can do a virtual soundcheck without the band.
 
-> **Status:** version 0.1.0 is the first release. It records, splices gaplessly, plays back for a virtual soundcheck, selects and loops a time range, and exports a selection (or every song between markers) as stems. Download it for Windows (ASIO), macOS or Linux from [GitHub Releases](https://github.com/CraftedAudio/open-soundcheck/releases). OSC and a phone remote are planned for v0.2. See [`SPEC.md`](SPEC.md) for the full specification.
+> **Status:** version 0.2.0 adds remote control: run the transport, add markers, record, splice and stop from a phone (built-in web page, PIN, QR code) or an OSC controller. Version 0.1.0 brought recording, gapless splices, playback for a virtual soundcheck, selection and loop, and stem export. Download it for Windows (ASIO), macOS or Linux from [GitHub Releases](https://github.com/CraftedAudio/open-soundcheck/releases). See [`SPEC.md`](SPEC.md) for the full specification.
 
 ![Open Soundcheck MT recording an 18-track band: live waveforms per track, a marker per song and a meter on every lane](assets/screenshots/hero.png)
 
@@ -42,7 +42,7 @@ Dante Virtual Soundcard, MADI cards and console USB interfaces work as ordinary 
 | `crates/osmt-engine` | Audio devices (cpal), ring buffers, disk threads, transport, fake test device. |
 | `crates/osmt-cli` | Headless binary `osmt-cli`: devices, meter, record, play. |
 | `crates/osmt-app` | Desktop GUI "Open Soundcheck MT" (eframe/egui). |
-| `crates/osmt-remote` | Remote control over OSC and a phone web page (v0.2, in development): servers, phone page, network addresses and QR code. No audio or GUI deps. |
+| `crates/osmt-remote` | Remote control over OSC and a phone web page: servers, phone page, network addresses and QR code. No audio or GUI deps. |
 
 ## Building
 
@@ -141,7 +141,7 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --range 12:30-1
 cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 ```
 
-### Remote control (v0.2, in development)
+### Remote control
 
 Run the transport, add markers, record, splice and stop from a phone or an OSC controller (SPEC "Remote control", manual chapter 11). It is off until you switch it on:
 
