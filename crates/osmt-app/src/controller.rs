@@ -158,6 +158,8 @@ pub struct Controller {
     input_errors_handled: u64,
     remote: remote::RemoteCtl,
     auto_state: Option<AutoState>,
+    /// The next setlist song, as the writer reports it (FR-29).
+    next_song: Option<u32>,
     console: console::ConsoleCtl,
 }
 
@@ -242,6 +244,7 @@ impl Controller {
             input_errors_handled: 0,
             remote: remote::RemoteCtl::default(),
             auto_state: None,
+            next_song: None,
             console: console::ConsoleCtl::default(),
         }
     }
@@ -1520,6 +1523,7 @@ impl Controller {
                     }
                 }
                 RecorderEvent::AutoMarkers(state) => self.auto_state = state,
+                RecorderEvent::NextSong(next) => self.next_song = next,
                 RecorderEvent::Dropout { frames } => {
                     self.dropout_frames += frames;
                     self.error(format!(

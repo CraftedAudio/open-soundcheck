@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
     naming, rfc3339_utc, AutoEvent, AutoMarkerSettings, AutoState, MarkerKind, MarkerSource,
-    NewMarker, RecordingFolder, Session, Take, TakeAllocation,
+    NewMarker, RecordingFolder, Session, Setlist, SetlistCursor, Take, TakeAllocation,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
@@ -152,6 +152,10 @@ pub enum RecorderEvent {
     /// Auto-markers were switched on or off, or the detector's state
     /// changed (FR-27). `None` when off (or no recording track is watched).
     AutoMarkers(Option<AutoState>),
+    /// The song the next song start will take (FR-29): sent when recording
+    /// starts, after each song start, and when the pick or the setlist
+    /// changes. `None` when there is no setlist or it is used up.
+    NextSong(Option<u32>),
     /// Frames were lost and replaced by silence (NFR-03). Must not happen.
     Dropout {
         /// Frames replaced by silence.
@@ -196,6 +200,8 @@ enum Command {
         source: MarkerSource,
     },
     AutoMarkers(Option<AutoMarkerSettings>),
+    NextSong(Option<u32>),
+    Setlist(Option<Setlist>),
     Stop {
         at: u64,
         reply: Sender<Result<Session>>,
@@ -308,6 +314,18 @@ impl Recorder {
         self.send(Command::AutoMarkers(settings))
     }
 
+    /// Picks the setlist song the next song start takes (FR-29), or `None`
+    /// to go back to the song after the last one started.
+    pub fn set_next_song(&self, song: Option<u32>) -> Result<()> {
+        self.send(Command::NextSong(song))
+    }
+
+    /// Replaces the setlist of the current recording (FR-29), e.g. after
+    /// it was edited. Songs already started keep their markers.
+    pub fn set_setlist(&self, setlist: Option<Setlist>) -> Result<()> {
+        self.send(Command::Setlist(setlist))
+    }
+
     /// Stops at the current device frame, closes every file and returns the
     /// saved session.
     pub fn stop(&self) -> Result<Session> {
@@ -415,14 +433,26 @@ struct Recording {
     markers: Vec<PendingMarker>,
     /// Auto-marker levels and detector, if on (FR-27).
     auto: Option<AutoLevels>,
-    /// Name of the song under way, for its end marker.
-    song_name: Option<String>,
+    /// The latest song starts (frame, name, setlist ID), for naming end
+    /// markers, which are placed back in time after a later start may
+    /// already have been placed.
+    songs: VecDeque<(u64, String, Option<u32>)>,
+    /// The next setlist song (FR-29).
+    cursor: SetlistCursor,
     stop: Option<PendingStop>,
     auto_limit: Option<u64>,
     last_autosave: Instant,
     last_disk: Instant,
     disk_warned: bool,
     last_peaks: Instant,
+}
+
+impl Recording {
+    /// ID of the setlist song the next song start takes.
+    fn next_song(&self) -> Option<u32> {
+        let setlist = self.session.show.setlist.as_ref()?;
+        self.cursor.next(setlist).map(|s| s.id)
+    }
 }
 
 struct Writer {
@@ -546,6 +576,20 @@ impl Writer {
                     self.emit(RecorderEvent::AutoMarkers(state));
                 }
             }
+            Command::NextSong(song) => {
+                if let Some(rec) = &mut self.rec {
+                    rec.cursor.pick(song);
+                    let next = rec.next_song();
+                    self.emit(RecorderEvent::NextSong(next));
+                }
+            }
+            Command::Setlist(setlist) => {
+                if let Some(rec) = &mut self.rec {
+                    rec.session.show.setlist = setlist;
+                    let next = rec.next_song();
+                    self.emit(RecorderEvent::NextSong(next));
+                }
+            }
             Command::Stop { at, reply } => match &mut self.rec {
                 Some(rec) => {
                     rec.stop = Some(PendingStop {
@@ -629,6 +673,7 @@ impl Writer {
             .then(|| auto_levels(&auto_settings, self.sample_rate, &tracks))
             .flatten();
         let auto_state = auto.as_ref().map(AutoLevels::state);
+        let cursor = SetlistCursor::after(session.song_starts().into_iter().map(|(id, _)| id));
         let mut rec = Recording {
             folder,
             session,
@@ -645,7 +690,8 @@ impl Writer {
             splices: VecDeque::new(),
             markers: Vec::new(),
             auto,
-            song_name: None,
+            songs: VecDeque::new(),
+            cursor,
             stop: None,
             auto_limit,
             last_autosave: now,
@@ -654,6 +700,7 @@ impl Writer {
             last_peaks: now,
         };
         rec.next = self.preopen(&rec);
+        let next_song = rec.next_song();
         self.rec = Some(rec);
         self.emit(RecorderEvent::TakeStarted {
             take: number,
@@ -661,6 +708,7 @@ impl Writer {
             spliced: false,
         });
         self.emit(RecorderEvent::AutoMarkers(auto_state));
+        self.emit(RecorderEvent::NextSong(next_song));
         Ok(number)
     }
 
@@ -897,34 +945,58 @@ impl Writer {
         rec.markers = later;
         due.sort_by_key(|m| m.at);
         for m in due {
-            let name = match (m.kind, m.name) {
-                (_, Some(name)) => {
-                    // Any other marker starts a song for the detector; if it
-                    // did, it names the song for its end marker.
-                    if rec
-                        .auto
-                        .as_mut()
-                        .is_some_and(|a| a.marker_started_song(m.at))
-                    {
-                        rec.song_name = Some(name.clone());
-                        let _ = self
-                            .events
-                            .send(RecorderEvent::AutoMarkers(Some(AutoState::InSong)));
-                    }
-                    name
+            // Song starts (FR-27, FR-29): auto starts and Go always; any other
+            // marker when it put the detector into a song. Each answer from
+            // the detector is taken once, so ask for every named marker.
+            let started_detector = m.name.is_some()
+                && rec
+                    .auto
+                    .as_mut()
+                    .is_some_and(|a| a.marker_started_song(m.at));
+            if started_detector {
+                let _ = self
+                    .events
+                    .send(RecorderEvent::AutoMarkers(Some(AutoState::InSong)));
+            }
+            let song_start = match m.kind {
+                Some(MarkerKind::SongStart) => true,
+                Some(MarkerKind::SongEnd) => false,
+                None => started_detector || m.source == MarkerSource::Go,
+            };
+            let (name, kind, song) = if song_start {
+                let starts = rec
+                    .session
+                    .markers
+                    .iter()
+                    .filter(|m| m.kind == Some(MarkerKind::SongStart))
+                    .count();
+                let setlist_song = match rec.session.show.setlist.as_ref() {
+                    Some(setlist) => rec.cursor.start(setlist),
+                    None => None,
+                };
+                let (name, id) = match setlist_song {
+                    Some(s) => (s.name, Some(s.id)),
+                    None => (
+                        m.name.unwrap_or_else(|| format!("Song {}", starts + 1)),
+                        None,
+                    ),
+                };
+                if rec.songs.len() >= 8 {
+                    rec.songs.pop_front();
                 }
-                (Some(MarkerKind::SongStart), None) => {
-                    let n = rec
-                        .session
-                        .markers
-                        .iter()
-                        .filter(|m| m.kind == Some(MarkerKind::SongStart))
-                        .count();
-                    let name = format!("Song {}", n + 1);
-                    rec.song_name = Some(name.clone());
-                    name
-                }
-                (_, None) => format!("{} end", rec.song_name.as_deref().unwrap_or("Song")),
+                rec.songs.push_back((m.at, name.clone(), id));
+                let next = rec.next_song();
+                let _ = self.events.send(RecorderEvent::NextSong(next));
+                (name, Some(MarkerKind::SongStart), id)
+            } else if m.kind == Some(MarkerKind::SongEnd) {
+                let started = rec.songs.iter().rev().find(|(at, ..)| *at <= m.at);
+                let name = format!(
+                    "{} end",
+                    started.map_or("Song", |(_, name, _)| name.as_str())
+                );
+                (name, m.kind, started.and_then(|&(_, _, id)| id))
+            } else {
+                (m.name.unwrap_or_default(), None, None)
             };
             let in_current = m.at >= rec.take_start_frame;
             let (take, pos) = if in_current {
@@ -942,8 +1014,8 @@ impl Writer {
                 position_samples: pos,
                 name: name.clone(),
                 source: m.source,
-                kind: m.kind,
-                song: None,
+                kind,
+                song,
             }) else {
                 continue;
             };

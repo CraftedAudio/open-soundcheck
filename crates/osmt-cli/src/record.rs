@@ -206,6 +206,8 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     Some(AutoState::InSong) => eprintln!("Auto-markers: in a song."),
                     None => {}
                 },
+                // Song names come with the markers.
+                RecorderEvent::NextSong(_) => {}
                 RecorderEvent::Dropout { frames } => {
                     eprintln!("DROPOUT: {frames} frames replaced by silence.");
                 }

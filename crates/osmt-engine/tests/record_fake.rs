@@ -822,7 +822,14 @@ fn manual_markers_start_songs_and_auto_markers_switch_off_live() {
     assert_eq!(
         got,
         [
-            ("Opener", 15 * r, MarkerSource::Manual, None),
+            // It started a song for the detector, so it is a song start
+            // (FR-27, FR-29), named by hand as there is no setlist.
+            (
+                "Opener",
+                15 * r,
+                MarkerSource::Manual,
+                Some(MarkerKind::SongStart)
+            ),
             (
                 "Opener end",
                 25 * r,
@@ -831,6 +838,87 @@ fn manual_markers_start_songs_and_auto_markers_switch_off_live() {
             ),
         ]
     );
+}
+
+#[test]
+fn go_and_auto_markers_name_songs_from_the_setlist() {
+    use osmt_core::{MarkerKind, MarkerSource, Setlist};
+    let dir = TestDir::new("setlist");
+    let folder = folder(&dir);
+    let dev = auto_device(&[
+        (12.0, false),
+        (10.0, true), // auto start: Opener
+        (14.0, false),
+        (10.0, true), // after Go at 34 s: Closer (picked)
+        (14.0, false),
+        (5.0, true), // setlist used up: Song 3
+        (15.0, false),
+    ]);
+    let opts = RecorderOptions {
+        ring_seconds: 100.0,
+        ..RecorderOptions::default()
+    };
+    let mut show = auto_show(true);
+    let mut setlist = Setlist::default();
+    for name in ["Opener", "Ballad", "Closer"] {
+        setlist.add(name);
+    }
+    show.setlist = Some(setlist);
+    let mut rec = open(&dev, opts);
+    rec.record(folder.clone(), Session::new(show, None))
+        .unwrap();
+    wait_event(&rec, Duration::from_secs(5), |e| {
+        matches!(e, RecorderEvent::NextSong(Some(1)))
+    });
+    step_seconds(&mut rec, 33.0);
+    wait_marker(&rec, "Opener end");
+    rec.set_next_song(Some(3)).unwrap();
+    wait_event(&rec, Duration::from_secs(5), |e| {
+        matches!(e, RecorderEvent::NextSong(Some(3)))
+    });
+    step_seconds(&mut rec, 1.0);
+    rec.add_marker_from("Go", MarkerSource::Go).unwrap(); // 34 s
+    step_seconds(&mut rec, 46.0);
+    wait_marker(&rec, "Song 3 end");
+    let s = rec.stop().unwrap();
+
+    let r = u64::from(AUTO_RATE);
+    let start = Some(MarkerKind::SongStart);
+    let end = Some(MarkerKind::SongEnd);
+    let (auto, go) = (MarkerSource::Auto, MarkerSource::Go);
+    let got: Vec<_> = s
+        .markers
+        .iter()
+        .map(|m| {
+            (
+                m.name.as_str(),
+                m.position_samples,
+                m.source,
+                m.kind,
+                m.song,
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Opener", 12 * r, auto, start, Some(1)),
+            ("Opener end", 22 * r, auto, end, Some(1)),
+            ("Closer", 34 * r, go, start, Some(3)),
+            ("Closer end", 46 * r, auto, end, Some(3)),
+            ("Song 3", 60 * r, auto, start, None),
+            ("Song 3 end", 65 * r, auto, end, None),
+        ]
+    );
+    assert_eq!(s.song_starts(), [(1, 12 * r), (3, 34 * r)]);
+    // The WAV cue names match the session.
+    let cues = cue_labels(&folder, &s.takes[0]);
+    let want: Vec<(u64, String)> = s
+        .markers
+        .iter()
+        .map(|m| (m.position_samples, m.name.clone()))
+        .collect();
+    assert_eq!(cues, want);
 }
 
 #[test]
