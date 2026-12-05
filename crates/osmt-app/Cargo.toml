@@ -22,6 +22,7 @@ path = "src/main.rs"
 osmt-engine = { workspace = true, features = ["fake-device"] }
 osmt-core.workspace = true
 osmt-remote.workspace = true
+osmt-console.workspace = true
 assert_no_alloc.workspace = true
 eframe.workspace = true
 egui.workspace = true

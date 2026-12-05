@@ -18,6 +18,7 @@
 //! Options → Remote control (FR-17) is in [`remote_window`].
 
 pub mod automark_window;
+pub mod console_window;
 pub mod remote_window;
 
 use std::collections::HashMap;
@@ -125,6 +126,8 @@ pub struct OsmtApp {
     remote_wake_set: bool,
     /// Whether the Auto-markers window is open (FR-27).
     pub auto_markers_open: bool,
+    /// Options → Console and Tracks → Import names (FR-28).
+    pub console: console_window::ConsoleWindows,
 }
 
 impl OsmtApp {
@@ -159,6 +162,7 @@ impl OsmtApp {
             remote: remote_window::RemoteWindow::default(),
             remote_wake_set: false,
             auto_markers_open: false,
+            console: console_window::ConsoleWindows::default(),
         }
     }
 
@@ -195,6 +199,7 @@ impl OsmtApp {
         self.paste_window(&ctx);
         self.remote_window(&ctx, now);
         self.auto_markers_window(&ctx);
+        self.console_windows(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
         self.update_title(&ctx);
@@ -404,6 +409,7 @@ impl OsmtApp {
                 ui.checkbox(&mut self.side_panel, "Takes and markers");
                 ui.checkbox(&mut self.follow, "Follow playhead");
             });
+            ui.menu_button("Tracks", |ui| self.tracks_menu(ui));
             ui.menu_button("Options", |ui| self.options_menu(ui));
             ui.menu_button("Help", |ui| {
                 if ui
@@ -429,6 +435,33 @@ impl OsmtApp {
                 self.about = true;
             }
         });
+    }
+
+    fn tracks_menu(&mut self, ui: &mut Ui) {
+        let recording = self.ctl.is_recording();
+        if ui
+            .add_enabled(!recording, Button::new("Import names…"))
+            .on_hover_text(
+                "Names and colors from a CSV file, a pasted table or the console (FR-28)",
+            )
+            .clicked()
+        {
+            self.console.import_open = true;
+            ui.close();
+        }
+        if ui
+            .add_enabled(!recording, Button::new("Paste names…"))
+            .on_hover_text("One name per line, in track order (FR-04)")
+            .clicked()
+        {
+            self.paste = Some(String::new());
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Show editor").clicked() {
+            self.show_editor = true;
+            ui.close();
+        }
     }
 
     fn options_menu(&mut self, ui: &mut Ui) {
@@ -471,6 +504,14 @@ impl OsmtApp {
             .clicked()
         {
             self.auto_markers_open = true;
+            ui.close();
+        }
+        if ui
+            .button("Console…")
+            .on_hover_text("Read channel names from an X32/M32, Wing or Yamaha console (FR-28)")
+            .clicked()
+        {
+            self.console.settings_open = true;
             ui.close();
         }
         if ui
@@ -1940,6 +1981,9 @@ impl OsmtApp {
         ui.horizontal(|ui| {
             if ui.button("Paste names…").clicked() {
                 self.paste = Some(String::new());
+            }
+            if ui.button("Import names…").clicked() {
+                self.console.import_open = true;
             }
             if ui.button("Arm all").clicked() {
                 self.ctl.arm_all();

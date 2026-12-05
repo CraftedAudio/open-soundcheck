@@ -79,19 +79,21 @@ fn raising_the_track_count_adds_only_missing_tracks() {
         ..Default::default()
     };
     let plan = ImportPlan::new(&show, &console, opts);
-    assert_eq!((plan.old_track_count, plan.new_track_count), (2, 6));
+    assert_eq!((plan.old_track_count, plan.new_track_count), (2, 4));
     assert!(plan.rows[2].new_track);
+    assert_eq!(plan.rows[3].new_channel, Some(6));
     plan.apply(&mut show).unwrap();
+    assert_eq!(names(&show), ["Kick In", "Track-02", "Hat", "Vox"]);
+    assert_eq!(ids(&show), [1, 2, 3, 4]);
     assert_eq!(
-        names(&show),
-        ["Kick In", "Track-02", "Hat", "Track-04", "Track-05", "Vox"]
+        channels(&show),
+        [1, 2, 3, 6],
+        "new tracks on the console's channels"
     );
-    assert_eq!(ids(&show), [1, 2, 3, 4, 5, 6]);
-    assert_eq!(channels(&show), [1, 2, 3, 4, 5, 6]);
 
     // Never lowers the count.
     let plan = ImportPlan::new(&show, &console[..1], opts);
-    assert_eq!(plan.new_track_count, 6);
+    assert_eq!(plan.new_track_count, 4);
 }
 
 #[test]

@@ -30,8 +30,8 @@ pub enum Mapping {
 pub struct ImportOptions {
     /// How console channels map to tracks.
     pub mapping: Mapping,
-    /// Add tracks so every console channel has one (FR-19 rules; never
-    /// removes tracks).
+    /// Add a track for every console channel that has none, on that
+    /// channel (FR-19: only adds, existing tracks unchanged).
     pub raise_track_count: bool,
     /// Take names.
     pub names: bool,
@@ -76,7 +76,8 @@ pub struct ImportRow {
     pub new_color: Option<String>,
     /// Track channel before the import.
     pub old_channel: Option<u32>,
-    /// New channel, if it changes ([`Mapping::TrackOrder`] only).
+    /// New channel, if it changes ([`Mapping::TrackOrder`], or a track the
+    /// import adds).
     pub new_channel: Option<u32>,
 }
 
@@ -107,29 +108,39 @@ impl ImportPlan {
     /// changed).
     pub fn new(show: &ShowConfig, channels: &[ConsoleChannel], options: ImportOptions) -> Self {
         let old_track_count = show.track_count();
+        let mut targets: Vec<Option<usize>> = match options.mapping {
+            Mapping::ByChannel => channels
+                .iter()
+                .map(|c| show.tracks().iter().position(|t| t.channel == c.channel))
+                .collect(),
+            Mapping::TrackOrder => (0..channels.len())
+                .map(|i| (i < old_track_count).then_some(i))
+                .collect(),
+        };
         let mut after = show.clone();
         if options.raise_track_count {
-            let want = match options.mapping {
-                Mapping::ByChannel => channels.iter().map(|c| c.channel as usize).max(),
-                Mapping::TrackOrder => Some(channels.len()),
-            }
-            .unwrap_or(0)
-            .min(MAX_TRACKS);
+            // One new track for every console channel without a track; it
+            // takes that console channel's number.
+            let missing = targets.iter().filter(|t| t.is_none()).count();
+            let want = (old_track_count + missing).min(MAX_TRACKS);
             if want > old_track_count {
                 // `want` is within 1..=256, so this cannot fail.
                 let _ = after.set_track_count(want);
+                let mut next = old_track_count;
+                for t in targets.iter_mut().filter(|t| t.is_none()) {
+                    if next < want {
+                        *t = Some(next);
+                        next += 1;
+                    }
+                }
             }
         }
         let tracks = after.tracks();
         let rows = channels
             .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let target = match options.mapping {
-                    Mapping::ByChannel => tracks.iter().position(|t| t.channel == c.channel),
-                    Mapping::TrackOrder => (i < tracks.len()).then_some(i),
-                };
-                let Some(pos) = target else {
+            .zip(&targets)
+            .map(|(c, target)| {
+                let Some(pos) = *target else {
                     return ImportRow {
                         console: c.clone(),
                         track_id: None,
@@ -158,7 +169,7 @@ impl ImportPlan {
                     .color
                     .clone()
                     .filter(|col| options.colors && t.color.as_ref() != Some(col));
-                let new_channel = (options.mapping == Mapping::TrackOrder
+                let new_channel = ((options.mapping == Mapping::TrackOrder || new_track)
                     && c.channel != t.channel)
                     .then_some(c.channel);
                 ImportRow {

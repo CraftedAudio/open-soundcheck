@@ -17,6 +17,7 @@
 //!   methods as the buttons, in [`Controller::tick`].
 
 mod automark;
+mod console;
 mod remote;
 pub use remote::RemoteState;
 
