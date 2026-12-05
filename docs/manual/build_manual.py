@@ -706,14 +706,33 @@ def content():
         "song ends on or off, and which tracks to listen to (all armed tracks, or the "
         "ones you choose, e.g. the vocals and the overheads).",
         "A recording that starts in the middle of a song waits for the first silence.",
-        "Pressing " + key("M") + " (or a remote marker) at a song start counts as that "
-        "song's start, so it is not marked twice; its end is still marked.",
+        "Pressing " + key("M") + " (or a remote or console scene marker) at a song start "
+        "counts as that song's start, so it is not marked twice; its end is still marked.",
         "An end found after a splice belongs to the take before it. It is saved in the "
         "session, but not in that take's WAV files, which are already closed.",
         "The settings are saved in the show. A change while recording restarts the "
         "detector, which then waits for silence again.",
         "Stage noise or a loud audience between songs can keep the level above the "
         "threshold: raise the threshold, or listen only to close-miked tracks.",
+    ])
+    h2(s, "Markers from console scenes")
+    s.append(p("If you recall a scene on the console at each song, the app can mark it for "
+               "you. In <i>Options → Console…</i> set the console and its address, then tick "
+               "<b>Markers on scene recall</b>. While recording, each scene recalled on the "
+               "console places a marker named after the scene (<i>Scene 12</i> if it has no "
+               "name). Console markers are violet on the ruler and tagged <i>console</i> in "
+               "the markers panel."))
+    s += bullets([
+        "The connection stays open while the option is on: the status bar shows "
+        "<b>Console</b> in green when connected and <b>Console: lost</b> in red when the "
+        "console cannot be reached. The app keeps trying and reconnects by itself; "
+        "recording is never affected. Click the item to open the Console window.",
+        "When not recording, a recall is only noted in the log.",
+        "Like the name import, the app only listens and asks: it never changes "
+        "anything on the console. Works with X32/M32, Wing and Yamaha TF, QL, CL, DM3 "
+        "and DM7 (experimental until checked on each).",
+        "A scene recall at a song start counts as the start of that song for "
+        "auto-markers.",
     ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
@@ -1000,6 +1019,7 @@ osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
+osmt-cli console-watch --kind yamaha --address 192.168.1.60
 """))
     s += bullets([
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
@@ -1011,6 +1031,8 @@ osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
         "channel layout.",
         "<b>export</b>: <i>--range A-B</i>, <i>--take N</i> or <i>--sections</i>, with "
         "<i>--name</i> for the folder.",
+        "<b>console-watch</b>: prints each scene recall, and when the console drops "
+        "off and comes back, until Enter.",
         "<b>console-names</b>: reads the channel names and colors from an X32/M32 "
         "(<i>x32</i>), Wing (<i>wing</i>) or Yamaha (<i>yamaha</i>); <i>--csv</i> writes "
         "a list for <i>Import names…</i>.",
@@ -1057,6 +1079,10 @@ osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
          "UDP port 2223. Yamaha: external control allowed, TCP port 49280. A firewall "
          "may block the replies. If it still fails, export a CSV channel list from the "
          "console and import that."],
+        ["<i>Console: lost</i> in the status bar", "The console stopped answering "
+         "(network cable, Wi-Fi, console restarted). The app retries every few seconds "
+         "and reconnects by itself; recordings are not affected. X32/M32: only four "
+         "programs can follow its changes at once; close another remote app."],
         ["<i>Remote: error</i> in the status bar", "Another program uses the port. "
          "Change it under <i>Options → Remote control → Ports</i>."],
     ]
