@@ -6,15 +6,19 @@
 //! - `s` splices (new take, gapless, FR-23)
 //! - `m [name]` adds a marker (FR-10)
 //! - `stop` stops (typed in full: a small record-safe guard, FR-06)
+//!
+//! A show with play tracks plays their fixed segments from the record start
+//! on the play tracks' outputs (FR-31), from the show's media folder.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::{unbounded, Receiver};
-use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig};
+use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig, ShowFolder};
 use osmt_engine::{
-    open_device, AutoSplice, InputConfig, Recorder, RecorderEvent, RecorderOptions, StopReason,
+    open_device, AutoSplice, InputConfig, OutputConfig, Recorder, RecorderEvent, RecorderOptions,
+    StopReason,
 };
 
 /// Arguments of `osmt-cli record`.
@@ -92,7 +96,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
     let channels = u32::from(rec.input().channels());
 
     // New folder, or continue an existing recording folder with new takes.
-    let (folder, session) = if args.out.join(osmt_core::SESSION_FILE).exists() {
+    let (folder, mut session) = if args.out.join(osmt_core::SESSION_FILE).exists() {
         let folder = RecordingFolder::open(&args.out)?;
         let mut session = folder.load_session().context("loading session.json")?;
         eprintln!(
@@ -135,6 +139,39 @@ pub fn record(args: RecordArgs) -> Result<()> {
     let armed = sh.recordable_tracks(channels).len();
     if armed == 0 {
         bail!("no armed track is available on this device");
+    }
+
+    // Play tracks (FR-31): open the outputs and cue before recording.
+    let show_dir = crate::media::show_dir(&args.show)?;
+    session.show_folder = Some(ShowFolder::new(&show_dir, folder.root()));
+    if session.show.has_play_tracks() {
+        let lanes = rec
+            .open_play_output(
+                &dev,
+                &OutputConfig {
+                    sample_rate: None,
+                    buffer_frames: args.buffer,
+                },
+                &session.show,
+                Some(&show_dir),
+            )
+            .context("opening outputs for the play tracks")?;
+        for l in &lanes {
+            let name = session
+                .show
+                .track(l.track_id)
+                .map_or("?", |t| t.name.as_str());
+            eprintln!("  play track: {name} -> out {}", l.channel);
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !rec.play_cued() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for e in rec.events().try_iter() {
+            if let RecorderEvent::Error(msg) = e {
+                eprintln!("ERROR: {msg}");
+            }
+        }
     }
 
     let take = rec.record(folder.clone(), session)?;
@@ -230,8 +267,17 @@ pub fn record(args: RecordArgs) -> Result<()> {
         }
         if last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
+            let play = if rec.play_lanes().is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "  play underruns {}  limited {}",
+                    rec.play_underruns(),
+                    rec.play_limited()
+                )
+            };
             eprintln!(
-                "REC take {current_take:03}  {}  dropouts {}  disk {}",
+                "REC take {current_take:03}  {}  dropouts {}  disk {}{play}",
                 hms(start.elapsed().as_secs_f64()),
                 rec.input().stats().dropouts(),
                 seconds_left.map_or_else(|| "?".into(), |s| format!("{} left", hms(s)))

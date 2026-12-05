@@ -127,8 +127,13 @@ pub fn play(args: PlayArgs) -> Result<()> {
         player.routes().len(),
         session.show.track_count()
     );
+    if let Some(path) = &args.show {
+        // Play-track media from this show's folder (FR-31).
+        player.set_play_tracks(&session, Some(&crate::media::show_dir(path)?));
+    }
     for r in player.routes() {
-        eprintln!("  {:<24} -> out {}", r.name, r.channel);
+        let kind = if r.play { "  (play track)" } else { "" };
+        eprintln!("  {:<24} -> out {}{kind}", r.name, r.channel);
     }
     for t in session
         .show

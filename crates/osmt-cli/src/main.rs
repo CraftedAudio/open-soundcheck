@@ -15,9 +15,12 @@
 //! - `osmt-cli console-names`: read channel names and colors from an
 //!   X32/M32, Wing or Yamaha console, read-only (FR-28).
 //! - `osmt-cli console-watch`: print scene recalls and drop-outs (FR-28).
+//! - `osmt-cli media-info` / `media-convert`: media for play tracks
+//!   (FR-31). `record` and `play` play the show's play tracks.
 
 mod console;
 mod export;
+mod media;
 mod play;
 mod record;
 
@@ -182,6 +185,39 @@ enum Command {
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
     },
+    /// Show an audio file's channels, sample rate and length.
+    MediaInfo {
+        /// Audio file (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A).
+        file: PathBuf,
+    },
+    /// Convert an audio file for a play track: mono 32-bit float at the
+    /// show's rate, into the show's media folder (never overwriting).
+    #[command(group(clap::ArgGroup::new("anchor").args(["at", "song"])))]
+    MediaConvert {
+        /// Audio file (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A).
+        file: PathBuf,
+        /// Show config (.osmt): sample rate, and where the media folder is.
+        #[arg(long)]
+        show: PathBuf,
+        /// Use this channel of the file (1-based; default: mix to mono).
+        #[arg(long)]
+        channel: Option<usize>,
+        /// Media name (default: the file's name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Also add a segment on this play track (ID) and save the show.
+        #[arg(long, requires = "anchor")]
+        track: Option<u32>,
+        /// Fixed segment: seconds from the record start.
+        #[arg(long, requires = "track")]
+        at: Option<f64>,
+        /// Tied segment: setlist song ID.
+        #[arg(long, requires = "track")]
+        song: Option<u32>,
+        /// Tied segment: seconds from the song's start marker.
+        #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+        offset: f64,
+    },
     /// Watch a console for scene recalls and print them, with connection
     /// losses and reconnects (read-only).
     ConsoleWatch {
@@ -286,6 +322,26 @@ fn main() -> Result<()> {
             address,
             seconds,
         } => console::console_watch(&kind, &address, seconds.map(Duration::from_secs_f64)),
+        Command::MediaInfo { file } => media::media_info(&file),
+        Command::MediaConvert {
+            file,
+            show,
+            channel,
+            name,
+            track,
+            at,
+            song,
+            offset,
+        } => media::media_convert(media::ConvertArgs {
+            file,
+            show,
+            channel,
+            name,
+            track,
+            at,
+            song,
+            offset,
+        }),
     }
 }
 
