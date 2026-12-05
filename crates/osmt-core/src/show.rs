@@ -7,12 +7,13 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::automark::AutoMarkerSettings;
 use crate::error::{CoreError, Result};
 
 /// `format` value of a show config file.
 pub const SHOW_FORMAT: &str = "osmt-show";
 /// Show config version written by this build.
-pub const SHOW_VERSION: u32 = 1;
+pub const SHOW_VERSION: u32 = 2;
 /// Smallest track count (FR-19).
 pub const MIN_TRACKS: usize = 1;
 /// Largest track count (FR-19).
@@ -88,6 +89,9 @@ pub struct ShowConfig {
     /// Recording folder used last, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_recording_folder: Option<PathBuf>,
+    /// Auto-marker settings (FR-27, v2); `None` means the defaults (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_markers: Option<AutoMarkerSettings>,
 }
 
 /// Default name for the track at 1-based `position` in a show with `count`
@@ -114,6 +118,7 @@ impl ShowConfig {
             tracks: Vec::new(),
             lane_order: None,
             last_recording_folder: None,
+            auto_markers: None,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -316,7 +321,15 @@ impl ShowConfig {
             t.color = t.color.as_deref().and_then(normalize_color);
         }
         self.prune_lane_order();
+        if let Some(a) = &mut self.auto_markers {
+            a.repair();
+        }
         Ok(())
+    }
+
+    /// The auto-marker settings, or the defaults (off) if none are saved.
+    pub fn auto_marker_settings(&self) -> AutoMarkerSettings {
+        self.auto_markers.clone().unwrap_or_default()
     }
 
     // ------------------------------------------------ color and lanes (FR-25/26)

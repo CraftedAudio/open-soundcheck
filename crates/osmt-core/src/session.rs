@@ -12,7 +12,7 @@ use crate::show::ShowConfig;
 /// `format` value of a session file.
 pub const SESSION_FORMAT: &str = "osmt-session";
 /// Session version written by this build.
-pub const SESSION_VERSION: u32 = 1;
+pub const SESSION_VERSION: u32 = 2;
 
 /// The device a session was recorded on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +69,72 @@ pub struct Marker {
     pub position_samples: u64,
     /// Marker name.
     pub name: String,
+    /// Where the marker came from (v2; v1 markers are manual).
+    #[serde(default)]
+    pub source: MarkerSource,
+    /// Song start or end, for markers that mark one (FR-27, FR-29).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<MarkerKind>,
+    /// Setlist song ID (FR-29).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub song: Option<u32>,
+}
+
+/// Where a marker came from (session v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerSource {
+    /// The app's Marker button or hotkey, or the command line.
+    #[default]
+    Manual,
+    /// A phone or OSC remote (FR-17).
+    Remote,
+    /// The auto-marker detector (FR-27).
+    Auto,
+    /// A console scene recall (FR-28).
+    Console,
+    /// Go: start the next song (FR-31).
+    Go,
+}
+
+impl MarkerSource {
+    /// Short lower-case label for display, e.g. `auto`.
+    pub fn label(self) -> &'static str {
+        match self {
+            MarkerSource::Manual => "manual",
+            MarkerSource::Remote => "remote",
+            MarkerSource::Auto => "auto",
+            MarkerSource::Console => "console",
+            MarkerSource::Go => "go",
+        }
+    }
+}
+
+/// What a marker marks, beyond a plain position (session v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkerKind {
+    /// A song starts here.
+    SongStart,
+    /// A song ends here.
+    SongEnd,
+}
+
+/// A marker to add with [`Session::add_marker_with`]: everything but its ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewMarker {
+    /// Take the marker is in.
+    pub take: u32,
+    /// Position from the start of that take.
+    pub position_samples: u64,
+    /// Marker name.
+    pub name: String,
+    /// Where it came from.
+    pub source: MarkerSource,
+    /// Song start or end, if it marks one.
+    pub kind: Option<MarkerKind>,
+    /// Setlist song ID.
+    pub song: Option<u32>,
 }
 
 /// A recording session.
@@ -152,13 +218,28 @@ impl Session {
     /// Adds a marker in `take` at `position_samples` from the take start and
     /// returns its ID.
     pub fn add_marker(&mut self, take: u32, position_samples: u64, name: &str) -> Result<u32> {
-        self.take(take).ok_or(CoreError::UnknownTake(take))?;
-        let id = self.markers.iter().map(|m| m.id).max().unwrap_or(0) + 1;
-        self.markers.push(Marker {
-            id,
+        self.add_marker_with(NewMarker {
             take,
             position_samples,
             name: name.to_owned(),
+            source: MarkerSource::Manual,
+            kind: None,
+            song: None,
+        })
+    }
+
+    /// Adds a marker with its source and kind and returns its ID.
+    pub fn add_marker_with(&mut self, m: NewMarker) -> Result<u32> {
+        self.take(m.take).ok_or(CoreError::UnknownTake(m.take))?;
+        let id = self.markers.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        self.markers.push(Marker {
+            id,
+            take: m.take,
+            position_samples: m.position_samples,
+            name: m.name,
+            source: m.source,
+            kind: m.kind,
+            song: m.song,
         });
         Ok(id)
     }

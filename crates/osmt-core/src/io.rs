@@ -44,9 +44,9 @@ impl Session {
     /// Parses a session from JSON (any supported version).
     pub fn from_json(json: &str) -> Result<Self> {
         let mut v: Value = serde_json::from_str(json)?;
-        let version = check_header(&v, SESSION_FORMAT, SESSION_VERSION)?;
-        // Only version 1 exists so far; future migrations go here.
-        debug_assert_eq!(version, 1);
+        // v1 → v2: markers gain `source` (default manual), `kind` and
+        // `song` (absent); all are filled in by serde defaults.
+        check_header(&v, SESSION_FORMAT, SESSION_VERSION)?;
         let show = v
             .get_mut("show")
             .map(Value::take)
@@ -88,9 +88,10 @@ fn show_from_value(v: Value) -> Result<ShowConfig> {
 }
 
 /// Upgrades a show config value from `from` to the current version.
-/// Only version 1 exists so far.
+/// v1 → v2 only adds optional fields (`auto_markers`), which default to
+/// absent, so the value needs no change.
 fn migrate_show(v: Value, from: u64) -> Value {
-    debug_assert_eq!(from, 1);
+    debug_assert!((1..=u64::from(SHOW_VERSION)).contains(&from));
     v
 }
 

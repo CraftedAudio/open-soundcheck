@@ -91,10 +91,12 @@ fn spec_show_example_round_trips() {
         Some(Path::new("/path/to/Recordings/2026-12-05_Seattle"))
     );
 
+    // A v1 file is saved as v2 with nothing else changed.
     let out = show.to_json().unwrap();
-    let a: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    let mut a: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    a["version"] = json!(2);
     let b: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(a, b, "serialized show must equal the SPEC example");
+    assert_eq!(a, b, "serialized show must equal the SPEC example as v2");
     assert_eq!(ShowConfig::from_json(&out).unwrap(), show);
 }
 
@@ -109,10 +111,21 @@ fn spec_session_example_round_trips() {
     assert_eq!(s.markers[0].position_samples, 480_000);
     assert_eq!(s.next_take_number(), 2);
 
+    assert_eq!(
+        s.markers[0].source,
+        MarkerSource::Manual,
+        "v1 markers are manual"
+    );
+    assert_eq!(s.markers[0].kind, None);
+
+    // Saved as v2: versions raised, markers gain their source.
     let out = s.to_json().unwrap();
-    let a: Value = serde_json::from_str(&json).unwrap();
+    let mut a: Value = serde_json::from_str(&json).unwrap();
+    a["version"] = json!(2);
+    a["show"]["version"] = json!(2);
+    a["markers"][0]["source"] = json!("manual");
     let b: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(a, b, "serialized session must equal the SPEC example");
+    assert_eq!(a, b, "serialized session must equal the SPEC example as v2");
     assert_eq!(Session::from_json(&out).unwrap(), s);
 }
 
@@ -136,12 +149,12 @@ fn optional_fields_are_omitted_and_defaulted() {
 #[test]
 fn newer_versions_and_wrong_formats_are_refused() {
     let mut v: Value = serde_json::from_str(SPEC_SHOW).unwrap();
-    v["version"] = json!(2);
+    v["version"] = json!(3);
     assert!(matches!(
         ShowConfig::from_json(&v.to_string()),
         Err(CoreError::UnsupportedVersion {
-            found: 2,
-            supported: 1
+            found: 3,
+            supported: 2
         })
     ));
     v["version"] = json!(0);
@@ -176,7 +189,7 @@ fn newer_versions_and_wrong_formats_are_refused() {
         Err(CoreError::UnsupportedVersion { found: 9, .. })
     ));
     let mut s: Value = serde_json::from_str(&spec_session()).unwrap();
-    s["version"] = json!(2);
+    s["version"] = json!(3);
     assert!(Session::from_json(&s.to_string()).is_err());
 }
 
@@ -469,4 +482,76 @@ fn hand_edited_colors_and_lane_order_load_leniently() {
     assert_eq!(show.track(2).unwrap().color, None);
     let lanes: Vec<u32> = show.lanes().iter().map(|t| t.id).collect();
     assert_eq!(lanes, [3, 1, 2, 4]);
+}
+
+// ------------------------------------------------------- v2 (FR-27, v0.3)
+
+#[test]
+fn v2_auto_markers_and_marker_sources_round_trip() {
+    // The parts of the SPEC v2 examples implemented so far (Milestone 14).
+    let show_json = r#"{
+  "format": "osmt-show",
+  "version": 2,
+  "name": "MyTour",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [ { "id": 1, "name": "Kick In", "channel": 1, "armed": true } ],
+  "auto_markers": { "enabled": false, "track_ids": null, "threshold_db": -50.0,
+                    "silence_s": 10.0, "min_sound_s": 0.5, "mark_ends": true }
+}"#;
+    let show = ShowConfig::from_json(show_json).unwrap();
+    assert_eq!(show.auto_markers, Some(AutoMarkerSettings::default()));
+    let a: Value = serde_json::from_str(show_json).unwrap();
+    let b: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(a, b);
+
+    let session_json = format!(
+        r#"{{
+  "format": "osmt-session",
+  "version": 2,
+  "show": {show_json},
+  "takes": [
+    {{ "id": 1, "started_at": "2026-12-05T20:01:13Z", "start_sample": 0, "length_samples": 0,
+      "folder": "Audio/T001", "spliced": false, "files": [] }}
+  ],
+  "markers": [
+    {{ "id": 1, "take": 1, "position_samples": 480000, "name": "Opener",
+      "source": "go", "kind": "song_start", "song": 1 }},
+    {{ "id": 2, "take": 1, "position_samples": 12240000, "name": "Opener end",
+      "source": "auto", "kind": "song_end", "song": 1 }}
+  ]
+}}"#
+    );
+    let s = Session::from_json(&session_json).unwrap();
+    assert_eq!(s.markers[0].source, MarkerSource::Go);
+    assert_eq!(s.markers[0].kind, Some(MarkerKind::SongStart));
+    assert_eq!(s.markers[1].kind, Some(MarkerKind::SongEnd));
+    assert_eq!(s.markers[1].song, Some(1));
+    let a: Value = serde_json::from_str(&session_json).unwrap();
+    let b: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+    assert_eq!(a, b);
+}
+
+#[test]
+fn v1_shows_have_auto_markers_off_and_bad_values_are_repaired() {
+    let show = ShowConfig::from_json(SPEC_SHOW).unwrap();
+    assert_eq!(show.auto_markers, None);
+    assert!(!show.auto_marker_settings().enabled);
+    let out: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert!(
+        out.get("auto_markers").is_none(),
+        "optional: omitted when unset"
+    );
+
+    // Hand-edited out-of-range values are brought into range, missing ones
+    // take their defaults.
+    let mut v: Value = serde_json::from_str(SPEC_SHOW).unwrap();
+    v["auto_markers"] = json!({ "enabled": true, "silence_s": 0.1, "threshold_db": 20 });
+    let show = ShowConfig::from_json(&v.to_string()).unwrap();
+    let a = show.auto_marker_settings();
+    assert!(a.enabled);
+    assert_eq!(a.silence_s, 1.0);
+    assert_eq!(a.threshold_db, -6.0);
+    assert_eq!(a.min_sound_s, 0.5);
+    assert!(a.mark_ends);
 }
