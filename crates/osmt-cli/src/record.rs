@@ -80,7 +80,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
         },
         ..RecorderOptions::default()
     };
-    let rec = Recorder::open(
+    let mut rec = Recorder::open(
         &dev,
         &InputConfig {
             sample_rate: Some(show.sample_rate),

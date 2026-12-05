@@ -62,6 +62,8 @@ pub(crate) struct PlaybackShared {
     pub buffered_seq: AtomicU64,
     pub underrun_frames: AtomicU64,
     pub underruns: AtomicU64,
+    /// Play-track samples limited to full scale (FR-31).
+    pub limited: AtomicU64,
     /// Playback level per track lane, after mute/solo (FR-11).
     pub meters: Arc<Meters>,
     pub frames: AtomicU64,
@@ -83,6 +85,7 @@ impl PlaybackShared {
             request_seq: AtomicU64::new(0),
             buffered_seq: AtomicU64::new(u64::MAX),
             underrun_frames: AtomicU64::new(0),
+            limited: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
             meters: Arc::new(Meters::new(tracks)),
             frames: AtomicU64::new(0),
@@ -117,6 +120,28 @@ pub(crate) fn playback_ring(tracks: usize, frames: usize) -> (PlaybackProducer, 
             segments: sc,
         },
     )
+}
+
+/// A real-time output renderer: the playback mixer or the play-track
+/// mixer. Runs on the audio thread.
+pub(crate) trait Render: Send + 'static {
+    /// Fills one interleaved output block. Real-time safe.
+    fn render_block<T: Copy>(&mut self, out: &mut [T], from_f32: impl Fn(f32) -> T);
+    /// Whether a block of `frames` can be rendered without an underrun.
+    /// For the fake device's unthrottled mode.
+    #[cfg(feature = "fake-device")]
+    fn ready(&self, frames: usize) -> bool;
+}
+
+impl Render for OutputProcessor {
+    fn render_block<T: Copy>(&mut self, out: &mut [T], from_f32: impl Fn(f32) -> T) {
+        self.process(out, from_f32);
+    }
+
+    #[cfg(feature = "fake-device")]
+    fn ready(&self, frames: usize) -> bool {
+        OutputProcessor::ready(self, frames)
+    }
 }
 
 /// The real-time playback mixer.
@@ -323,9 +348,14 @@ enum OutKind {
     Cpal(cpal::Stream),
     #[cfg(feature = "fake-device")]
     FakeThread(FakeOutThread),
+    /// Renders one block of the given length (frames × channels).
     #[cfg(feature = "fake-device")]
-    FakeManual(Box<(OutputProcessor, usize)>),
+    FakeManual(ManualRender, usize),
 }
+
+/// A manually stepped fake output's renderer.
+#[cfg(feature = "fake-device")]
+type ManualRender = Box<dyn FnMut(&mut [f32]) + Send>;
 
 impl OutputStream {
     /// Renders `blocks` blocks on a manually stepped fake device and returns
@@ -333,12 +363,11 @@ impl OutputStream {
     pub(crate) fn step(&mut self, blocks: usize) -> Result<Vec<f32>> {
         match &mut self.kind {
             #[cfg(feature = "fake-device")]
-            OutKind::FakeManual(state) => {
-                let (processor, block) = &mut **state;
+            OutKind::FakeManual(render, block) => {
                 let ch = usize::from(self.channels);
                 let mut out = vec![0.0f32; blocks * *block * ch];
                 for b in out.chunks_mut(*block * ch) {
-                    processor.process(b, |x| x);
+                    render(b);
                 }
                 Ok(out)
             }
@@ -379,11 +408,12 @@ const PREFERRED_FORMATS: [cpal::SampleFormat; 5] = [
 ];
 
 /// Opens and starts an output stream on all of `device`'s output channels.
-pub(crate) fn open_output(
+/// `on_error` counts backend errors (it may run on the audio thread).
+pub(crate) fn open_output<P: Render>(
     device: &Device,
     config: &OutputConfig,
-    processor: OutputProcessor,
-    errors: Arc<PlaybackShared>,
+    processor: P,
+    on_error: impl Fn() + Send + 'static,
 ) -> Result<OutputStream> {
     let (channels, rate) = output_format(device, config)?;
     match &device.inner {
@@ -423,11 +453,11 @@ pub(crate) fn open_output(
             };
             let format = range.sample_format();
             let stream = match format {
-                cpal::SampleFormat::F32 => build::<f32>(dev, sc, processor, errors),
-                cpal::SampleFormat::F64 => build::<f64>(dev, sc, processor, errors),
-                cpal::SampleFormat::I16 => build::<i16>(dev, sc, processor, errors),
-                cpal::SampleFormat::I24 => build::<cpal::I24>(dev, sc, processor, errors),
-                cpal::SampleFormat::I32 => build::<i32>(dev, sc, processor, errors),
+                cpal::SampleFormat::F32 => build::<f32, _, _>(dev, sc, processor, on_error),
+                cpal::SampleFormat::F64 => build::<f64, _, _>(dev, sc, processor, on_error),
+                cpal::SampleFormat::I16 => build::<i16, _, _>(dev, sc, processor, on_error),
+                cpal::SampleFormat::I24 => build::<cpal::I24, _, _>(dev, sc, processor, on_error),
+                cpal::SampleFormat::I32 => build::<i32, _, _>(dev, sc, processor, on_error),
                 other => Err(EngineError::UnsupportedConfig(format!(
                     "sample format {other}"
                 ))),
@@ -444,7 +474,9 @@ pub(crate) fn open_output(
         DeviceInner::Fake(f) => {
             let block = config.buffer_frames.unwrap_or(f.buffer_frames).max(1) as usize;
             let kind = if f.speed == crate::fake::FakeSpeed::Manual {
-                OutKind::FakeManual(Box::new((processor, block)))
+                let _ = on_error;
+                let mut processor = processor;
+                OutKind::FakeManual(Box::new(move |b| processor.render_block(b, |x| x)), block)
             } else {
                 OutKind::FakeThread(
                     FakeOutThread::spawn(f.speed, rate, usize::from(channels), block, processor)
@@ -461,25 +493,25 @@ pub(crate) fn open_output(
     }
 }
 
-fn build<T>(
+fn build<T, P, E>(
     dev: &cpal::Device,
     config: cpal::StreamConfig,
-    mut processor: OutputProcessor,
-    shared: Arc<PlaybackShared>,
+    mut processor: P,
+    on_error: E,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32> + Send + 'static,
+    P: Render,
+    E: Fn() + Send + 'static,
 {
     let _host = crate::device::host_lock();
     Ok(dev.build_output_stream::<T, _, _>(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            processor.process(data, T::from_sample);
+            processor.render_block(data, T::from_sample);
         },
         // May run on the audio thread: count only.
-        move |_err| {
-            shared.errors.fetch_add(1, Ordering::Relaxed);
-        },
+        move |_err| on_error(),
         None,
     )?)
 }
@@ -493,12 +525,12 @@ pub(crate) struct FakeOutThread {
 
 #[cfg(feature = "fake-device")]
 impl FakeOutThread {
-    fn spawn(
+    fn spawn<P: Render>(
         speed: crate::fake::FakeSpeed,
         rate: u32,
         channels: usize,
         block: usize,
-        mut processor: OutputProcessor,
+        mut processor: P,
     ) -> std::io::Result<Self> {
         use crate::fake::FakeSpeed;
         let stop = Arc::new(AtomicBool::new(false));
@@ -519,7 +551,7 @@ impl FakeOutThread {
                         std::thread::sleep(Duration::from_micros(200));
                         continue;
                     }
-                    processor.process(&mut buf, |x| x);
+                    processor.render_block(&mut buf, |x| x);
                     frames += block as u64;
                     match factor {
                         Some(f) => {

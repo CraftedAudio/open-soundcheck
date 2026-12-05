@@ -9,17 +9,22 @@
 //! session's show, so a recording can be played into another console after
 //! renumbering. Tracks whose channel is above the device's output count are
 //! skipped (FR-22).
+//!
+//! Play tracks (FR-31) play their segments from their current positions
+//! ([`Session::placements`]) out of the show's media folder, shifted by the
+//! show's `play_offset_ms`; whatever a play track once recorded is not
+//! played. [`Player::set_play_tracks`] re-places them at once.
 
 use std::fs::File;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
-use osmt_core::{RecordingFolder, Session};
+use osmt_core::{Placement, RecordingFolder, Session};
 use osmt_wav::WavReader;
 
 use crate::device::Device;
@@ -28,6 +33,7 @@ use crate::output::{
     open_output, output_format, playback_ring, OutputConfig, OutputProcessor, OutputStream,
     PlaybackProducer, PlaybackShared, Segment,
 };
+use crate::playout::PlaySources;
 
 /// Default playback ring length in seconds.
 pub const DEFAULT_PLAYBACK_RING_SECONDS: f64 = 3.0;
@@ -65,6 +71,8 @@ pub struct Route {
     pub name: String,
     /// 1-based output channel (the track's current channel number).
     pub channel: u32,
+    /// A play track (FR-31): plays its segments.
+    pub play: bool,
 }
 
 /// Something the player reports.
@@ -76,8 +84,16 @@ pub enum PlayerEvent {
     Error(String),
 }
 
+/// Play-track media to place, and the shift in frames.
+struct PlaySpec {
+    placements: Vec<Placement>,
+    media_root: Option<PathBuf>,
+    shift: i64,
+}
+
 enum ReaderCmd {
     Seek(u64, u64),
+    SetPlay(PlaySpec, u64),
     SetLoop(Option<(u64, u64)>, u64),
     Pause(bool),
     Shutdown,
@@ -95,6 +111,7 @@ pub struct Player {
     solo: Vec<bool>,
     range: (u64, u64),
     loop_range: Option<(u64, u64)>,
+    recording_folder: PathBuf,
 }
 
 impl std::fmt::Debug for Player {
@@ -131,6 +148,7 @@ impl Player {
                 track_id: t.id,
                 name: t.name.clone(),
                 channel: t.channel,
+                play: t.is_play(),
             })
             .collect();
         if routes.is_empty() {
@@ -156,7 +174,10 @@ impl Player {
             routes.iter().map(|r| r.channel as usize - 1).collect(),
             prefill,
         );
-        let output = open_output(device, &config, processor, shared.clone())?;
+        let errors = shared.clone();
+        let output = open_output(device, &config, processor, move || {
+            errors.errors.fetch_add(1, Ordering::Relaxed);
+        })?;
 
         let takes = session
             .takes
@@ -169,6 +190,7 @@ impl Player {
                     .map(|r| {
                         t.files
                             .iter()
+                            .filter(|_| !r.play)
                             .find(|f| f.track_id == r.track_id)
                             .map(|f| folder.root().join(&t.folder).join(&f.file))
                     })
@@ -177,7 +199,26 @@ impl Player {
             .collect();
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded();
+        let play_lanes: Vec<(u32, usize)> = routes
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.play)
+            .map(|(i, r)| (r.track_id, i))
+            .collect();
+        let play = play_spec(session, folder.root(), None, rate, out_channels);
+        let (play, errors) = PlaySources::open(
+            &play.placements,
+            &play_lanes,
+            play.media_root.as_deref(),
+            rate,
+            play.shift,
+        );
+        for e in errors {
+            let _ = ev_tx.send(PlayerEvent::Error(e));
+        }
         let reader = Reader {
+            play,
+            play_lanes,
             takes,
             tracks,
             sample_rate: rate,
@@ -220,9 +261,37 @@ impl Player {
             routes,
             range,
             loop_range: None,
+            recording_folder: folder.root().to_path_buf(),
         };
         player.update_gains();
         Ok(player)
+    }
+
+    /// Places the play tracks' segments again (FR-31), after they moved or
+    /// the play offset changed: `session`'s placements (its show's segments,
+    /// takes and song starts), with media from `media_root` (the show's
+    /// folder; `None`: the session's `show_folder`), shifted by the show's
+    /// `play_offset_ms`. Takes effect at once: audio is re-read from the
+    /// playhead. Play tracks are those of the player's routes.
+    pub fn set_play_tracks(&self, session: &Session, media_root: Option<&Path>) {
+        if !self.routes.iter().any(|r| r.play) {
+            return;
+        }
+        let spec = play_spec(
+            session,
+            &self.recording_folder,
+            media_root,
+            self.output.sample_rate,
+            self.output.channels,
+        );
+        let seq = self.shared.request_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self.cmd.send(ReaderCmd::SetPlay(spec, seq));
+    }
+
+    /// Play-track samples limited to full scale (overlapping segments that
+    /// clipped, FR-31).
+    pub fn play_limited(&self) -> u64 {
+        self.shared.limited.load(Ordering::Relaxed)
     }
 
     /// Tracks that play and their output channels (FR-22: tracks above the
@@ -415,6 +484,27 @@ impl Drop for Player {
     }
 }
 
+/// What the play tracks of `session` play, in frames at `rate`.
+fn play_spec(
+    session: &Session,
+    recording_folder: &Path,
+    media_root: Option<&Path>,
+    rate: u32,
+    out_channels: u16,
+) -> PlaySpec {
+    let media_root = media_root.map(Path::to_path_buf).or_else(|| {
+        session
+            .show_folder
+            .as_ref()
+            .and_then(|f| f.resolve(recording_folder))
+    });
+    PlaySpec {
+        placements: session.placements(u32::from(out_channels)),
+        media_root,
+        shift: (i64::from(session.show.play_offset_ms) * i64::from(rate)) / 1000,
+    }
+}
+
 // ------------------------------------------------------------------ reader
 
 struct TakeFiles {
@@ -430,6 +520,10 @@ struct OpenTake {
 }
 
 struct Reader {
+    /// Play-track media (FR-31).
+    play: PlaySources,
+    /// (play track ID, route index).
+    play_lanes: Vec<(u32, usize)>,
     takes: Vec<TakeFiles>,
     tracks: usize,
     sample_rate: u32,
@@ -462,6 +556,22 @@ impl Reader {
                 match cmds.try_recv() {
                     Ok(ReaderCmd::Seek(p, seq)) => {
                         self.seq = seq;
+                        self.start_flush(p);
+                    }
+                    Ok(ReaderCmd::SetPlay(spec, seq)) => {
+                        let (play, errors) = PlaySources::open(
+                            &spec.placements,
+                            &self.play_lanes,
+                            spec.media_root.as_deref(),
+                            self.sample_rate,
+                            spec.shift,
+                        );
+                        for e in errors {
+                            let _ = self.events.send(PlayerEvent::Error(e));
+                        }
+                        self.play = play;
+                        self.seq = seq;
+                        let p = self.shared.position.load(Ordering::Acquire);
                         self.start_flush(p);
                     }
                     Ok(ReaderCmd::SetLoop(l, seq)) => {
@@ -616,6 +726,10 @@ impl Reader {
                 }
             }
             cur = seg_end;
+        }
+        let limited = self.play.render(pos, n, &mut self.buf, tracks);
+        if limited > 0 {
+            self.shared.limited.fetch_add(limited, Ordering::Relaxed);
         }
     }
 

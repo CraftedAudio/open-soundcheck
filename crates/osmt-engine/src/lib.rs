@@ -21,6 +21,11 @@
 //! - [`recover`]: rebuild a session after a crash; [`disk_time_left`]
 //!   (FR-07, FR-13, NFR-04).
 //!
+//! - Play tracks (FR-31, NFR-11): [`convert`] / [`MediaJob`] turn audio
+//!   files into show-rate media; [`Recorder::open_play_output`] plays fixed
+//!   segments while recording; the [`Player`] plays segments from their
+//!   current positions.
+//!
 //! Front ends use only this public API.
 
 mod automark;
@@ -36,6 +41,7 @@ mod meters;
 mod output;
 mod peaks;
 mod player;
+mod playout;
 mod recorder;
 mod recovery;
 
@@ -64,6 +70,7 @@ pub use meters::{to_db, MeterReader, MeterValue, Meters, CLIP_LEVEL, MIN_DB};
 pub use output::OutputConfig;
 pub use peaks::{load_peaks, PeakLoader, PeakResult};
 pub use player::{Player, PlayerEvent, PlayerOptions, Route, DEFAULT_PLAYBACK_RING_SECONDS};
+pub use playout::PlayLane;
 pub use recorder::{
     AutoSplice, FreeSpaceFn, Recorder, RecorderEvent, RecorderOptions, StopReason,
     DEFAULT_RING_SECONDS,

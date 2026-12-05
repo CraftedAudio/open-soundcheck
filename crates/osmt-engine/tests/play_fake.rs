@@ -472,3 +472,179 @@ fn missing_and_stale_peak_files_are_rebuilt() {
         );
     }
 }
+
+// ------------------------------------------------------------- play tracks
+
+/// Media sample `i` of a ramp: exact in f32 and never 0.
+fn ramp(i: u64) -> f32 {
+    (i + 1) as f32 / (1u32 << 20) as f32
+}
+
+fn write_media(path: &std::path::Path, samples: &[f32]) {
+    let spec = osmt_wav::WavSpec {
+        sample_rate: 48_000,
+        format: osmt_wav::SampleFormat::F32,
+    };
+    let bext = osmt_wav::Bext::new("media", 0, std::time::SystemTime::now());
+    let mut w =
+        osmt_wav::WavWriter::create_new(path, spec, &bext, osmt_wav::WriterOptions::default())
+            .unwrap();
+    w.write_samples(samples).unwrap();
+    w.finish().unwrap();
+}
+
+/// Two recording runs of 3 tracks (2560 frames each, the second starting
+/// at timeline 2560); then track 3 becomes a play track with a fixed
+/// segment at 10 ms (each run) and a segment tied to song 1 at +2 ms, and
+/// song 1 starts at timeline 3560. Media in `<dir>/Show/Show Media`.
+fn play_session(dir: &TestDir) -> (RecordingFolder, Session, Vec<f32>, Vec<f32>) {
+    let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
+    let mut show = ShowConfig::new("play", 3).unwrap();
+    show.arm_all(None);
+    let mut rec = Recorder::open(
+        &fake(3, FakeSpeed::Manual),
+        &InputConfig::default(),
+        RecorderOptions::default(),
+    )
+    .unwrap();
+    rec.record(folder.clone(), Session::new(show, None))
+        .unwrap();
+    rec.input_mut().step(40).unwrap();
+    let s = rec.stop().unwrap();
+    rec.record(folder.clone(), s).unwrap();
+    rec.input_mut().step(40).unwrap();
+    let mut s = rec.stop().unwrap();
+    assert_eq!(s.run_starts(), [0, 2560]);
+
+    let show_dir = dir.0.join("Show");
+    std::fs::create_dir_all(show_dir.join("Show Media")).unwrap();
+    let fixed: Vec<f32> = (0..200).map(ramp).collect();
+    let tied: Vec<f32> = (0..100).map(|i| -ramp(i)).collect();
+    write_media(&show_dir.join("Show Media").join("fixed.wav"), &fixed);
+    write_media(&show_dir.join("Show Media").join("tied.wav"), &tied);
+    let mut setlist = osmt_core::Setlist::default();
+    let song = setlist.add("Opener");
+    s.show.setlist = Some(setlist);
+    s.show.set_mode(3, osmt_core::TrackMode::Play).unwrap();
+    s.show
+        .add_segment(
+            3,
+            "Show Media/fixed.wav",
+            osmt_core::Anchor::Fixed { time_s: 0.01 },
+        )
+        .unwrap();
+    s.show
+        .add_segment(
+            3,
+            "Show Media/tied.wav",
+            osmt_core::Anchor::Tied {
+                song,
+                offset_s: 0.002,
+            },
+        )
+        .unwrap();
+    let take2 = s.takes[1].id;
+    s.add_marker_with(osmt_core::NewMarker {
+        take: take2,
+        position_samples: 1000,
+        name: "Opener".into(),
+        source: osmt_core::MarkerSource::Go,
+        kind: Some(osmt_core::MarkerKind::SongStart),
+        song: Some(song),
+    })
+    .unwrap();
+    s.show_folder = Some(osmt_core::ShowFolder::new(&show_dir, folder.root()));
+    (folder, s, fixed, tied)
+}
+
+/// The play track's expected output over the timeline `[0, len)`.
+fn play_expected(len: usize, items: &[(usize, &[f32])]) -> Vec<f32> {
+    let mut v = vec![0.0f32; len];
+    for &(at, data) in items {
+        for (i, &x) in data.iter().enumerate() {
+            if at + i < len {
+                v[at + i] += x;
+            }
+        }
+    }
+    v
+}
+
+#[test]
+fn play_tracks_play_their_segments_from_current_positions() {
+    let dir = TestDir::new("playtracks");
+    let (folder, s, fixed, tied) = play_session(&dir);
+    let mut p = open_player(3, &folder, &s, PlayerOptions::default());
+    assert!(p.routes()[2].play);
+    wait_buffered(&p);
+    p.play();
+    let out = p.step(80).unwrap(); // the whole 5120-frame timeline
+    expect_counter(&channel(&out, 3, 1), 1, 0);
+    expect_counter(&channel(&out, 3, 2), 2, 0);
+    // Fixed at 480 from each run start (0, 2560); tied at the song start
+    // 3560 + 96. Track 3's own old recording is not played.
+    let want = play_expected(5120, &[(480, &fixed), (3040, &fixed), (3656, &tied)]);
+    assert_eq!(channel(&out, 3, 3), want);
+    assert_eq!(p.underrun_frames(), 0);
+    assert_eq!(p.play_limited(), 0);
+}
+
+#[test]
+fn play_offset_seek_loop_and_moves_while_playing() {
+    let dir = TestDir::new("playmove");
+    let (folder, mut s, fixed, tied) = play_session(&dir);
+    // The play offset shifts play tracks in playback: +1 ms = 48 frames.
+    s.show.play_offset_ms = 1;
+    let mut p = open_player(3, &folder, &s, PlayerOptions::default());
+    p.seek(3000);
+    settle(&mut p);
+    p.play();
+    let out = p.step(15).unwrap(); // 3000..3960
+    let want = play_expected(5120, &[(528, &fixed), (3088, &fixed), (3704, &tied)]);
+    assert_eq!(channel(&out, 3, 3), want[3000..3960]);
+
+    // Loop over the second run's fixed segment.
+    p.set_loop(Some((3000, 3300)));
+    settle(&mut p);
+    let out = p.step(15).unwrap(); // 960 frames = 3.2 loops
+    for (i, &v) in channel(&out, 3, 3).iter().enumerate() {
+        assert_eq!(v, want[3000 + i % 300], "loop frame {i}");
+    }
+    p.set_loop(None);
+    settle(&mut p);
+
+    // Unlocked: move the fixed segment to 20 ms and the offset back to 0,
+    // while playing. Heard from the playhead on, at once.
+    s.show.play_offset_ms = 0;
+    let id = s.show.segments()[0].id;
+    s.show
+        .set_anchor(id, osmt_core::Anchor::Fixed { time_s: 0.02 })
+        .unwrap();
+    p.seek(2900);
+    settle(&mut p);
+    p.set_play_tracks(&s, None);
+    settle(&mut p);
+    let pos = p.position() as usize;
+    let out = p.step(20).unwrap();
+    let want = play_expected(5120, &[(960, &fixed), (3520, &fixed), (3656, &tied)]);
+    assert_eq!(channel(&out, 3, 3), want[pos..pos + 1280]);
+    expect_counter(&channel(&out, 3, 1), 1, pos as u64);
+    assert_eq!(p.underrun_frames(), 0);
+}
+
+#[test]
+fn missing_play_media_is_reported_and_silent() {
+    let dir = TestDir::new("playmissing");
+    let (folder, mut s, _, _) = play_session(&dir);
+    s.show_folder = None;
+    let mut p = open_player(3, &folder, &s, PlayerOptions::default());
+    match p.events().recv_timeout(Duration::from_secs(5)) {
+        Ok(PlayerEvent::Error(e)) => assert!(e.contains("media folder"), "{e}"),
+        e => panic!("{e:?}"),
+    }
+    wait_buffered(&p);
+    p.play();
+    let out = p.step(80).unwrap();
+    assert!(channel(&out, 3, 3).iter().all(|&v| v == 0.0));
+    expect_counter(&channel(&out, 3, 1), 1, 0);
+}

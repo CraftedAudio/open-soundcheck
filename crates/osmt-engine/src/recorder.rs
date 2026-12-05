@@ -17,6 +17,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -24,7 +25,8 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
     naming, rfc3339_utc, AutoEvent, AutoMarkerSettings, AutoState, MarkerKind, MarkerSource,
-    NewMarker, RecordingFolder, Session, Setlist, SetlistCursor, Take, TakeAllocation,
+    NewMarker, Placement, RecordingFolder, Session, Setlist, SetlistCursor, ShowConfig, Take,
+    TakeAllocation,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
@@ -34,6 +36,9 @@ use crate::capture::{CaptureConsumer, Dropout};
 use crate::device::Device;
 use crate::error::{EngineError, Result};
 use crate::input::{open_capture, InputConfig, InputStream};
+use crate::meters::Meters;
+use crate::output::OutputConfig;
+use crate::playout::{PlayLane, Playout};
 
 /// Default capture ring length in seconds (NFR-03 requires at least 2 s).
 pub const DEFAULT_RING_SECONDS: f64 = 3.0;
@@ -59,6 +64,8 @@ pub type FreeSpaceFn = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
 pub struct RecorderOptions {
     /// Capture ring length in seconds (≥ 2, NFR-03).
     pub ring_seconds: f64,
+    /// Play-track ring length in seconds (≥ 2, NFR-03; FR-31).
+    pub play_ring_seconds: f64,
     /// Automatic splicing.
     pub auto_splice: AutoSplice,
     /// WAV writer settings (header rewrite interval, sync).
@@ -81,6 +88,7 @@ impl Default for RecorderOptions {
     fn default() -> Self {
         RecorderOptions {
             ring_seconds: DEFAULT_RING_SECONDS,
+            play_ring_seconds: DEFAULT_RING_SECONDS,
             auto_splice: AutoSplice::default(),
             wav: WriterOptions::default(),
             disk_warn_seconds: 30.0 * 60.0,
@@ -97,6 +105,7 @@ impl std::fmt::Debug for RecorderOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RecorderOptions")
             .field("ring_seconds", &self.ring_seconds)
+            .field("play_ring_seconds", &self.play_ring_seconds)
             .field("auto_splice", &self.auto_splice)
             .field("wav", &self.wav)
             .field("disk_warn_seconds", &self.disk_warn_seconds)
@@ -212,12 +221,19 @@ enum Command {
     Shutdown,
 }
 
-/// An input stream plus its disk writer thread.
+/// An input stream plus its disk writer thread, and optionally the
+/// play-track output (FR-31).
 pub struct Recorder {
     input: InputStream,
     cmd: Sender<Command>,
     events: Receiver<RecorderEvent>,
+    event_tx: Sender<RecorderEvent>,
     thread: Option<JoinHandle<()>>,
+    play_ring_seconds: f64,
+    /// Output frame where the play tracks stop: set at stop, and by the
+    /// writer when recording ends by itself.
+    play_until: Arc<AtomicU64>,
+    playout: Option<Playout>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -234,15 +250,18 @@ impl Recorder {
     /// [`record`](Self::record).
     pub fn open(device: &Device, config: &InputConfig, options: RecorderOptions) -> Result<Self> {
         let ring = options.ring_seconds.max(0.01);
+        let play_ring = options.play_ring_seconds;
         let (input, capture) = open_capture(device, config, ring)?;
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded();
+        let play_until = Arc::new(AtomicU64::new(u64::MAX));
         let writer = Writer::new(
             capture,
             usize::from(input.channels()),
             input.sample_rate(),
             options,
-            ev_tx,
+            ev_tx.clone(),
+            play_until.clone(),
         );
         let thread = std::thread::Builder::new()
             .name("osmt-disk-writer".into())
@@ -252,7 +271,11 @@ impl Recorder {
             input,
             cmd: cmd_tx,
             events: ev_rx,
+            event_tx: ev_tx,
             thread: Some(thread),
+            play_ring_seconds: play_ring,
+            play_until,
+            playout: None,
         })
     }
 
@@ -274,16 +297,39 @@ impl Recorder {
     /// Starts recording all of `session.show`'s recordable tracks (armed and
     /// available, FR-22) into `folder`, from the current device frame.
     /// Returns the first take number once its files exist.
-    pub fn record(&self, folder: RecordingFolder, session: Session) -> Result<u32> {
+    ///
+    /// With the play output open, the show's fixed segments play from the
+    /// same frame (FR-31), from the media folder `session.show_folder`.
+    pub fn record(&mut self, folder: RecordingFolder, session: Session) -> Result<u32> {
+        let at = self.input.stats().frames();
+        if let Some(p) = &mut self.playout {
+            let placements = live_placements(&session.show, p.lanes(), p.sample_rate());
+            let root = session
+                .show_folder
+                .as_ref()
+                .and_then(|f| f.resolve(folder.root()));
+            p.cue(placements, root);
+            p.start(at);
+        }
         let (reply, rx) = bounded(1);
-        self.send(Command::Record {
-            folder,
-            session: Box::new(session),
-            at: self.input.stats().frames(),
-            reply,
-        })?;
-        rx.recv_timeout(REPLY_TIMEOUT)
-            .map_err(|_| EngineError::WriterGone)?
+        let r = self
+            .send(Command::Record {
+                folder,
+                session: Box::new(session),
+                at,
+                reply,
+            })
+            .and_then(|()| {
+                rx.recv_timeout(REPLY_TIMEOUT)
+                    .map_err(|_| EngineError::WriterGone)?
+            });
+        if r.is_err() {
+            if let Some(p) = &mut self.playout {
+                p.stop(at);
+                p.recue();
+            }
+        }
+        r
     }
 
     /// Splices at the current device frame (FR-23): a new take starts on
@@ -343,15 +389,168 @@ impl Recorder {
     }
 
     /// Stops at the current device frame, closes every file and returns the
-    /// saved session.
-    pub fn stop(&self) -> Result<Session> {
+    /// saved session. Play tracks stop at the same frame and are cued again
+    /// from the start.
+    pub fn stop(&mut self) -> Result<Session> {
+        let at = self.input.stats().frames();
+        if let Some(p) = &mut self.playout {
+            p.stop(at);
+        }
         let (reply, rx) = bounded(1);
-        self.send(Command::Stop {
-            at: self.input.stats().frames(),
-            reply,
-        })?;
-        rx.recv_timeout(REPLY_TIMEOUT)
-            .map_err(|_| EngineError::WriterGone)?
+        let r = self.send(Command::Stop { at, reply }).and_then(|()| {
+            rx.recv_timeout(REPLY_TIMEOUT)
+                .map_err(|_| EngineError::WriterGone)?
+        });
+        if let Some(p) = &mut self.playout {
+            p.recue();
+        }
+        r
+    }
+
+    // ------------------------------------------------------- play tracks
+
+    /// Opens the device's outputs for the show's play tracks (FR-31), so
+    /// their fixed segments play while recording, and cues them from
+    /// `media_root` (the show's folder). Lanes are the play tracks
+    /// available on the device's outputs now (FR-22); reopen after the
+    /// show's play tracks change. Not while recording. Returns the lanes.
+    ///
+    /// Opening an output stream can disturb a running input on some drivers,
+    /// so front ends open it before recording, not in the middle.
+    pub fn open_play_output(
+        &mut self,
+        device: &Device,
+        config: &OutputConfig,
+        show: &ShowConfig,
+        media_root: Option<&Path>,
+    ) -> Result<Vec<PlayLane>> {
+        if self.playout.as_ref().is_some_and(Playout::is_running) {
+            return Err(EngineError::AlreadyRecording);
+        }
+        self.playout = None;
+        let config = OutputConfig {
+            sample_rate: Some(self.input.sample_rate()),
+            buffer_frames: config.buffer_frames,
+        };
+        let (out_channels, _) = crate::output::output_format(device, &config)?;
+        let lanes: Vec<PlayLane> = show
+            .play_tracks(u32::from(out_channels))
+            .iter()
+            .map(|t| PlayLane {
+                track_id: t.id,
+                channel: t.channel,
+            })
+            .collect();
+        let events = self.event_tx.clone();
+        let mut p = Playout::open(
+            device,
+            &config,
+            lanes,
+            self.input.stats().clone(),
+            self.play_until.clone(),
+            self.play_ring_seconds,
+            move |e| {
+                let _ = events.send(RecorderEvent::Error(format!("Play tracks: {e}")));
+            },
+        )?;
+        p.cue(
+            live_placements(show, p.lanes(), p.sample_rate()),
+            media_root.map(Path::to_path_buf),
+        );
+        let lanes = p.lanes().to_vec();
+        self.playout = Some(p);
+        Ok(lanes)
+    }
+
+    /// Closes the play-track output (e.g. so the player can use the
+    /// outputs). Not while recording.
+    pub fn close_play_output(&mut self) -> Result<()> {
+        if self.playout.as_ref().is_some_and(Playout::is_running) {
+            return Err(EngineError::AlreadyRecording);
+        }
+        self.playout = None;
+        Ok(())
+    }
+
+    /// Cues the show's segments again after they changed (not while
+    /// recording), so the next record start plays them at once. Recording
+    /// also cues them itself, a little late if they changed.
+    pub fn cue_play_tracks(&mut self, show: &ShowConfig, media_root: Option<&Path>) -> Result<()> {
+        let Some(p) = &mut self.playout else {
+            return Ok(());
+        };
+        if p.is_running() {
+            return Err(EngineError::AlreadyRecording);
+        }
+        let placements = live_placements(show, p.lanes(), p.sample_rate());
+        p.cue(placements, media_root.map(Path::to_path_buf));
+        Ok(())
+    }
+
+    /// Whether the play tracks are cued: the ring is filled from the start
+    /// of the show's segments (or there is nothing to play), so a record
+    /// start plays them from their first sample. The output stream must be
+    /// running for the cue to fill. `true` without a play output.
+    pub fn play_cued(&self) -> bool {
+        self.playout.as_ref().is_none_or(Playout::is_cued)
+    }
+
+    /// The play-track lanes of the open play output (empty when closed).
+    pub fn play_lanes(&self) -> &[PlayLane] {
+        self.playout.as_ref().map_or(&[], Playout::lanes)
+    }
+
+    /// Play-track output levels, one per [`play_lanes`](Self::play_lanes)
+    /// entry, after mute.
+    pub fn play_meters(&self) -> Option<&Arc<Meters>> {
+        self.playout.as_ref().map(Playout::meters)
+    }
+
+    /// Mutes or unmutes a play track's output. Returns whether it has a lane.
+    pub fn set_play_mute(&self, track_id: u32, muted: bool) -> bool {
+        self.playout
+            .as_ref()
+            .is_some_and(|p| p.set_mute(track_id, muted))
+    }
+
+    /// Play-track samples output as silence because the media reader fell
+    /// behind (NFR-11: counted apart from recording dropouts; should be 0).
+    pub fn play_underrun_frames(&self) -> u64 {
+        self.playout.as_ref().map_or(0, Playout::underrun_frames)
+    }
+
+    /// Play-track underrun events.
+    pub fn play_underruns(&self) -> u64 {
+        self.playout.as_ref().map_or(0, Playout::underruns)
+    }
+
+    /// Play-track samples limited to full scale (overlapping segments, or
+    /// lanes on one channel, that clipped).
+    pub fn play_limited(&self) -> u64 {
+        self.playout.as_ref().map_or(0, Playout::limited)
+    }
+
+    /// Play output stream errors reported by the backend.
+    pub fn play_stream_errors(&self) -> u64 {
+        self.playout.as_ref().map_or(0, Playout::stream_errors)
+    }
+
+    /// Renders `blocks` blocks of the play output on a manually stepped fake
+    /// device and returns the interleaved output (tests).
+    pub fn step_play_output(&mut self, blocks: usize) -> Result<Vec<f32>> {
+        match &mut self.playout {
+            Some(p) => p.step(blocks),
+            None => Err(EngineError::NotSteppable),
+        }
+    }
+
+    /// Test hook: stops or resumes the play-track media reader, to provoke
+    /// play underruns.
+    #[doc(hidden)]
+    pub fn set_play_reader_paused(&self, paused: bool) {
+        if let Some(p) = &self.playout {
+            p.set_reader_paused(paused);
+        }
     }
 
     /// Test hook: pauses or resumes consuming the capture ring, to provoke
@@ -386,6 +585,18 @@ impl Drop for Recorder {
             let _ = t.join();
         }
     }
+}
+
+/// Where the show's fixed segments play on the play lanes while recording:
+/// timeline 0 is the record start (FR-31). Tracks no longer in play mode
+/// stay silent.
+fn live_placements(show: &ShowConfig, lanes: &[PlayLane], rate: u32) -> Vec<Placement> {
+    let ids: Vec<u32> = lanes
+        .iter()
+        .map(|l| l.track_id)
+        .filter(|&id| show.track(id).is_some_and(|t| t.is_play()))
+        .collect();
+    osmt_core::placements(show.segments(), &ids, &[0], &[], rate)
 }
 
 // ------------------------------------------------------------------ writer
@@ -488,6 +699,8 @@ struct Writer {
     auto_events: Vec<AutoEvent>,
     rec: Option<Recording>,
     paused: bool,
+    /// Where the play tracks stop (set when recording ends).
+    play_until: Arc<AtomicU64>,
 }
 
 impl Writer {
@@ -497,6 +710,7 @@ impl Writer {
         sample_rate: u32,
         opts: RecorderOptions,
         events: Sender<RecorderEvent>,
+        play_until: Arc<AtomicU64>,
     ) -> Self {
         Writer {
             cap,
@@ -513,6 +727,7 @@ impl Writer {
             auto_events: Vec::new(),
             rec: None,
             paused: false,
+            play_until,
         }
     }
 
@@ -1189,6 +1404,8 @@ impl Writer {
             }
             return;
         };
+        // Stopping the recording stops all play tracks (FR-31).
+        self.play_until.fetch_min(self.next_frame, Ordering::AcqRel);
         let placeholder = OpenTake {
             alloc: rec.current.alloc.clone(),
             files: Vec::new(),

@@ -177,7 +177,7 @@ fn ten_splices_under_load_lose_zero_samples() {
     let folder = folder(&dir);
     let channels: Vec<u32> = (1..=64).collect();
     let dev = fake(64, FakeSignal::Counter, FakeSpeed::Unthrottled);
-    let rec = open(&dev, RecorderOptions::default());
+    let mut rec = open(&dev, RecorderOptions::default());
     rec.record(folder.clone(), Session::new(show(&channels), None))
         .unwrap();
     // The unthrottled fake device waits for the writer (backpressure), so its
@@ -293,7 +293,7 @@ fn fr22_tracks_above_device_channels_are_skipped() {
 fn nothing_to_record_and_stop_when_idle_are_errors() {
     let dir = TestDir::new("errors");
     let folder = folder(&dir);
-    let rec = open(&manual(2), RecorderOptions::default());
+    let mut rec = open(&manual(2), RecorderOptions::default());
     let mut sh = show(&[1, 2]);
     sh.disarm_all();
     assert!(matches!(

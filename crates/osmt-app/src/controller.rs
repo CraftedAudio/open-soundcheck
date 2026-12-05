@@ -772,7 +772,7 @@ impl Controller {
             }
         };
         let start_pos = session.timeline_length();
-        let Some(rec) = &self.recorder else {
+        let Some(rec) = &mut self.recorder else {
             return msg("No input device is open.");
         };
         let start_frame = rec.input().stats().frames();
@@ -801,7 +801,7 @@ impl Controller {
 
     /// Stops recording (the UI has already confirmed, FR-06).
     pub fn stop_recording(&mut self) -> AppResult<()> {
-        let Some(r) = &self.recorder else {
+        let Some(r) = &mut self.recorder else {
             return msg("Not recording.");
         };
         if self.rec.is_none() {
