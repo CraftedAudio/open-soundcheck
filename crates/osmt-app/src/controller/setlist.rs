@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use osmt_core::setlist::{valid_bpm, SetlistCursor};
+use osmt_core::setlist::{bpm_text, round_bpm, valid_bpm, SetlistCursor};
 use osmt_core::{pacing, MarkerKind, Pacing, Setlist, Song, TapTempo};
 
 use super::{msg, AppResult, Controller};
@@ -273,7 +273,7 @@ impl Controller {
         self.current_song().or_else(|| self.next_song())
     }
 
-    /// Saves the tapped BPM (to 0.1) as the BPM of [`tap_song`](Self::tap_song).
+    /// Saves the tapped BPM (rounded to a whole number) as the BPM of [`tap_song`](Self::tap_song).
     pub fn save_tapped_bpm(&mut self) -> AppResult<String> {
         let Some(bpm) = self.set.tapped else {
             return msg("Tap at least 4 times first.");
@@ -281,7 +281,7 @@ impl Controller {
         let Some(id) = self.tap_song().map(|s| s.id) else {
             return msg("There is no song to save it to.");
         };
-        let bpm = (bpm * 10.0).round() / 10.0;
+        let bpm = round_bpm(bpm);
         let name = self.edit_setlist(|l| {
             l.songs.iter_mut().find(|s| s.id == id).map(|s| {
                 s.bpm = Some(bpm);
@@ -289,7 +289,7 @@ impl Controller {
             })
         });
         let name = name.unwrap_or_default();
-        self.info(format!("{bpm:.1} BPM saved for \"{name}\"."));
+        self.info(format!("{} BPM saved for \"{name}\".", bpm_text(bpm)));
         Ok(name)
     }
 

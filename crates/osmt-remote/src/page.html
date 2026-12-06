@@ -322,7 +322,8 @@
     return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0");
   }
 
-  function bpmText(b) { return b == null ? "–" : (Math.round(b * 10) / 10).toFixed(1); }
+  // BPMs are shown as whole numbers (as in the app).
+  function bpmText(b) { return b == null ? "–" : String(Math.round(b)); }
 
   // Tap tempo, timed here on the phone so network delay does not change it
   // (FR-30): the average of the last taps, at least 4 and up to 8; starts
@@ -345,7 +346,7 @@
     if (tapped != null) {
       let t = "Tapped " + bpmText(tapped);
       if (target != null) {
-        const d = tapped - target;
+        const d = Math.round(tapped) - Math.round(target);
         t += " · song " + bpmText(target) + " · " + (d >= 0 ? "+" : "−") + bpmText(Math.abs(d));
       }
       text(info, t);
@@ -428,7 +429,7 @@
     else cmd("click_on");
   });
   $("b-use-tap").addEventListener("click", () => {
-    if (tapped != null) cmd("tempo", { bpm: Math.round(tapped * 100) / 100 });
+    if (tapped != null) cmd("tempo", { bpm: Math.round(tapped) });
   });
   $("next-pick").addEventListener("change", (e) => {
     const v = e.target.value;

@@ -294,7 +294,11 @@ fn a_pick_before_recording_carries_over_and_tapped_bpm_is_saved() {
     assert!(ctl.set_tapped_bpm(1000.0).is_err());
     ctl.set_tapped_bpm(126.54).unwrap();
     ctl.save_tapped_bpm().unwrap();
-    assert_eq!(setlist(&ctl).song(ballad).unwrap().bpm, Some(126.5));
+    assert_eq!(
+        setlist(&ctl).song(ballad).unwrap().bpm,
+        Some(127.0),
+        "whole BPM"
+    );
     ctl.stop_recording().unwrap();
 }
 

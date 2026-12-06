@@ -279,7 +279,7 @@ fn osc_switches_the_click_and_sets_its_tempo() {
     assert!(ctl
         .messages()
         .iter()
-        .any(|m| m.text.contains("Click tempo 90.0 BPM")));
+        .any(|m| m.text.contains("Click tempo 90 BPM")));
     assert_eq!(ctl.mode(), Mode::Idle);
 }
 

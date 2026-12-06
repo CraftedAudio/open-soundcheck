@@ -171,6 +171,18 @@ fn clean_name(name: &str, position: usize) -> String {
     }
 }
 
+/// A BPM rounded to the nearest whole number. Tapped tempos are rounded
+/// like this before they go to the click or a song, and every BPM is shown
+/// this way.
+pub fn round_bpm(bpm: f64) -> f64 {
+    bpm.round()
+}
+
+/// A BPM as shown everywhere: the nearest whole number, e.g. `128`.
+pub fn bpm_text(bpm: f64) -> String {
+    format!("{:.0}", round_bpm(bpm))
+}
+
 /// Whether a BPM is finite and within [`BPM_RANGE`].
 pub fn valid_bpm(bpm: f64) -> bool {
     bpm.is_finite() && (BPM_RANGE.0..=BPM_RANGE.1).contains(&bpm)

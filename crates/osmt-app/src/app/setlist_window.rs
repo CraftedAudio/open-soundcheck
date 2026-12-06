@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use eframe::egui::{self, Button, Color32, DragValue, RichText, ScrollArea, Ui};
 use osmt_core::click::LEVEL_DB_RANGE;
 use osmt_core::setlist::{
-    ahead_text, format_duration, parse_duration, BPM_RANGE, MAX_SECONDS, MIN_TAPS,
+    ahead_text, bpm_text, format_duration, parse_duration, round_bpm, BPM_RANGE, MAX_SECONDS,
+    MIN_TAPS,
 };
 use osmt_core::{ClickSettings, ClickSound, Song};
 
@@ -40,16 +41,12 @@ fn mmss(s: f64) -> String {
     format_duration(s.max(0.0).floor().min(f64::from(MAX_SECONDS)) as u32)
 }
 
-/// BPM to one decimal.
-fn bpm_text(bpm: f64) -> String {
-    format!("{bpm:.1}")
-}
-
-/// The tapped BPM against the song's, e.g. `124.0 BPM (song 128.0, −4.0)`.
+/// The tapped BPM against the song's, e.g. `124 BPM (song 128, −4)`, all
+/// whole numbers.
 pub fn tap_text(tapped: f64, song_bpm: Option<f64>) -> String {
     match song_bpm {
         Some(b) => {
-            let d = tapped - b;
+            let d = round_bpm(tapped) - round_bpm(b);
             let sign = if d < 0.0 { '−' } else { '+' };
             format!(
                 "{} BPM (song {}, {sign}{})",
@@ -493,7 +490,7 @@ impl OsmtApp {
                 DragValue::new(&mut b)
                     .range(0.0..=BPM_RANGE.1)
                     .speed(0.5)
-                    .max_decimals(1)
+                    .max_decimals(0)
                     .custom_formatter(|v, _| {
                         if v < BPM_RANGE.0 {
                             "–".to_owned()
@@ -509,7 +506,7 @@ impl OsmtApp {
         if r.changed() {
             self.ctl.edit_setlist(|l| {
                 if let Some(s) = l.songs.iter_mut().find(|s| s.id == id) {
-                    s.bpm = (b >= BPM_RANGE.0).then_some((b * 10.0).round() / 10.0);
+                    s.bpm = (b >= BPM_RANGE.0).then_some(round_bpm(b));
                 }
             });
         }
@@ -592,12 +589,11 @@ mod tests {
 
     #[test]
     fn tap_text_shows_the_difference() {
-        assert_eq!(tap_text(124.0, Some(128.0)), "124.0 BPM (song 128.0, −4.0)");
-        assert_eq!(
-            tap_text(130.25, Some(128.0)),
-            "130.2 BPM (song 128.0, +2.2)"
-        );
-        assert_eq!(tap_text(90.0, None), "90.0 BPM");
+        assert_eq!(tap_text(124.0, Some(128.0)), "124 BPM (song 128, −4)");
+        assert_eq!(tap_text(130.25, Some(128.0)), "130 BPM (song 128, +2)");
+        assert_eq!(tap_text(129.6, Some(128.4)), "130 BPM (song 128, +2)");
+        assert_eq!(tap_text(127.8, Some(128.0)), "128 BPM (song 128, +0)");
+        assert_eq!(tap_text(90.0, None), "90 BPM");
         assert_eq!(mmss(245.9), "4:05");
     }
 }

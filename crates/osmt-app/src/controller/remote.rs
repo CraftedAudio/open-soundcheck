@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver};
+use osmt_core::setlist::bpm_text;
 use osmt_core::MarkerSource;
 use osmt_engine::BackupState;
 use osmt_remote::{
@@ -446,10 +447,10 @@ fn command_label(c: &RemoteCommand) -> String {
         C::NextSong(None) => "Next song: in order".into(),
         C::NextSong(Some(n)) => format!("Next song: {n}"),
         C::Tap => "Tap".into(),
-        C::TappedBpm(bpm) => format!("Tapped {bpm:.1} BPM"),
+        C::TappedBpm(bpm) => format!("Tapped {} BPM", bpm_text(*bpm)),
         C::Click(true) => "Click on".into(),
         C::Click(false) => "Click off".into(),
-        C::ClickTempo(bpm) => format!("Click tempo {bpm:.1} BPM"),
+        C::ClickTempo(bpm) => format!("Click tempo {} BPM", bpm_text(*bpm)),
     }
 }
 

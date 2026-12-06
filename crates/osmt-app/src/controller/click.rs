@@ -8,7 +8,7 @@
 //! recording. Song start markers with a BPM change its tempo in the engine.
 
 use osmt_core::click::initial_tempo;
-use osmt_core::setlist::valid_bpm;
+use osmt_core::setlist::{bpm_text, round_bpm, valid_bpm};
 use osmt_core::{ClickSettings, Tempo};
 
 use super::{msg, AppResult, Controller};
@@ -128,9 +128,9 @@ impl Controller {
         let Some(bpm) = self.tapped_bpm() else {
             return msg("Tap at least 4 times first.");
         };
-        let bpm = (bpm * 10.0).round() / 10.0;
+        let bpm = round_bpm(bpm);
         self.set_click_bpm(bpm)?;
-        self.info(format!("Click: {bpm:.1} BPM from the next beat."));
+        self.info(format!("Click: {} BPM from the next beat.", bpm_text(bpm)));
         Ok(bpm)
     }
 

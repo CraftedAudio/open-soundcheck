@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_core::click::initial_tempo;
+use osmt_core::setlist::bpm_text;
 use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig, ShowFolder};
 use osmt_engine::{
     open_device, AutoSplice, BackupState, InputConfig, OutputConfig, Recorder, RecorderEvent,
@@ -211,7 +212,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
             bail!("--click: the click's track is not on this device's outputs");
         }
         rec.set_click_on(true, click_start);
-        eprintln!("Click on: {:.1} BPM.", click_start.bpm);
+        eprintln!("Click on: {} BPM.", bpm_text(click_start.bpm));
     }
 
     let backup = match &args.backup {
@@ -357,7 +358,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
                 String::new()
             } else {
                 let click = match rec.click() {
-                    (true, Some(t)) => format!("  click {:.1} BPM", t.bpm),
+                    (true, Some(t)) => format!("  click {} BPM", bpm_text(t.bpm)),
                     _ => String::new(),
                 };
                 format!(
