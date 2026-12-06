@@ -42,7 +42,7 @@ use crate::input::{open_capture, InputConfig, InputStream};
 use crate::meters::Meters;
 use crate::output::OutputConfig;
 use crate::playout::{
-    Cue, PlayControl, PlayLane, Playout, PlayoutOptions, TiedSpec, DEFAULT_HEAD_BYTES,
+    Cue, PlayControl, PlayLane, Playout, PlayoutOptions, PrintSource, TiedSpec, DEFAULT_HEAD_BYTES,
     DEFAULT_HEAD_SECONDS,
 };
 
@@ -52,6 +52,12 @@ pub const DEFAULT_RING_SECONDS: f64 = 3.0;
 const MAX_CHUNK: usize = 4096;
 /// How long `record`/`stop` wait for the writer thread.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Printed play tracks (FR-33): how long the writer waits for printed audio
+/// that has not arrived before it writes silence instead, and the capture
+/// fill (seconds) at which it stops waiting at once. Both are far inside
+/// the capture ring, so waiting never causes a dropout (NFR-11).
+const PRINT_WAIT: Duration = Duration::from_millis(250);
+const PRINT_WAIT_SECONDS: f64 = 0.5;
 
 /// Automatic splicing (FR-23). Off by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -239,9 +245,14 @@ enum Command {
         folder: RecordingFolder,
         session: Box<Session>,
         backup: Option<BackupFolder>,
+        /// Printed play tracks (FR-33), in the order of their samples in
+        /// the print ring.
+        print: Vec<u32>,
         at: u64,
         reply: Sender<Result<u32>>,
     },
+    /// The print ring of a newly opened play output (or none).
+    PrintSource(Option<PrintSource>),
     Splice {
         at: u64,
     },
@@ -281,6 +292,9 @@ pub struct Recorder {
     backup_state: Arc<SharedState>,
     /// Backup threads finishing the end of a recording.
     draining: Arc<Mutex<Vec<Draining>>>,
+    /// Printed frames written as silence because the printed audio did not
+    /// arrive in time (FR-33; should stay 0).
+    print_missing: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -312,6 +326,7 @@ impl Recorder {
         })));
         let backup_state = Arc::new(SharedState::default());
         let draining = Arc::new(Mutex::new(Vec::new()));
+        let print_missing = Arc::new(AtomicU64::new(0));
         let writer = Writer::new(
             capture,
             usize::from(input.channels()),
@@ -323,6 +338,7 @@ impl Recorder {
                 control: control.clone(),
                 backup_state: backup_state.clone(),
                 draining: draining.clone(),
+                print_missing: print_missing.clone(),
             },
         );
         let thread = std::thread::Builder::new()
@@ -340,6 +356,7 @@ impl Recorder {
             playout: None,
             backup_state,
             draining,
+            print_missing,
         })
     }
 
@@ -391,12 +408,22 @@ impl Recorder {
         });
         let at = self.input.stats().frames();
         self.control.begin_recording(session.show.setlist.clone());
+        let mut print = Vec::new();
         if let Some(p) = &mut self.playout {
             let root = session
                 .show_folder
                 .as_ref()
                 .and_then(|f| f.resolve(folder.root()));
             p.cue(live_cue(&session.show, p.lanes(), p.sample_rate(), root));
+            // Printed play tracks (FR-33): only lanes the output plays.
+            let wanted: Vec<u32> = session
+                .show
+                .tracks()
+                .iter()
+                .filter(|t| t.is_play() && t.print)
+                .map(|t| t.id)
+                .collect();
+            print = p.set_print(&wanted).into_iter().map(|(id, _)| id).collect();
             p.start(at);
         }
         let (reply, rx) = bounded(1);
@@ -405,6 +432,7 @@ impl Recorder {
                 folder,
                 session: Box::new(session),
                 backup,
+                print,
                 at,
                 reply,
             })
@@ -504,6 +532,13 @@ impl Recorder {
 
     // ------------------------------------------------------------ backup
 
+    /// Printed play-track frames written as silence because the printed
+    /// audio did not reach the disk writer in time (FR-33; should stay 0).
+    /// Counts since the recorder opened.
+    pub fn print_missing_frames(&self) -> u64 {
+        self.print_missing.load(Ordering::Relaxed)
+    }
+
     /// The backup copy's state (FR-32).
     pub fn backup_state(&self) -> BackupState {
         self.backup_state.get()
@@ -582,6 +617,7 @@ impl Recorder {
             media_root.map(Path::to_path_buf),
         ));
         let lanes = p.lanes().to_vec();
+        let _ = self.send(Command::PrintSource(p.take_print_source()));
         self.playout = Some(p);
         Ok(lanes)
     }
@@ -593,6 +629,7 @@ impl Recorder {
             return Err(EngineError::AlreadyRecording);
         }
         self.playout = None;
+        let _ = self.send(Command::PrintSource(None));
         Ok(())
     }
 
@@ -806,9 +843,48 @@ fn live_cue(show: &ShowConfig, lanes: &[PlayLane], rate: u32, media_root: Option
 /// One track being recorded.
 struct RecTrack {
     track_id: u32,
-    /// 0-based device channel.
+    /// 0-based column in the writer's frames: the device channel, or for a
+    /// printed play track, the input channel count + its print lane.
     channel_index: usize,
     name: String,
+    /// A printed play track (FR-33).
+    printed: bool,
+}
+
+impl RecTrack {
+    fn bext_description(&self, take: u32) -> String {
+        if self.printed {
+            naming::bext_description_printed(&self.name, take)
+        } else {
+            naming::bext_description(&self.name, take)
+        }
+    }
+}
+
+/// Printed play tracks while recording (FR-33): audio from the print ring,
+/// by output frame, until the writer reaches it.
+struct PrintIn {
+    /// Printed lanes (samples per frame).
+    lanes: usize,
+    /// Samples for frames `from..next`, `lanes` per frame.
+    buf: VecDeque<f32>,
+    from: u64,
+    next: u64,
+    /// When `next` last moved.
+    moved: Instant,
+}
+
+impl PrintIn {
+    /// Drops printed audio before frame `f` (the writer is past it).
+    fn trim(&mut self, f: u64) {
+        if self.from >= f {
+            return;
+        }
+        let have = (self.next - self.from).min(f - self.from);
+        self.buf.drain(..have as usize * self.lanes);
+        self.from = f;
+        self.next = self.next.max(f);
+    }
 }
 
 /// One track's open files in a take.
@@ -880,6 +956,10 @@ struct Recording {
     min_take: u32,
     /// The backup copy, while it takes part (FR-32).
     backup: Option<BackupWriter>,
+    /// Recorded tracks come first in `tracks`; printed play tracks follow.
+    record_count: usize,
+    /// Printed play tracks (FR-33), if any.
+    print: Option<PrintIn>,
 }
 
 impl Recording {
@@ -896,6 +976,7 @@ struct WriterShared {
     control: Arc<PlayControl>,
     backup_state: Arc<SharedState>,
     draining: Arc<Mutex<Vec<Draining>>>,
+    print_missing: Arc<AtomicU64>,
 }
 
 struct Writer {
@@ -919,6 +1000,11 @@ struct Writer {
     control: Arc<PlayControl>,
     backup_state: Arc<SharedState>,
     draining: Arc<Mutex<Vec<Draining>>>,
+    /// The play output's print ring (FR-33).
+    print_src: Option<PrintSource>,
+    print_missing: Arc<AtomicU64>,
+    /// Frames widened with printed lanes.
+    wide_buf: Vec<f32>,
 }
 
 impl Writer {
@@ -935,6 +1021,7 @@ impl Writer {
             control,
             backup_state,
             draining,
+            print_missing,
         } = shared;
         Writer {
             cap,
@@ -955,6 +1042,9 @@ impl Writer {
             control,
             backup_state,
             draining,
+            print_src: None,
+            print_missing,
+            wide_buf: Vec::new(),
         }
     }
 
@@ -1011,12 +1101,14 @@ impl Writer {
                 folder,
                 session,
                 backup,
+                print,
                 at,
                 reply,
             } => {
-                let r = self.start(folder, *session, backup, at);
+                let r = self.start(folder, *session, backup, &print, at);
                 let _ = reply.send(r);
             }
+            Command::PrintSource(src) => self.print_src = src,
             Command::Splice { at } => {
                 if let Some(rec) = &mut self.rec {
                     rec.splices.push_back(at);
@@ -1043,9 +1135,9 @@ impl Writer {
             }
             Command::AutoMarkers(settings) => {
                 if let Some(rec) = &mut self.rec {
-                    rec.auto = settings
-                        .filter(|s| s.enabled)
-                        .and_then(|s| auto_levels(&s, self.sample_rate, &rec.tracks));
+                    rec.auto = settings.filter(|s| s.enabled).and_then(|s| {
+                        auto_levels(&s, self.sample_rate, &rec.tracks[..rec.record_count])
+                    });
                     let state = rec.auto.as_ref().map(AutoLevels::state);
                     self.emit(RecorderEvent::AutoMarkers(state));
                 }
@@ -1091,12 +1183,13 @@ impl Writer {
         folder: RecordingFolder,
         mut session: Session,
         backup: Option<BackupFolder>,
+        print: &[u32],
         at: u64,
     ) -> Result<u32> {
         if self.rec.is_some() {
             return Err(EngineError::AlreadyRecording);
         }
-        let tracks: Vec<RecTrack> = session
+        let mut tracks: Vec<RecTrack> = session
             .show
             .recordable_tracks(self.channels as u32)
             .into_iter()
@@ -1104,11 +1197,29 @@ impl Writer {
                 track_id: t.id,
                 channel_index: t.channel as usize - 1,
                 name: t.name.clone(),
+                printed: false,
             })
             .collect();
         if tracks.is_empty() {
             return Err(EngineError::NothingToRecord);
         }
+        let record_count = tracks.len();
+        // Printed play tracks (FR-33) follow, as extra columns after the
+        // input channels, in print-ring order. Without a print ring there
+        // is nothing to print.
+        if self.print_src.is_some() {
+            for (lane, &id) in print.iter().enumerate() {
+                if let Some(t) = session.show.track(id) {
+                    tracks.push(RecTrack {
+                        track_id: id,
+                        channel_index: self.channels + lane,
+                        name: t.name.clone(),
+                        printed: true,
+                    });
+                }
+            }
+        }
+        let print_lanes = tracks.len() - record_count;
         let format = match session.show.sample_format {
             osmt_core::SampleFormat::Pcm24 => osmt_wav::SampleFormat::Pcm24,
             osmt_core::SampleFormat::F32 => osmt_wav::SampleFormat::F32,
@@ -1165,7 +1276,7 @@ impl Writer {
         let auto_settings = session.show.auto_marker_settings();
         let auto = auto_settings
             .enabled
-            .then(|| auto_levels(&auto_settings, self.sample_rate, &tracks))
+            .then(|| auto_levels(&auto_settings, self.sample_rate, &tracks[..record_count]))
             .flatten();
         let auto_state = auto.as_ref().map(AutoLevels::state);
         let cursor = SetlistCursor::after(session.song_starts().into_iter().map(|(id, _)| id));
@@ -1195,6 +1306,14 @@ impl Writer {
             last_peaks: now,
             min_take,
             backup,
+            record_count,
+            print: (print_lanes > 0).then(|| PrintIn {
+                lanes: print_lanes,
+                buf: VecDeque::new(),
+                from: start_frame,
+                next: start_frame,
+                moved: now,
+            }),
         };
         rec.next = self.preopen(&rec);
         let next_song = rec.next_song();
@@ -1230,9 +1349,10 @@ impl Writer {
                 .map(|t| BackupTrack {
                     channel_index: t.channel_index,
                     name: t.name.clone(),
+                    printed: t.printed,
                 })
                 .collect(),
-            channels: self.channels,
+            channels: self.channels + tracks.iter().filter(|t| t.printed).count(),
             spec,
             wav: self.opts.wav,
             free_space: self.opts.free_space.clone(),
@@ -1309,14 +1429,24 @@ impl Writer {
                 }
             }
             let boundary = self.frames_to_boundary().unwrap_or(u64::MAX);
+            // Printed play tracks (FR-33): write only frames whose printed
+            // audio has arrived, or silence once it is overdue.
+            let (print_limit, pad) = self.print_limit(ring_frames);
+            if print_limit == 0 {
+                break;
+            }
             if self.gap_left > 0 {
-                let n = self.gap_left.min(boundary).min(MAX_CHUNK as u64) as usize;
+                let n = self
+                    .gap_left
+                    .min(boundary)
+                    .min(print_limit)
+                    .min(MAX_CHUNK as u64) as usize;
                 if n == 0 {
                     // Cannot happen after apply_boundaries; never spin.
                     break;
                 }
                 let zeros = std::mem::take(&mut self.zeros);
-                self.consume(&zeros[..n * self.channels], &[], n);
+                self.write_frames(&zeros[..n * self.channels], n, pad);
                 self.zeros = zeros;
                 self.gap_left -= n as u64;
                 self.next_frame += n as u64;
@@ -1330,6 +1460,7 @@ impl Writer {
             let n = (ring_frames as u64)
                 .min(until_drop)
                 .min(boundary)
+                .min(print_limit)
                 .min(MAX_CHUNK as u64) as usize;
             if n == 0 {
                 break;
@@ -1349,7 +1480,7 @@ impl Writer {
                     break;
                 }
             }
-            self.consume(&buf, &[], n);
+            self.write_frames(&buf, n, pad);
             self.chunk_buf = buf;
             self.next_frame += n as u64;
             progressed = true;
@@ -1376,16 +1507,127 @@ impl Writer {
         at.into_iter().map(|x| x.saturating_sub(f)).min()
     }
 
-    /// Writes `n` interleaved frames (split across `a` and `b`) to the
-    /// current take, if recording.
-    fn consume(&mut self, a: &[f32], b: &[f32], n: usize) {
+    /// Printed play tracks (FR-33): how many frames from the writer's
+    /// position may be written now, and whether missing printed audio is
+    /// written as silence (it is overdue). `u64::MAX` when nothing prints.
+    fn print_limit(&mut self, ring_frames: usize) -> (u64, bool) {
+        self.drain_print();
+        let f = self.next_frame;
+        let Some(pi) = self
+            .rec
+            .as_mut()
+            .filter(|r| r.started)
+            .and_then(|r| r.print.as_mut())
+        else {
+            return (u64::MAX, false);
+        };
+        pi.trim(f);
+        let ready = pi.next.saturating_sub(f);
+        if ready > 0 {
+            return (ready, false);
+        }
+        let overdue = ring_frames as f64 >= PRINT_WAIT_SECONDS * f64::from(self.sample_rate)
+            || pi.moved.elapsed() >= PRINT_WAIT;
+        if overdue {
+            (u64::MAX, true)
+        } else {
+            (0, false)
+        }
+    }
+
+    /// Takes printed audio from the print ring (FR-33). Blocks before the
+    /// writer's position are dropped; a gap (the ring was full) becomes
+    /// silence. Nothing is taken while not recording, so a recording that
+    /// is about to start finds its first blocks.
+    fn drain_print(&mut self) {
+        let (Some(src), Some(rec)) = (self.print_src.as_mut(), self.rec.as_mut()) else {
+            return;
+        };
+        let Some(pi) = rec.print.as_mut() else {
+            return;
+        };
+        let lanes = pi.lanes;
+        let mut missing = 0u64;
+        while let Ok(b) = src.blocks.pop() {
+            let total = b.frames as usize * b.lanes as usize;
+            // The samples were pushed before their block.
+            let Ok(chunk) = src.samples.read_chunk(total) else {
+                continue;
+            };
+            let end = b.frame + u64::from(b.frames);
+            if b.lanes as usize != lanes || end <= pi.next {
+                chunk.commit_all();
+                continue;
+            }
+            if b.frame > pi.next {
+                let gap = b.frame - pi.next;
+                pi.buf
+                    .extend(std::iter::repeat_n(0.0, gap as usize * lanes));
+                missing += gap;
+                pi.next = b.frame;
+            }
+            let skip = (pi.next - b.frame) as usize * lanes;
+            let (x, y) = chunk.as_slices();
+            pi.buf.extend(x.iter().chain(y).skip(skip).copied());
+            chunk.commit_all();
+            pi.next = end;
+            pi.moved = Instant::now();
+        }
+        if missing > 0 {
+            self.print_missing.fetch_add(missing, Ordering::Relaxed);
+        }
+    }
+
+    /// Writes `n` frames of input (`channels` per frame), with the printed
+    /// lanes added as extra columns while play tracks print (FR-33).
+    /// `pad`: printed audio that has not arrived is written as silence.
+    fn write_frames(&mut self, input: &[f32], n: usize, pad: bool) {
+        let ch = self.channels;
+        let Some(pi) = self
+            .rec
+            .as_mut()
+            .filter(|r| r.started)
+            .and_then(|r| r.print.as_mut())
+        else {
+            self.consume(input, &[], n, ch);
+            return;
+        };
+        let lanes = pi.lanes;
+        let mut wide = std::mem::take(&mut self.wide_buf);
+        wide.clear();
+        let mut missing = 0u64;
+        for frame in input.chunks_exact(ch).take(n) {
+            wide.extend_from_slice(frame);
+            if pi.buf.len() >= lanes {
+                wide.extend(pi.buf.drain(..lanes));
+            } else {
+                // Only when overdue (`pad`): print_limit never lets the
+                // writer past printed audio otherwise.
+                debug_assert!(pad);
+                pi.buf.clear();
+                wide.extend(std::iter::repeat_n(0.0, lanes));
+                missing += 1;
+            }
+        }
+        pi.from += n as u64;
+        pi.next = pi.next.max(pi.from);
+        if missing > 0 {
+            self.print_missing.fetch_add(missing, Ordering::Relaxed);
+        }
+        self.consume(&wide, &[], n, ch + lanes);
+        self.wide_buf = wide;
+    }
+
+    /// Writes `n` interleaved frames of `stride` columns (split across `a`
+    /// and `b`) to the current take, if recording.
+    fn consume(&mut self, a: &[f32], b: &[f32], n: usize, stride: usize) {
         let Some(rec) = self.rec.as_mut() else {
             return;
         };
         if !rec.started {
             return;
         }
-        let ch = self.channels;
+        let ch = stride;
         let mut failed = None;
         if let Some(auto) = &mut rec.auto {
             auto.begin_block(self.next_frame);
@@ -1407,8 +1649,10 @@ impl Writer {
                 failed = Some(format!("writing {}: {e}", track.name));
                 break;
             }
-            if let Some(auto) = &mut rec.auto {
-                auto.add(i, &self.scratch);
+            if i < rec.record_count {
+                if let Some(auto) = &mut rec.auto {
+                    auto.add(i, &self.scratch);
+                }
             }
             let TrackFiles {
                 builder, pending, ..
@@ -1635,11 +1879,7 @@ impl Writer {
         // Set the real start in the pre-opened files' bext.
         let now = SystemTime::now();
         for (track, files) in rec.tracks.iter().zip(next.files.iter_mut()) {
-            let bext = Bext::new(
-                naming::bext_description(&track.name, next.alloc.number),
-                start_sample,
-                now,
-            );
+            let bext = Bext::new(track.bext_description(next.alloc.number), start_sample, now);
             if let Err(e) = files.wav.update_bext(&bext) {
                 self.emit(RecorderEvent::Error(format!(
                     "bext for {}: {e}",
@@ -1880,11 +2120,7 @@ fn open_take(
     let now = SystemTime::now();
     let mut files = Vec::with_capacity(tracks.len());
     for (track, file) in tracks.iter().zip(&alloc.files) {
-        let bext = Bext::new(
-            naming::bext_description(&track.name, alloc.number),
-            start_sample,
-            now,
-        );
+        let bext = Bext::new(track.bext_description(alloc.number), start_sample, now);
         let wav = WavWriter::create_new(alloc.path_of(file), spec, &bext, opts.wav)?;
         let peak_file = PeakFileWriter::create_new(
             folder.peaks_path(alloc.number, &file.file),

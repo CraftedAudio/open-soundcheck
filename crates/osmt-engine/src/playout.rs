@@ -38,6 +38,12 @@
 //!
 //! The output stream's frame counter is set from the input's on its first
 //! block (same device: the two run in step; on hardware within one buffer).
+//!
+//! **Printing (FR-33).** For play tracks set to print, the callback copies
+//! each lane after its segments, click and limiter (before mute) into a
+//! print ring, one [`PrintBlock`] header per block with its output frame,
+//! for the frames between the record start and stop. A full ring drops the
+//! block and counts it; the disk writer fills the gap with silence.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -71,6 +77,24 @@ pub const DEFAULT_HEAD_SECONDS: f64 = 3.0;
 pub const DEFAULT_HEAD_BYTES: u64 = 256 << 20;
 /// Pending starts and tempo changes the callback can be sent at once.
 const QUEUE: usize = 256;
+/// Print ring length in seconds (FR-33); the writer normally takes the
+/// printed audio within a few blocks.
+const PRINT_SECONDS: f64 = 8.0;
+
+/// One block of printed lanes (FR-33) in the print sample ring: `frames`
+/// frames from output frame `frame`, `lanes` samples per frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PrintBlock {
+    pub(crate) frame: u64,
+    pub(crate) frames: u32,
+    pub(crate) lanes: u32,
+}
+
+/// The reading end of the print ring, for the disk writer.
+pub(crate) struct PrintSource {
+    pub(crate) blocks: rtrb::Consumer<PrintBlock>,
+    pub(crate) samples: rtrb::Consumer<f32>,
+}
 
 /// Problems found off the audio thread, as text for the log/UI.
 pub(crate) type ErrorFn = Arc<dyn Fn(String) + Send + Sync>;
@@ -333,6 +357,10 @@ pub(crate) struct PlayoutShared {
     click: Arc<ClickShared>,
     /// Target gain per lane (f32 bits): mute.
     gains: Box<[AtomicU32]>,
+    /// Lanes printed while recording (FR-33).
+    print: Box<[AtomicBool]>,
+    /// Printed frames dropped because the print ring was full.
+    print_dropped: AtomicU64,
     meters: Arc<Meters>,
     underrun_frames: AtomicU64,
     underruns: AtomicU64,
@@ -398,6 +426,14 @@ pub(crate) struct PlayoutProcessor {
     heads_rx: rtrb::Consumer<Box<HeadSet>>,
     trash: rtrb::Producer<Box<HeadSet>>,
     clicker: Clicker,
+    /// Print flags read at the start of each block.
+    print_on: Box<[bool]>,
+    /// Printed lanes in this block.
+    print_lanes: usize,
+    /// Printed lanes of the block, `MIX_FRAMES × lanes` (FR-33).
+    print_buf: Box<[f32]>,
+    print_blocks: rtrb::Producer<PrintBlock>,
+    print_samples: rtrb::Producer<f32>,
 }
 
 impl Render for PlayoutProcessor {
@@ -451,14 +487,57 @@ impl PlayoutProcessor {
             self.pos = 0;
             self.end_all_voices();
             self.shared.flush_ack.store(epoch, Ordering::Release);
-        } else if self.shared.armed.load(Ordering::Acquire) == self.epoch {
+        }
+        let armed = self.shared.armed.load(Ordering::Acquire) == self.epoch;
+        if armed {
             self.render_ring(frame, n, until);
         }
         self.take_starts();
         self.render_voices(frame, n, until);
         self.clicker
             .render(frame, n, &mut self.lane_buf[..n * self.lanes], self.lanes);
+        self.print_lanes = 0;
+        for (on, flag) in self.print_on.iter_mut().zip(self.shared.print.iter()) {
+            *on = flag.load(Ordering::Relaxed);
+            self.print_lanes += usize::from(*on);
+        }
         self.mix_out(n);
+        if armed {
+            self.push_print(frame, n, until);
+        }
+    }
+
+    /// Sends the printed lanes of the frames between the record start and
+    /// stop to the disk writer (FR-33). Never waits: a full ring drops the
+    /// block and counts it.
+    fn push_print(&mut self, frame: u64, n: usize, until: u64) {
+        let p = self.print_lanes;
+        if p == 0 {
+            return;
+        }
+        let start = self.shared.start.load(Ordering::Acquire);
+        let a = frame.max(start);
+        let b = (frame + n as u64).min(until);
+        if a >= b {
+            return;
+        }
+        let k = (b - a) as usize;
+        let off = (a - frame) as usize;
+        if self.print_blocks.slots() == 0 || self.print_samples.slots() < k * p {
+            self.shared
+                .print_dropped
+                .fetch_add(k as u64, Ordering::Relaxed);
+            return;
+        }
+        if let Ok(chunk) = self.print_samples.write_chunk_uninit(k * p) {
+            chunk.fill_from_iter(self.print_buf[off * p..(off + k) * p].iter().copied());
+        }
+        // Cannot fail: checked for a free slot, and this is the only producer.
+        let _ = self.print_blocks.push(PrintBlock {
+            frame: a,
+            frames: k as u32,
+            lanes: p as u32,
+        });
     }
 
     /// Fixed segments from the main ring.
@@ -584,17 +663,27 @@ impl PlayoutProcessor {
         let lanes = self.lanes;
         self.mix[..n * oc].fill(0.0);
         let mut limited = 0u64;
+        let pl = self.print_lanes;
+        let mut printed = 0usize;
         for l in 0..lanes {
             let target = f32::from_bits(self.shared.gains[l].load(Ordering::Relaxed));
             let from = self.last_gain[l];
             let step = (target - from) / n as f32;
             let ch = self.route[l];
             let mut peak = 0.0f32;
+            let print = self.print_on[l].then(|| {
+                printed += 1;
+                printed - 1
+            });
             for j in 0..n {
                 let mut s = self.lane_buf[j * lanes + l];
                 if s.abs() > 1.0 {
                     s = s.clamp(-1.0, 1.0);
                     limited += 1;
+                }
+                // Printed after the limiter, before mute (FR-33).
+                if let Some(p) = print {
+                    self.print_buf[j * pl + p] = s;
                 }
                 let v = s * (from + step * (j + 1) as f32);
                 peak = peak.max(v.abs());
@@ -1431,6 +1520,8 @@ pub(crate) struct Playout {
     cued: Option<Cue>,
     /// The cue has not been started yet.
     fresh: bool,
+    /// The print ring's reading end until the writer takes it (FR-33).
+    print: Option<PrintSource>,
 }
 
 /// What a cue plays.
@@ -1473,6 +1564,8 @@ impl Playout {
             voices: (0..VOICES).map(|_| VoiceSlot::default()).collect(),
             click: click.clone(),
             gains: (0..n).map(|_| AtomicU32::new(1f32.to_bits())).collect(),
+            print: (0..n).map(|_| AtomicBool::new(false)).collect(),
+            print_dropped: AtomicU64::new(0),
             meters: Arc::new(Meters::new(n)),
             underrun_frames: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
@@ -1488,6 +1581,9 @@ impl Playout {
         let (tempo_tx, tempo_rx) = rtrb::RingBuffer::new(QUEUE);
         let (heads_tx, heads_rx) = rtrb::RingBuffer::new(2);
         let (trash_tx, trash_rx) = rtrb::RingBuffer::new(4);
+        let print_frames = (f64::from(rate) * PRINT_SECONDS).ceil() as usize;
+        let (print_samples, print_samples_rx) = rtrb::RingBuffer::new(n * print_frames);
+        let (print_blocks, print_blocks_rx) = rtrb::RingBuffer::new(print_frames / 16 + 64);
         let oc = usize::from(out_channels);
         let processor = PlayoutProcessor {
             shared: shared.clone(),
@@ -1517,6 +1613,11 @@ impl Playout {
             heads_rx,
             trash: trash_tx,
             clicker: Clicker::new(click, tempo_rx, rate),
+            print_on: vec![false; n].into_boxed_slice(),
+            print_lanes: 0,
+            print_buf: vec![0.0; MIX_FRAMES * n].into_boxed_slice(),
+            print_blocks,
+            print_samples,
         };
         let errors = shared.clone();
         let output = open_output(device, config, processor, move || {
@@ -1573,7 +1674,31 @@ impl Playout {
             epoch: 0,
             cued: None,
             fresh: false,
+            print: Some(PrintSource {
+                blocks: print_blocks_rx,
+                samples: print_samples_rx,
+            }),
         })
+    }
+
+    /// The reading end of the print ring (FR-33), once, for the disk writer.
+    pub(crate) fn take_print_source(&mut self) -> Option<PrintSource> {
+        self.print.take()
+    }
+
+    /// Sets which play tracks print from now on (FR-33). Returns
+    /// `(track id, lane)` of the printed lanes, in lane order: the order of
+    /// their samples in each [`PrintBlock`].
+    pub(crate) fn set_print(&self, track_ids: &[u32]) -> Vec<(u32, usize)> {
+        let mut out = Vec::new();
+        for (i, l) in self.lanes.iter().enumerate() {
+            let on = track_ids.contains(&l.track_id);
+            self.shared.print[i].store(on, Ordering::Release);
+            if on {
+                out.push((l.track_id, i));
+            }
+        }
+        out
     }
 
     pub(crate) fn lanes(&self) -> &[PlayLane] {

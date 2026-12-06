@@ -191,6 +191,8 @@ impl Draining {
 pub(crate) struct BackupTrack {
     pub(crate) channel_index: usize,
     pub(crate) name: String,
+    /// A printed play track (FR-33).
+    pub(crate) printed: bool,
 }
 
 /// What the backup thread needs to know about the recording.
@@ -581,7 +583,11 @@ impl BackupThread {
         let mut wavs = Vec::with_capacity(files.len());
         for (track, file) in self.setup.tracks.iter().zip(files) {
             let bext = Bext::new(
-                naming::bext_description(&track.name, number),
+                if track.printed {
+                    naming::bext_description_printed(&track.name, number)
+                } else {
+                    naming::bext_description(&track.name, number)
+                },
                 start_sample,
                 now,
             );
