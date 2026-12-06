@@ -536,7 +536,7 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
 
 **v0.3 (released 2026-12-05):** auto-markers, console channel names and scene recalls, setlist and pacing, click and tap tempo, play tracks (FR-27 to FR-31; milestones 14 to 20).
 
-**v0.4 (planned):** redundant recording to a backup drive (FR-32), printing play tracks (FR-33), Allen & Heath dLive and Avantis names, colors and scene recalls (FR-28); milestones 21 to 24.
+**v0.4 (released 2026-12-06):** redundant recording to a backup drive (FR-32), printing play tracks (FR-33), Allen & Heath dLive and Avantis names, colors and scene recalls (FR-28); milestones 21 to 24.
 
 **Not yet planned:** per-track playback gain trims, pre-roll (recording the seconds before Record is pressed), MIDI program changes as a marker source, console channel-name import from DiGiCo and Allen & Heath SQ (other than CSV).
 
