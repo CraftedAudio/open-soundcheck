@@ -825,7 +825,7 @@ def content():
         "<b>While recording</b>, fixed segments play at their time from the moment you "
         "press Record, on exact samples, every time you record. Splices do not "
         "interrupt them; stopping the recording stops them. What a play track sends is "
-        "not recorded.",
+        "not recorded, unless you print it (below).",
         "<b>Tied segments</b> start on their song's start marker plus their offset: "
         "press <b>Go</b> and they start at once, on that exact sample. A marker you add, "
         "a remote marker or a console scene recall that starts a song starts them too; "
@@ -890,6 +890,30 @@ def content():
         "counting the bar.",
         "The click is mixed into its play track on top of any audio there and follows "
         "the track's mute. There is no count-in.",
+    ])
+    h2(s, "Printing play tracks")
+    s.append(p("A play track can also be <b>printed</b>: while recording, what it sends is "
+               "written to a file in each take, like a recorded track, for mixing in a "
+               "DAW or exporting stems later. Click <b>Print</b> on the play track's lane "
+               "header, or tick <i>Print</i> next to its mode in the show editor. It is "
+               "saved in the show and is off until you switch it on."))
+    s += bullets([
+        "The file is what the track sends: its segments and the click, after the "
+        "limiter and <b>before mute</b>, so muting the click in the room still prints "
+        "it. Silence the track sent (a play underrun) is printed as silence.",
+        "Each printed sample sits on the same sample as the recorded tracks around it, "
+        "through splices; the file is <i>&lt;track name&gt;_&lt;take&gt;.wav</i> in the "
+        "take folder, and its BWF description ends in <i>printed play track</i>. It "
+        "goes into the backup copy too, and counts as a recording track for disk time.",
+        "While recording, the button shows <b>PRINT</b> in red; printing can be changed "
+        "only when stopped. A play track whose channel is not on the device is not "
+        "printed.",
+        "Playback of a recording still plays the play track's segments from where they "
+        "are now, not the printed file, so moving a segment afterwards is heard at "
+        "once. The printed files are there for the DAW and for <i>Export</i>.",
+        "If the play output stops sending while recording (its stream failed), the "
+        "printed file continues as silence after about a quarter of a second, and the "
+        "recording carries on untouched.",
     ])
 
     # 10 ---------------------------------------------------------------
@@ -1197,6 +1221,8 @@ Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same l
         "File names are <i>&lt;track name&gt;_&lt;take&gt;.wav</i>. Characters not allowed "
         "on some systems (/ \\ : * ? \" &lt; &gt; |) become a dash, and two tracks with "
         "the same name become <i>Vocal_001.wav</i> and <i>Vocal 2_001.wav</i>.",
+        "A printed play track (chapter 9) records like any track, e.g. "
+        "<i>Click_001.wav</i>.",
         "<i>session.json</i> and <i>.osmt</i> show files are plain JSON, format "
         "version 2 since 0.3 (older files open and are saved as version 2). The "
         "<i>Peaks</i> folder only speeds up waveforms and can be deleted.",
