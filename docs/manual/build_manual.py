@@ -513,14 +513,14 @@ def content():
     s.append(picture("tour", "The main window while recording the third song of a set."))
     s.append(callouts([
         (1, "Menu bar", "<i>File</i> (shows, recording folders, export), <i>View</i>, "
-         "<i>Options</i> (auto-splice) and <i>Help</i>. The buttons switch between the "
+         "<i>Options</i> (auto-splice, auto-markers, console, remote, backup) and <i>Help</i>. The buttons switch between the "
          "track lanes, the meter bridge and the show editor. The Crafted Audio mark at "
          "the right opens <i>About</i>."),
         (2, "Device bar", "Audio host, device, sample rate and buffer size, and how many "
          "tracks the device can serve (chapter 5)."),
         (3, "Transport", "Record, Stop, Splice, Marker, navigation, Play and Loop; the "
-         "position, current take, recording time, disk time left and the dropout "
-         "counter."),
+         "position, current take, recording time, disk time left (and the backup's, "
+         "when on) and the dropout counter."),
         (4, "Lanes toolbar", "The row above the lanes: arm all, lane selection and color, "
          "zoom, Follow and Snap, the time selection and the export buttons."),
         (5, "Ruler", "Time, markers (yellow flags; auto-markers in cyan) and the time selection. Click to move "
@@ -706,11 +706,37 @@ def content():
         "Stage noise or a loud audience between songs can keep the level above the "
         "threshold: raise the threshold, or listen only to close-miked tracks.",
     ])
+    h2(s, "Backup copy on a second drive")
+    s.append(p("<i>Options → Backup…</i> writes a second, complete copy of every "
+               "recording while it is made, for example to a second SSD. Tick "
+               "<b>Backup copy on</b> and choose the backup folder. It is a setting of "
+               "this computer, not of the show, and it is off until you switch it on."))
+    s += bullets([
+        "Each recording folder gets a folder with the same name inside the backup "
+        "folder, with its own <i>session.json</i>, <i>Audio</i> take folders and "
+        "<i>Recovery</i>, so it opens on its own if the main drive is lost. Both copies "
+        "have the same take numbers, file names and markers.",
+        "The backup is written by its own thread from a 10-second buffer, a moment "
+        "after the main copy. The status bar shows <b>Backup: OK</b>, <b>behind</b> "
+        "(the backup drive is falling behind) or <b>stopped</b>, and the time left on "
+        "the backup drive next to <i>Disk</i>.",
+        "A slow, full, unplugged or failing backup drive stops only the backup: its "
+        "files are closed and stay playable, a warning tells you why, and the main "
+        "recording carries on without a dropout. The next recording starts a fresh "
+        "backup. The backup stops when its drive has less than 1 minute left.",
+        "After Stop, the backup may need a few seconds to write its last audio; the "
+        "status bar shows <b>Backup: finishing</b> meanwhile. Quitting waits for it.",
+        "The backup folder must not be inside the recording folder, and a backup is "
+        "never written into a folder that holds a different recording.",
+        "Waveform peak files are only written in the main copy; the backup's are made "
+        "when you open it.",
+    ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
                "shows <b>Recover recordings?</b> for that folder. <i>Recover and open</i> "
                "rebuilds the session from the audio files; nothing is deleted. Opening "
-               "such a folder later recovers it the same way."))
+               "such a folder later recovers it the same way. A backup copy is "
+               "recovered the same way when you open it."))
 
     # 7 ----------------------------------------------------------------
     chapter(s, 7, "Line check", "Before doors",
@@ -1051,7 +1077,7 @@ def content():
     s.append(picture("phone", "The phone page while recording.", width=2.5 * inch))
     s += bullets([
         "The top shows the mode, the position, the take, recording time, disk time "
-        "left and dropouts, about four times a second.",
+        "left, the backup (when on) and dropouts, about four times a second.",
         "<b>Start</b>, <b>Prev</b>, <b>Next</b>, <b>Play</b> and <b>Loop</b> work like "
         "the buttons in the app. Like there, they are off while recording.",
         "<b>Record</b> and <b>Splice</b> work at once: they never lose audio.",
@@ -1101,7 +1127,8 @@ def content():
         "whose only value is 0 is a release and is ignored.",
         "Replies go to the address and port the message came from, as "
         "<i>/osmt/status/...</i> messages: <i>mode</i>, <i>position</i>, <i>take</i>, "
-        "<i>recording</i>, <i>disk</i>, <i>dropouts</i>, <i>loop</i>, <i>automark</i>, <i>show</i>, "
+        "<i>recording</i>, <i>disk</i>, <i>backup</i> (off, ok, behind or stopped), "
+        "<i>backupdisk</i> (the backup drive's time), <i>dropouts</i>, <i>loop</i>, <i>automark</i>, <i>show</i>, "
         "<i>song</i>, <i>next</i>, <i>songtime</i>, <i>target</i>, <i>ahead</i> (seconds, "
         "negative = behind), <i>pacing</i> (as text), <i>bpm</i>, <i>tap</i>, "
         "<i>click</i> (1 = on), <i>clicktempo</i>, <i>waitgo</i>, <i>message</i> (why a command was refused), <i>markers</i> and one "
@@ -1156,6 +1183,8 @@ def content():
   Exports/                  stems you export
   Peaks/                    waveform cache, rebuilt when missing
   Recovery/                 autosave while recording
+
+Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same layout
 """))
     h2(s, "Audio files")
     s += bullets([
@@ -1187,7 +1216,8 @@ def content():
     s.append(p("The transport shows how much recording time the free space holds for "
                "the armed tracks."))
     h2(s, "Settings and log")
-    s.append(p("Settings (last device, recent shows and folders, auto-splice) are kept "
+    s.append(p("Settings (last device, recent shows and folders, auto-splice, remote, "
+               "backup folder) are kept "
                "in your user configuration folder under <i>Open Soundcheck MT</i>. The "
                "log of the last run is <i>osmt.log</i> in the app's local data folder: on "
                "Windows <i>%LOCALAPPDATA%\\CraftedAudio\\Open Soundcheck MT\\data</i>, on "
@@ -1202,6 +1232,7 @@ def content():
 osmt-cli devices                          hosts, devices, channels, rates
 osmt-cli meter --device "Dante"           live text meter bridge
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min 10 --click
+osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --backup "E:/Backup"
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
@@ -1214,8 +1245,10 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
         "marker, <i>g</i> for Go (the next setlist song, with its tied segments), "
         "<i>c</i> to switch the click on or off, <i>stop</i> + Enter to stop. "
-        "<i>--click</i> starts with the click on. Running it again on the same folder "
-        "adds takes.",
+        "<i>--click</i> starts with the click on. <i>--backup FOLDER</i> writes a backup "
+        "copy into <i>FOLDER/&lt;recording folder name&gt;</i>; the status line shows its "
+        "state, and after stop it waits for the backup to finish. Running it again on "
+        "the same folder adds takes.",
         "<b>play</b>: Enter or <i>p</i> play/pause, <i>0</i> start, <i>n</i>/<i>b</i> "
         "next/previous marker, <i>l</i> loop, <i>seek 1:23</i>, <i>mute 3</i>, "
         "<i>solo 3</i>, <i>q</i> quit. <i>--show</i> plays into another console's "
@@ -1252,6 +1285,9 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         ["<i>Dropouts</i> is not 0", "The computer did not keep up with the device. Use "
          "a larger buffer, record to an SSD, close other programs, and turn off power "
          "saving. The recording stays in sync: missing frames are silence."],
+        ["<b>Backup: stopped</b>", "The backup drive was too slow, full, unplugged or "
+         "failed; the message says which. The main recording is complete. Use a faster "
+         "or emptier drive; the next recording starts a new backup."],
         ["<i>Underruns</i> during playback", "The disk did not deliver audio fast "
          "enough. Play from a faster disk or a larger buffer."],
         ["A track shows N/A", "Its channel is higher than the device's channel count. "
