@@ -14,8 +14,8 @@ use std::time::Duration;
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_remote::web::{COMMAND_NAMES, PAGE, PIN_HEADER};
 use osmt_remote::{
-    MarkerStatus, RemoteCommand, RemoteError, RemoteMessage, RemoteRequest, RemoteSource,
-    RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WebConfig, WebServer,
+    BackupStatus, MarkerStatus, RemoteCommand, RemoteError, RemoteMessage, RemoteRequest,
+    RemoteSource, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WebConfig, WebServer,
 };
 use serde_json::{json, Value};
 
@@ -175,6 +175,8 @@ fn status_json_matches_the_board() {
         take: Some(2),
         recording_time: None,
         disk_time_left: Some(7200.0),
+        backup: BackupStatus::Stopped,
+        backup_disk_time_left: None,
         dropouts: 0,
         looping: true,
         auto_markers: true,
@@ -220,6 +222,8 @@ fn status_json_matches_the_board() {
             "take": 2,
             "recording_time": null,
             "disk_time_left": 7200.0,
+            "backup": "stopped",
+            "backup_disk_time_left": null,
             "dropouts": 0,
             "looping": true,
             "auto_markers": true,

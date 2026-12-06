@@ -176,6 +176,13 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
             "disk",
             vec![OscType::Float(s.disk_time_left.unwrap_or(-1.0) as f32)],
         ),
+        msg("backup", vec![OscType::String(s.backup.as_str().into())]),
+        msg(
+            "backupdisk",
+            vec![OscType::Float(
+                s.backup_disk_time_left.unwrap_or(-1.0) as f32
+            )],
+        ),
         msg("dropouts", vec![OscType::Int(int(s.dropouts))]),
         msg("loop", vec![OscType::Int(i32::from(s.looping))]),
         msg("automark", vec![OscType::Int(i32::from(s.auto_markers))]),

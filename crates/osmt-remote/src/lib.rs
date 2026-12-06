@@ -26,6 +26,7 @@ pub use error::{RemoteError, Result};
 pub use osc::{OscConfig, OscServer, WakeFn, DEFAULT_OSC_PORT};
 pub use phone::{lan_addresses, phone_address, phone_url, QrMatrix};
 pub use status::{
-    MarkerStatus, RemoteMessage, RemoteStatus, SetlistStatus, StatusBoard, TransportMode,
+    BackupStatus, MarkerStatus, RemoteMessage, RemoteStatus, SetlistStatus, StatusBoard,
+    TransportMode,
 };
 pub use web::{generate_pin, valid_pin, WebConfig, WebServer, DEFAULT_WEB_PORT};

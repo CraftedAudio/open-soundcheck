@@ -121,6 +121,7 @@
     <div class="facts">
       <span id="rec-time" class="hidden">Rec <b></b></span>
       <span id="disk">Disk <b>&ndash;</b></span>
+      <span id="backup" class="hidden">Backup <b>&ndash;</b></span>
       <span id="drops">Dropouts <b>0</b></span>
     </div>
   </div>
@@ -454,6 +455,12 @@
     $("rec-time").classList.toggle("hidden", !rec);
     text($("rec-time").querySelector("b"), clock(s.recording_time).replace(/\.\d$/, ""));
     text($("disk").querySelector("b"), duration(s.disk_time_left));
+    // The backup copy (FR-32): its state, and its drive's time while OK.
+    const backup = s.backup || "off";
+    $("backup").classList.toggle("hidden", backup === "off");
+    $("backup").classList.toggle("bad", backup === "behind" || backup === "stopped");
+    text($("backup").querySelector("b"),
+      backup === "ok" ? duration(s.backup_disk_time_left) : backup.toUpperCase());
     $("drops").classList.toggle("bad", s.dropouts > 0);
     text($("drops").querySelector("b"), String(s.dropouts));
     text($("b-play"), s.mode === "playing" ? "❚❚ Pause" : "▶ Play");

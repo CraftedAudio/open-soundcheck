@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_remote::osc::STOP_NEEDS_CONFIRM;
 use osmt_remote::{
-    MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage, RemoteRequest, RemoteSource,
-    RemoteStatus, SetlistStatus, StatusBoard, TransportMode,
+    BackupStatus, MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage, RemoteRequest,
+    RemoteSource, RemoteStatus, SetlistStatus, StatusBoard, TransportMode,
 };
 use rosc::{OscBundle, OscMessage, OscPacket, OscTime, OscType};
 
@@ -288,6 +288,8 @@ fn status_reply_matches_the_board() {
         recording_time: Some(46.0),
         auto_markers: true,
         disk_time_left: Some(3600.0),
+        backup: BackupStatus::Behind,
+        backup_disk_time_left: Some(1800.0),
         dropouts: 2,
         looping: true,
         show: "Riverside Hall".into(),
@@ -331,6 +333,8 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/take"), [Int(3)]);
     assert_eq!(arg(&s, "/osmt/status/recording"), [Float(46.0)]);
     assert_eq!(arg(&s, "/osmt/status/disk"), [Float(3600.0)]);
+    assert_eq!(arg(&s, "/osmt/status/backup"), [String("behind".into())]);
+    assert_eq!(arg(&s, "/osmt/status/backupdisk"), [Float(1800.0)]);
     assert_eq!(arg(&s, "/osmt/status/dropouts"), [Int(2)]);
     assert_eq!(arg(&s, "/osmt/status/loop"), [Int(1)]);
     assert_eq!(arg(&s, "/osmt/status/automark"), [Int(1)]);
@@ -376,6 +380,8 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/mode"), [String("stopped".into())]);
     assert_eq!(arg(&s, "/osmt/status/take"), [Int(0)]);
     assert_eq!(arg(&s, "/osmt/status/disk"), [Float(-1.0)]);
+    assert_eq!(arg(&s, "/osmt/status/backup"), [String("off".into())]);
+    assert_eq!(arg(&s, "/osmt/status/backupdisk"), [Float(-1.0)]);
     assert_eq!(arg(&s, "/osmt/status/song"), [String("".into())]);
     assert_eq!(arg(&s, "/osmt/status/target"), [Float(-1.0)]);
     assert_eq!(arg(&s, "/osmt/status/tap"), [Float(-1.0)]);

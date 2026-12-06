@@ -30,6 +30,34 @@ impl TransportMode {
     }
 }
 
+/// The backup copy's state (FR-32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupStatus {
+    /// No backup (switched off, or not recording).
+    #[default]
+    Off,
+    /// The backup keeps up.
+    Ok,
+    /// The backup drive is falling behind.
+    Behind,
+    /// The backup stopped for the rest of this recording; the main
+    /// recording carries on.
+    Stopped,
+}
+
+impl BackupStatus {
+    /// Lowercase name, as sent over OSC and JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BackupStatus::Off => "off",
+            BackupStatus::Ok => "ok",
+            BackupStatus::Behind => "behind",
+            BackupStatus::Stopped => "stopped",
+        }
+    }
+}
+
 /// A marker as a remote sees it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct MarkerStatus {
@@ -99,6 +127,10 @@ pub struct RemoteStatus {
     pub recording_time: Option<f64>,
     /// Recording time the free disk space holds, if known.
     pub disk_time_left: Option<f64>,
+    /// The backup copy's state (FR-32).
+    pub backup: BackupStatus,
+    /// Recording time the backup drive holds, when the backup is on.
+    pub backup_disk_time_left: Option<f64>,
     /// Dropped frames in this recording.
     pub dropouts: u64,
     /// Whether a loop is on.
