@@ -116,6 +116,11 @@ enum Command {
         /// Start with the click on, on the show's click track (FR-30).
         #[arg(long)]
         click: bool,
+        /// Also write a complete copy into <BACKUP>/<recording folder name>,
+        /// e.g. on a second drive (FR-32). If the backup fails or fills
+        /// up, it stops and the recording carries on.
+        #[arg(long)]
+        backup: Option<PathBuf>,
     },
     /// Play a recording folder back to a device's outputs (virtual soundcheck).
     ///
@@ -270,6 +275,7 @@ fn main() -> Result<()> {
             auto_splice_min,
             auto_splice_gb,
             click,
+            backup,
         } => record::record(record::RecordArgs {
             show,
             out,
@@ -280,6 +286,7 @@ fn main() -> Result<()> {
             auto_splice_min,
             auto_splice_gb,
             click,
+            backup,
         }),
         Command::Play {
             folder,

@@ -14,6 +14,10 @@
 //! on the play tracks' outputs (FR-31), from the show's media folder, and
 //! tied segments on their songs' start markers. `--click` starts with the
 //! click on, on the show's click track.
+//!
+//! `--backup <folder>` also writes a complete copy of the recording into
+//! `<folder>/<recording folder name>` (FR-32); if the backup falls behind,
+//! fails or fills up, it stops and the recording carries on.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,8 +27,8 @@ use crossbeam_channel::{unbounded, Receiver};
 use osmt_core::click::initial_tempo;
 use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig, ShowFolder};
 use osmt_engine::{
-    open_device, AutoSplice, InputConfig, OutputConfig, Recorder, RecorderEvent, RecorderOptions,
-    StopReason,
+    open_device, AutoSplice, BackupState, InputConfig, OutputConfig, Recorder, RecorderEvent,
+    RecorderOptions, StopReason,
 };
 
 /// Arguments of `osmt-cli record`.
@@ -38,6 +42,7 @@ pub struct RecordArgs {
     pub auto_splice_min: Option<f64>,
     pub auto_splice_gb: Option<f64>,
     pub click: bool,
+    pub backup: Option<PathBuf>,
 }
 
 enum Input {
@@ -209,11 +214,24 @@ pub fn record(args: RecordArgs) -> Result<()> {
         eprintln!("Click on: {:.1} BPM.", click_start.bpm);
     }
 
-    let take = rec.record(folder.clone(), session)?;
+    let backup = match &args.backup {
+        Some(root) => Some(
+            folder
+                .prepare_backup(root)
+                .with_context(|| format!("preparing the backup in {}", root.display()))?,
+        ),
+        None => None,
+    };
+    let backup_root = backup.as_ref().map(|b| b.folder.root().to_path_buf());
+    let take = rec.record_with_backup(folder.clone(), session, backup)?;
     eprintln!(
         "Recording {armed} tracks into {}, take {take:03}. Type: {HELP}.",
         folder.root().display()
     );
+    if let Some(b) = &backup_root {
+        eprintln!("Backup copy: {}.", b.display());
+    }
+    let mut backup_left = None;
     let mut next_song: Option<u32> = None;
 
     let input = read_stdin();
@@ -307,6 +325,22 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     eprintln!("WARNING: disk space low, {} left.", hms(seconds_left));
                 }
                 RecorderEvent::Error(msg) => eprintln!("ERROR: {msg}"),
+                RecorderEvent::Backup { state, message } => match message {
+                    Some(m) => eprintln!("WARNING: {m}"),
+                    None if state == BackupState::Behind => {
+                        eprintln!("WARNING: the backup is falling behind.");
+                    }
+                    None => {}
+                },
+                RecorderEvent::BackupDisk { seconds_left, .. } => {
+                    backup_left = Some(seconds_left);
+                }
+                RecorderEvent::BackupDiskLow { seconds_left } => {
+                    eprintln!(
+                        "WARNING: backup drive space low, {} left.",
+                        hms(seconds_left)
+                    );
+                }
                 RecorderEvent::Stopped { session, reason } => stopped = Some((session, reason)),
                 RecorderEvent::Peaks { .. } => {}
             }
@@ -332,8 +366,17 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     rec.play_limited()
                 )
             };
+            let backup = match rec.backup_state() {
+                BackupState::Off => String::new(),
+                BackupState::Stopped => "  backup STOPPED".into(),
+                state => format!(
+                    "  backup {} {}",
+                    state.as_str(),
+                    backup_left.map_or_else(|| "?".into(), |s| format!("{} left", hms(s)))
+                ),
+            };
             eprintln!(
-                "REC take {current_take:03}  {}  dropouts {}  disk {}{play}",
+                "REC take {current_take:03}  {}  dropouts {}  disk {}{backup}{play}",
                 hms(start.elapsed().as_secs_f64()),
                 rec.input().stats().dropouts(),
                 seconds_left.map_or_else(|| "?".into(), |s| format!("{} left", hms(s)))
@@ -357,6 +400,18 @@ pub fn record(args: RecordArgs) -> Result<()> {
             t.files.len(),
             hms_tenths(t.length_samples as f64 / f64::from(rec.input().sample_rate()))
         );
+    }
+    if backup_root.is_some() {
+        if rec.backup_busy() {
+            eprintln!("Finishing the backup copy...");
+        }
+        let done = rec.wait_backup(Duration::from_secs(60));
+        let state = rec.backup_state();
+        if !done || state == BackupState::Stopped {
+            eprintln!("WARNING: the backup copy is incomplete; the main recording is complete.");
+        } else if let Some(b) = &backup_root {
+            eprintln!("Backup copy complete: {}.", b.display());
+        }
     }
     if dropped > 0 {
         bail!("{dropped} frames were dropped (replaced by silence)");
