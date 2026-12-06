@@ -795,8 +795,8 @@ def content():
     h2(s, "Tap tempo")
     s.append(p("Press <b>Tap</b> (or " + key("T") + ") along with the band, at least 4 "
                "times. The BPM is the average of the last taps (up to 8) and is shown "
-               "next to the current song's BPM with the difference, e.g. <i>124.0 BPM "
-               "(song 128.0, −4.0)</i>. A pause of over 2 seconds starts over. "
+               "next to the current song's BPM with the difference, e.g. <i>124 BPM "
+               "(song 128, −4)</i>. BPMs are shown and saved as whole numbers. A pause of over 2 seconds starts over. "
                "<b>Save</b> stores the tapped BPM as the song's BPM (the current song, or "
                "the next one before the first song); <b>Use for click</b> gives it to the "
                "click from its next beat. On the phone, taps are timed on the phone itself, "
