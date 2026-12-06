@@ -94,6 +94,20 @@ pub enum CoreError {
     #[error("{0} already contains a session; open it instead")]
     SessionExists(PathBuf),
 
+    /// The backup folder holds a different recording (FR-32): a backup is
+    /// never written into it.
+    #[error("{0} holds a different recording; choose another backup folder")]
+    BackupMismatch(PathBuf),
+
+    /// The backup copy would be the recording folder itself, or inside it.
+    #[error("the backup folder {0} is the recording folder or inside it")]
+    BackupInsideRecording(PathBuf),
+
+    /// A take folder already exists in the backup copy (FR-32): it is never
+    /// overwritten.
+    #[error("{0} already exists in the backup copy")]
+    BackupTakeExists(PathBuf),
+
     /// No free take number is left.
     #[error("no free take number")]
     TakeNumbersExhausted,

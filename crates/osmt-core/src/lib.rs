@@ -41,13 +41,13 @@ pub use export::{
     export_bext_description, export_file_name, numbered_export_name, ExportDir, ExportSection,
 };
 pub use folder::{
-    RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR, PEAKS_DIR,
-    RECOVERY_DIR, SESSION_FILE,
+    BackupFolder, RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR,
+    PEAKS_DIR, RECOVERY_DIR, SESSION_FILE,
 };
 pub use segment::{placements, Anchor, Placement, Segment, Unplaced};
 pub use session::{
-    rfc3339_utc, DeviceInfo, Marker, MarkerKind, MarkerSource, NewMarker, PlaybackFile, Session,
-    ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
+    rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, NewMarker, PlaybackFile,
+    Session, ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
 };
 pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{

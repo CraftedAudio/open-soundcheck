@@ -2,6 +2,9 @@
 
 //! Recording folder layout and take allocation (FR-14, FR-21, FR-23).
 //!
+//! A recording made with a backup folder (FR-32) has a second, complete
+//! copy under it with the same name; see [`RecordingFolder::prepare_backup`].
+//!
 //! ```text
 //! <recording folder>/
 //!   session.json
@@ -35,6 +38,17 @@ pub const AUTOSAVE_FILE: &str = "session.autosave.json";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordingFolder {
     root: PathBuf,
+}
+
+/// A recording folder's backup copy (FR-32), ready to record into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupFolder {
+    /// The backup copy: `<backup root>/<recording folder name>`.
+    pub folder: RecordingFolder,
+    /// Lowest take number free in the backup copy: take numbers of the
+    /// recording start at least here, so they never collide with folders
+    /// already in the backup.
+    pub min_take: u32,
 }
 
 /// A take number claimed on disk, with the files to create for it.
@@ -187,6 +201,17 @@ impl RecordingFolder {
     /// the number. Every track gets the same take number; file names come
     /// from [`file_stems`] over the session's show.
     pub fn allocate_take(&self, session: &Session, track_ids: &[u32]) -> Result<TakeAllocation> {
+        self.allocate_take_from(session, track_ids, 1)
+    }
+
+    /// Like [`allocate_take`](Self::allocate_take), but never below take
+    /// number `min` (e.g. [`BackupFolder::min_take`], FR-32).
+    pub fn allocate_take_from(
+        &self,
+        session: &Session,
+        track_ids: &[u32],
+        min: u32,
+    ) -> Result<TakeAllocation> {
         let stems = file_stems(&session.show);
         for id in track_ids {
             if !stems.contains_key(id) {
@@ -196,7 +221,7 @@ impl RecordingFolder {
         let audio = self.audio_dir();
         std::fs::create_dir_all(&audio).map_err(io_err(&audio))?;
 
-        let mut number = session.next_take_number();
+        let mut number = session.next_take_number().max(min);
         loop {
             let dir = self.take_dir(number);
             match std::fs::create_dir(&dir) {
@@ -223,5 +248,77 @@ impl RecordingFolder {
                 Err(e) => return Err(io_err(&dir)(e)),
             }
         }
+    }
+
+    /// Creates the folder for take `number` in this (backup) copy, with
+    /// the same `Audio/T###` name as in the main copy (FR-32). Fails if it
+    /// already exists: a backup never writes into an existing take.
+    pub fn claim_take_dir(&self, number: u32) -> Result<PathBuf> {
+        let audio = self.audio_dir();
+        std::fs::create_dir_all(&audio).map_err(io_err(&audio))?;
+        let dir = self.take_dir(number);
+        match std::fs::create_dir(&dir) {
+            Ok(()) => Ok(dir),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                Err(CoreError::BackupTakeExists(dir))
+            }
+            Err(e) => Err(io_err(&dir)(e)),
+        }
+    }
+
+    /// Sets up this recording's backup copy under `backup_root` (FR-32):
+    /// `<backup_root>/<this folder's name>`, created if needed. A folder
+    /// that holds a different recording is refused: its `session.json`
+    /// must say it is a backup of this folder, or have the same first take.
+    /// Returns the copy and the lowest take number free in it.
+    pub fn prepare_backup(&self, backup_root: &Path) -> Result<BackupFolder> {
+        let name = self
+            .root
+            .file_name()
+            .ok_or_else(|| CoreError::BackupInsideRecording(backup_root.to_path_buf()))?;
+        let dir = backup_root.join(name);
+        let main = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+        let abs = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
+        if abs.starts_with(&main) {
+            return Err(CoreError::BackupInsideRecording(dir));
+        }
+        let copy = RecordingFolder { root: dir };
+        if copy.session_path().exists() {
+            let theirs = copy.load_session()?;
+            let ours = self.load_session().ok();
+            let of = theirs.backup.as_ref().and_then(|b| b.of.as_ref());
+            let same_of =
+                of.is_some_and(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()) == main);
+            let same_first = match (
+                ours.as_ref().and_then(|s| s.takes.first()),
+                theirs.takes.first(),
+            ) {
+                (Some(a), Some(b)) => a.id == b.id && a.started_at == b.started_at,
+                _ => false,
+            };
+            if !same_of && !same_first {
+                return Err(CoreError::BackupMismatch(copy.root));
+            }
+        }
+        copy.ensure_layout()?;
+        let mut highest = 0;
+        if copy.session_path().exists() {
+            highest = copy.load_session()?.next_take_number() - 1;
+        }
+        let audio = copy.audio_dir();
+        for entry in std::fs::read_dir(&audio).map_err(io_err(&audio))?.flatten() {
+            let n = entry.file_name();
+            let n = n.to_string_lossy();
+            if let Some(num) = n.strip_prefix('T').and_then(|d| d.parse::<u32>().ok()) {
+                highest = highest.max(num);
+            }
+        }
+        let min_take = highest
+            .checked_add(1)
+            .ok_or(CoreError::TakeNumbersExhausted)?;
+        Ok(BackupFolder {
+            folder: copy,
+            min_take,
+        })
     }
 }

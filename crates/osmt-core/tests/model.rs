@@ -819,3 +819,80 @@ fn show_folder_is_found_by_path_or_relative_to_the_recording() {
     assert!(moved.resolve(&root).is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// ------------------------------------------------------- backup (FR-32)
+
+#[test]
+fn backup_folder_is_prepared_beside_and_checked() {
+    let dir = TestDir::new("backup");
+    let main = RecordingFolder::create(dir.0.join("main").join("Riverside")).unwrap();
+    let root = dir.0.join("backup");
+
+    // New: created with the same name, every take number free.
+    let b = main.prepare_backup(&root).unwrap();
+    assert_eq!(b.folder.root(), root.join("Riverside"));
+    assert!(b.folder.audio_dir().is_dir());
+    assert_eq!(b.min_take, 1);
+
+    // Take folders already there (copy, crash) push the start up.
+    std::fs::create_dir_all(b.folder.take_dir(7)).unwrap();
+    assert_eq!(main.prepare_backup(&root).unwrap().min_take, 8);
+
+    // A take folder is claimed once; a second claim never reuses it.
+    let d = b.folder.claim_take_dir(8).unwrap();
+    assert!(d.is_dir());
+    assert!(matches!(
+        b.folder.claim_take_dir(8),
+        Err(CoreError::BackupTakeExists(_))
+    ));
+
+    // Its own session (a backup of this folder) counts too.
+    let mut session = Session::new(ShowConfig::new("s", 2).unwrap(), None);
+    let alloc = main.allocate_take_from(&session, &[1], 12).unwrap();
+    assert_eq!(alloc.number, 12, "never below the minimum");
+    session.add_take(alloc.into_take("2026-12-05T20:00:00Z".into(), 0, false));
+    main.save_session(&session).unwrap();
+    let mut copy = session.clone();
+    copy.backup = Some(BackupLink {
+        path: None,
+        of: Some(std::path::absolute(main.root()).unwrap()),
+    });
+    b.folder.save_session(&copy).unwrap();
+    assert_eq!(main.prepare_backup(&root).unwrap().min_take, 13);
+    // The link round-trips and is optional.
+    let loaded = b.folder.load_session().unwrap();
+    assert_eq!(loaded.backup, copy.backup);
+    let v: Value = serde_json::to_value(&session).unwrap();
+    assert!(v.get("backup").is_none(), "omitted when unset");
+}
+
+#[test]
+fn backup_refuses_a_different_recording_or_its_own_folder() {
+    let dir = TestDir::new("backup-refuse");
+    let main = RecordingFolder::create(dir.0.join("Show")).unwrap();
+    // Another recording with the same folder name on the backup drive.
+    let other = RecordingFolder::create(dir.0.join("backup").join("Show")).unwrap();
+    let mut s = Session::new(ShowConfig::new("other", 1).unwrap(), None);
+    let alloc = other.allocate_take(&s, &[1]).unwrap();
+    s.add_take(alloc.into_take("2025-01-01T00:00:00Z".into(), 0, false));
+    other.save_session(&s).unwrap();
+    assert!(matches!(
+        main.prepare_backup(&dir.0.join("backup")),
+        Err(CoreError::BackupMismatch(_))
+    ));
+    // Same first take (a backup made before the link existed): accepted.
+    main.save_session(&s).unwrap();
+    assert_eq!(
+        main.prepare_backup(&dir.0.join("backup")).unwrap().min_take,
+        2
+    );
+    // The backup cannot be the recording folder itself or inside it.
+    assert!(matches!(
+        main.prepare_backup(main.root()),
+        Err(CoreError::BackupInsideRecording(_))
+    ));
+    assert!(matches!(
+        main.prepare_backup(&main.root().join("Audio")),
+        Err(CoreError::BackupInsideRecording(_))
+    ));
+}

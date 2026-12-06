@@ -160,6 +160,22 @@ pub struct Session {
     /// play-track media (FR-31, v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_folder: Option<ShowFolder>,
+    /// The other copy of a recording made with a backup folder (FR-32,
+    /// v0.4). Information only: neither copy needs the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupLink>,
+}
+
+/// Where the other copy of a recording is (FR-32): `path` in the main copy,
+/// `of` in the backup copy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupLink {
+    /// In the main copy: the backup copy's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// In the backup copy: the main copy's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<PathBuf>,
 }
 
 /// The folder of the `.osmt` used for a recording (session v2): segment
@@ -243,6 +259,7 @@ impl Session {
             active_take: None,
             markers: Vec::new(),
             show_folder: None,
+            backup: None,
         }
     }
 
