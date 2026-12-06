@@ -62,6 +62,29 @@ pub const YAMAHA_PALETTE: [(&str, &str); 11] = [
     ("white", "light gray"),
 ];
 
+/// Allen & Heath dLive / Avantis channel colour values 0–7: off, red,
+/// green, yellow, blue, purple, light blue, white.
+pub const AH_PALETTE: [Option<&str>; 8] = [
+    None,
+    Some("red"),
+    Some("green"),
+    Some("yellow"),
+    Some("blue"),
+    Some("purple"),
+    Some("cyan"),
+    Some("light gray"),
+];
+
+/// Preset color for an Allen & Heath colour value (0–7), or `None` for off
+/// or an unknown value.
+pub fn ah_color(value: u8) -> Option<String> {
+    AH_PALETTE
+        .get(usize::from(value))
+        .copied()
+        .flatten()
+        .and_then(preset)
+}
+
 /// Preset color for an X32/M32 color value (0–15), or `None` for off or an
 /// unknown value.
 pub fn x32_color(value: i32) -> Option<String> {
@@ -114,6 +137,9 @@ mod tests {
             let c = wing_color(v).unwrap_or_default();
             assert!(PRESET_COLORS.contains(&c.as_str()), "wing {v}");
         }
+        for v in 1..8 {
+            assert!(ah_color(v).is_some(), "a&h {v}");
+        }
         for (name, _) in YAMAHA_PALETTE {
             assert!(yamaha_color(name).is_some(), "yamaha {name}");
         }
@@ -130,6 +156,8 @@ mod tests {
         assert_eq!(yamaha_color("Off"), None);
         assert_eq!(yamaha_color(""), None);
         assert_eq!(yamaha_color("Chartreuse"), None);
+        assert_eq!(ah_color(0), None);
+        assert_eq!(ah_color(8), None);
     }
 
     #[test]
@@ -144,5 +172,7 @@ mod tests {
         assert_eq!(yamaha_color("SKYBLUE"), named("cyan"));
         assert_eq!(yamaha_color("Sky Blue"), named("cyan"));
         assert_eq!(yamaha_color("\"Yellow\""), named("yellow"));
+        assert_eq!(ah_color(6), named("cyan"), "light blue");
+        assert_eq!(ah_color(7), named("light gray"), "white");
     }
 }

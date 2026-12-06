@@ -16,6 +16,11 @@
 //! - Yamaha: no subscription is needed; a recall arrives as `NOTIFY
 //!   sscurrent_ex <book> <number>` (or `sscurrentt_ex`), the name from
 //!   `ssinfo_ex` / `ssinfot_ex`; `devstatus runmode` is the heartbeat.
+//! - Allen & Heath dLive / Avantis (v0.4): no subscription is needed; a
+//!   recall arrives as a bank select and program change on the base MIDI
+//!   channel (scene = bank × 128 + program + 1, no name, so markers are
+//!   named *Scene N*); Get Channel Name for input 1 is the heartbeat, sent
+//!   every 1.5 × [`WatchTiming::heartbeat`] (3 s by default).
 //!
 //! The scene loaded when the connection is made is not reported, and the
 //! same scene reported again within [`WatchTiming::repeat`] counts once.
@@ -27,9 +32,10 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use osmt_core::ConsoleKind;
+use osmt_core::{ConsoleKind, ConsoleSettings};
 use rosc::OscMessage;
 
+use crate::allen_heath::{parse_reply, AhLink, AhQuery, AhReply, Midi, SceneTracker};
 use crate::osc::{int_arg, messages, query_bytes, string_arg, udp_to};
 use crate::read::resolve_address;
 use crate::yamaha::{match_reply, parse_scene_notify, Reply};
@@ -107,20 +113,31 @@ pub struct SceneWatch {
 }
 
 impl SceneWatch {
-    /// Starts watching the console at `address`. `on_event` is called on
-    /// the watch's thread.
+    /// Starts watching the console at `address` (an Allen & Heath console
+    /// on its default MIDI channel; see [`watch_console`](Self::watch_console)).
+    /// `on_event` is called on the watch's thread.
     pub fn start(
         kind: ConsoleKind,
         address: &str,
         timing: WatchTiming,
         on_event: impl FnMut(WatchEvent) + Send + 'static,
     ) -> Result<Self, ConsoleError> {
+        Self::watch_console(&ConsoleSettings::new(kind, address), timing, on_event)
+    }
+
+    /// [`start`](Self::start) for the console in `console`: its kind,
+    /// address and (Allen & Heath) base MIDI channel.
+    pub fn watch_console(
+        console: &ConsoleSettings,
+        timing: WatchTiming,
+        on_event: impl FnMut(WatchEvent) + Send + 'static,
+    ) -> Result<Self, ConsoleError> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
-        let address = address.to_owned();
+        let console = console.clone();
         let thread = std::thread::Builder::new()
             .name("osmt-console-watch".into())
-            .spawn(move || run(kind, &address, timing, flag, Box::new(on_event)))?;
+            .spawn(move || run(&console, timing, flag, Box::new(on_event)))?;
         Ok(SceneWatch {
             stop,
             thread: Some(thread),
@@ -211,8 +228,7 @@ impl Emitter {
 }
 
 fn run(
-    kind: ConsoleKind,
-    address: &str,
+    console: &ConsoleSettings,
     t: WatchTiming,
     flag: Arc<AtomicBool>,
     emit: Box<dyn FnMut(WatchEvent) + Send>,
@@ -226,6 +242,7 @@ fn run(
         last: None,
         repeat: t.repeat,
     };
+    let (kind, address) = (console.kind, console.address.as_str());
     while !stop.load(Ordering::Relaxed) {
         let r = resolve_address(kind, address)
             .map_err(|e| e.to_string())
@@ -233,6 +250,9 @@ fn run(
                 ConsoleKind::X32 => x32_session(addr, &t, stop, &mut out),
                 ConsoleKind::Wing => wing_session(addr, &t, stop, &mut out),
                 ConsoleKind::Yamaha => yamaha_session(addr, &t, stop, &mut out),
+                ConsoleKind::DLive | ConsoleKind::Avantis => {
+                    ah_session(addr, console.midi_channel(), &t, stop, &mut out)
+                }
             });
         match r {
             Ok(()) => return, // stopped
@@ -620,6 +640,75 @@ fn yamaha_session(
                     out.recalled(scene, name);
                 }
             }
+        }
+    }
+    Ok(())
+}
+
+// --------------------------------------------------------- Allen & Heath
+
+fn ah_session(
+    addr: SocketAddr,
+    midi_channel: u8,
+    t: &WatchTiming,
+    stop: &AtomicBool,
+    out: &mut Emitter,
+) -> Result<(), String> {
+    let mut link = AhLink::open(addr, midi_channel, t.lost_after).map_err(|e| match e {
+        ConsoleError::NoReply(_) => "the console does not answer".to_owned(),
+        e => e.to_string(),
+    })?;
+    let heartbeat = t.heartbeat * 3 / 2;
+    let beat = AhQuery::ChannelName(1);
+    let answers_beat = |m: &Midi, ch: u8| match m {
+        Midi::SysEx(s) => matches!(parse_reply(s, ch), Some(AhReply::Name(1, _))),
+        Midi::Channel(..) => false,
+    };
+    // First contact: the console answers the heartbeat query.
+    let start = Instant::now();
+    let mut last_beat = start;
+    link.send(beat).map_err(|e| e.to_string())?;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if start.elapsed() >= t.lost_after {
+            return Err(format!(
+                "the console does not answer on MIDI channel {midi_channel}"
+            ));
+        }
+        if last_beat.elapsed() >= heartbeat {
+            last_beat = Instant::now();
+            link.send(beat).map_err(|e| e.to_string())?;
+        }
+        if let Some(m) = link.next(POLL).map_err(|e| e.to_string())? {
+            if answers_beat(&m, link.midi_channel()) {
+                break;
+            }
+        }
+    }
+    out.connected(None);
+    let mut scenes = SceneTracker::new(midi_channel);
+    let mut last_heard = Instant::now();
+    last_beat = last_heard;
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now.duration_since(last_heard) >= t.lost_after {
+            return Err(format!(
+                "no reply for {} s",
+                t.lost_after.as_secs_f32().round()
+            ));
+        }
+        if now.duration_since(last_beat) >= heartbeat {
+            last_beat = now;
+            link.send(beat).map_err(|e| e.to_string())?;
+        }
+        let Some(m) = link.next(POLL).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        last_heard = Instant::now();
+        if let Some(scene) = scenes.feed(&m) {
+            out.recalled(scene.to_string(), String::new());
         }
     }
     Ok(())

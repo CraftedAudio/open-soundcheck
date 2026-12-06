@@ -1,6 +1,6 @@
 [package]
 name = "osmt-console"
-description = "Open Soundcheck MT: console channel names from CSV, X32/M32, Wing and Yamaha consoles (FR-28)"
+description = "Open Soundcheck MT: console channel names from CSV, X32/M32, Wing, Yamaha and Allen & Heath consoles (FR-28)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

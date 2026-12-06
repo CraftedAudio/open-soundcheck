@@ -402,3 +402,201 @@ impl Drop for YamahaSim {
         }
     }
 }
+
+// ------------------------------------------------------- Allen & Heath
+
+const AH_HEADER: [u8; 8] = [0xF0, 0x00, 0x00, 0x1A, 0x50, 0x10, 0x01, 0x00];
+
+/// What a simulated Allen & Heath console knows and does.
+#[derive(Clone)]
+pub struct AhOptions {
+    /// Base MIDI channel (1–12); queries on other channels get no answer.
+    pub midi_channel: u8,
+    /// Input channel names and colour values (0–7), from input 1.
+    pub channels: Vec<(&'static str, u8)>,
+    /// Answer Get Channel Colour.
+    pub colours: bool,
+    /// Send unrelated MIDI (fader NRPNs with running status, a clock byte)
+    /// before each reply.
+    pub noise: bool,
+    /// Receive but never answer.
+    pub silent: bool,
+}
+
+impl Default for AhOptions {
+    fn default() -> Self {
+        AhOptions {
+            midi_channel: 1,
+            channels: Vec::new(),
+            colours: true,
+            noise: false,
+            silent: false,
+        }
+    }
+}
+
+/// A console that answers A&H MIDI over TCP queries.
+pub struct AhSim {
+    pub addr: SocketAddr,
+    log: Log<u8>,
+    opts: Arc<Mutex<AhOptions>>,
+    conn: Arc<Mutex<Option<TcpStream>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AhSim {
+    pub fn start(opts: AhOptions) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let log: Log<u8> = Arc::default();
+        let opts = Arc::new(Mutex::new(opts));
+        let conn: Arc<Mutex<Option<TcpStream>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (log2, opts2, conn2, stop2) = (log.clone(), opts.clone(), conn.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((s, _)) => {
+                        *conn2.lock().unwrap() = s.try_clone().ok();
+                        serve_ah(s, &opts2, &log2, &stop2);
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+        });
+        AhSim {
+            addr,
+            log,
+            opts,
+            conn,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Every byte received so far.
+    pub fn received(&self) -> Vec<u8> {
+        self.log.lock().unwrap().clone()
+    }
+
+    /// Sends raw MIDI to the connected client.
+    pub fn send(&self, bytes: &[u8]) {
+        if let Some(c) = self.conn.lock().unwrap().as_mut() {
+            let _ = c.write_all(bytes);
+        }
+    }
+
+    /// Recalls scene `scene` (1-based) the way the console announces it:
+    /// bank select, then program change, on the base MIDI channel.
+    pub fn recall(&self, scene: u32) {
+        let n = self.opts.lock().unwrap().midi_channel - 1;
+        let (bank, prog) = ((scene - 1) / 128, (scene - 1) % 128);
+        self.send(&[0xB0 | n, 0x00, bank as u8, 0xC0 | n, prog as u8]);
+    }
+
+    /// Closes the client's connection.
+    pub fn drop_connection(&self) {
+        if let Some(c) = self.conn.lock().unwrap().take() {
+            let _ = c.shutdown(Shutdown::Both);
+        }
+    }
+
+    /// Stops or resumes answering.
+    pub fn set_silent(&self, silent: bool) {
+        self.opts.lock().unwrap().silent = silent;
+    }
+}
+
+/// Splits received bytes into SysEx messages (`F0 … F7`); anything outside
+/// one is returned as its own one-byte "message", so it fails any check.
+pub fn ah_messages(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut cur: Option<Vec<u8>> = None;
+    for &b in bytes {
+        match (&mut cur, b) {
+            (None, 0xF0) => cur = Some(vec![b]),
+            (None, _) => out.push(vec![b]),
+            (Some(m), 0xF7) => {
+                m.push(b);
+                out.extend(cur.take());
+            }
+            (Some(m), _) => m.push(b),
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+fn serve_ah(stream: TcpStream, o: &Mutex<AhOptions>, log: &Log<u8>, stop: &AtomicBool) {
+    use std::io::Read;
+    stream.set_nonblocking(false).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(20)))
+        .unwrap();
+    let mut w = stream.try_clone().unwrap();
+    let mut r = stream;
+    let mut buf = [0u8; 1024];
+    let mut pending: Vec<u8> = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        let n = match r.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                continue
+            }
+            Err(_) => return,
+        };
+        log.lock().unwrap().extend_from_slice(&buf[..n]);
+        pending.extend_from_slice(&buf[..n]);
+        // Answer each complete query.
+        while let Some(end) = pending.iter().position(|&b| b == 0xF7) {
+            let msg: Vec<u8> = pending.drain(..=end).collect();
+            let o = o.lock().unwrap().clone();
+            if o.silent {
+                continue;
+            }
+            let Some(reply) = ah_answer(&msg, &o) else {
+                continue;
+            };
+            let mut out = Vec::new();
+            if o.noise {
+                let n = o.midi_channel - 1;
+                // NRPN fader move with running status, a clock in between.
+                out.extend([0xB0 | n, 0x63, 0x20, 0xF8, 0x62, 0x17, 0x06, 0x40]);
+            }
+            out.extend(reply);
+            if w.write_all(&out).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+fn ah_answer(msg: &[u8], o: &AhOptions) -> Option<Vec<u8>> {
+    let rest = msg.strip_prefix(&AH_HEADER)?;
+    let [n, code, ch, 0xF7] = *rest else {
+        return None;
+    };
+    if n != o.midi_channel - 1 {
+        return None;
+    }
+    let (name, col) = o.channels.get(usize::from(ch)).copied().unwrap_or(("", 0));
+    let mut v = AH_HEADER.to_vec();
+    match code {
+        0x01 => {
+            v.extend([n, 0x02, ch]);
+            v.extend(name.bytes());
+        }
+        0x04 if o.colours => v.extend([n, 0x05, ch, col]),
+        _ => return None,
+    }
+    v.push(0xF7);
+    Some(v)
+}

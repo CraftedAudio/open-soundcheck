@@ -4,9 +4,10 @@
 //!
 //! - [`parse_channel_list`]: a CSV file or pasted table (`channel,name[,color]`).
 //! - [`read_channels`]: a one-way read from a Behringer X32/M32 or Wing (OSC
-//!   over UDP) or a Yamaha TF, QL, CL, DM3 or DM7 (text protocol over TCP).
-//!   The clients only ever send the queries on their fixed lists
-//!   ([`X32Query`], [`WingQuery`], [`YamahaQuery`]); none of them can change
+//!   over UDP), a Yamaha TF, QL, CL, DM3 or DM7 (text protocol over TCP) or
+//!   an Allen & Heath dLive or Avantis (MIDI over TCP, v0.4). The clients
+//!   only ever send the queries on their fixed lists ([`X32Query`],
+//!   [`WingQuery`], [`YamahaQuery`], [`AhQuery`]); none of them can change
 //!   the console.
 //! - [`SceneWatch`]: a background connection that reports scene recalls
 //!   and reconnects when the console drops off (FR-28, Milestone 16).
@@ -17,6 +18,7 @@
 //!
 //! This crate has no audio, GUI or engine dependencies.
 
+mod allen_heath;
 pub mod colors;
 mod csv;
 mod error;
@@ -26,15 +28,16 @@ mod read;
 mod watch;
 mod yamaha;
 
+pub use allen_heath::{ah_channel_count, AhQuery, AVANTIS_CHANNELS, DLIVE_CHANNELS};
 pub use csv::{parse_channel_list, CsvProblem, CsvResult};
 pub use error::ConsoleError;
 pub use import::{ImportOptions, ImportPlan, ImportRow, Mapping};
 pub use osc::{WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS, X32_SCENES};
-pub use read::{read_channels, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
+pub use read::{read_channels, read_console, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
 pub use watch::{scene_marker_name, SceneWatch, WatchEvent, WatchTiming};
 pub use yamaha::{yamaha_channel_limit, SceneBook, SceneNumber, YamahaQuery, YAMAHA_MAX_CHANNELS};
 
-pub use osmt_core::{ConsoleKind, ConsoleSettings};
+pub use osmt_core::{ConsoleKind, ConsoleSettings, MIDI_CHANNELS};
 
 /// One console input channel: its number, name and color.
 #[derive(Debug, Clone, PartialEq, Eq)]

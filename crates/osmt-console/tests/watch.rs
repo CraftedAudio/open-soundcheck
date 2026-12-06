@@ -14,9 +14,10 @@ use std::net::TcpListener;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-use common::{OscSim, YamahaOptions, YamahaSim};
+use common::{ah_messages, AhOptions, AhSim, OscSim, YamahaOptions, YamahaSim};
 use osmt_console::{
-    ConsoleKind, SceneWatch, WatchEvent, WatchTiming, WingQuery, X32Query, YamahaQuery,
+    AhQuery, ConsoleKind, ConsoleSettings, SceneWatch, WatchEvent, WatchTiming, WingQuery,
+    X32Query, YamahaQuery,
 };
 
 const FAST: WatchTiming = WatchTiming {
@@ -207,4 +208,82 @@ fn unreachable_console_is_reported_once_and_stops_promptly() {
     }
     let (_w, rx) = watch(ConsoleKind::X32, "");
     assert_lost(next(&rx));
+}
+
+fn watch_ah(kind: ConsoleKind, addr: &str, midi_channel: u8) -> (SceneWatch, Receiver<WatchEvent>) {
+    let (tx, rx) = channel();
+    let console = ConsoleSettings {
+        midi_channel: Some(midi_channel),
+        ..ConsoleSettings::new(kind, addr)
+    };
+    let w = SceneWatch::watch_console(&console, FAST, move |e| {
+        let _ = tx.send(e);
+    })
+    .unwrap();
+    (w, rx)
+}
+
+#[test]
+fn ah_scene_recalls_from_all_four_banks() {
+    let sim = AhSim::start(AhOptions {
+        midi_channel: 12,
+        noise: true,
+        ..Default::default()
+    });
+    let (w, rx) = watch_ah(ConsoleKind::Avantis, &sim.addr.to_string(), 12);
+    assert_eq!(next(&rx), WatchEvent::Connected { model: None });
+    for scene in [1, 129, 300, 500] {
+        sim.recall(scene);
+        assert_eq!(next(&rx), recall(&scene.to_string(), ""), "scene {scene}");
+    }
+    // Running status: a second program change without its status byte.
+    sim.send(&[0xBB, 0x00, 0x00, 0xCB, 0x09, 0x0A]);
+    assert_eq!(next(&rx), recall("10", ""));
+    assert_eq!(next(&rx), recall("11", ""));
+    // Another MIDI channel, and other messages on ours, are not recalls.
+    sim.send(&[
+        0xB0, 0x00, 0x00, 0xC0, 0x01, 0x9B, 0x10, 0x7F, 0xBB, 0x07, 0x40,
+    ]);
+    assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+
+    std::thread::sleep(Duration::from_millis(200));
+    w.stop();
+    let msgs = ah_messages(&sim.received());
+    assert!(msgs.len() >= 3, "heartbeats: {}", msgs.len());
+    for m in msgs {
+        assert_eq!(
+            AhQuery::parse(&m),
+            Some((12, AhQuery::ChannelName(1))),
+            "{m:02X?}: the watch sends only the heartbeat query"
+        );
+    }
+}
+
+#[test]
+fn ah_console_dropped_silent_and_back() {
+    let sim = AhSim::start(AhOptions::default());
+    let (_w, rx) = watch_ah(ConsoleKind::DLive, &sim.addr.to_string(), 1);
+    assert_connected(next(&rx));
+    sim.drop_connection();
+    assert_lost(next(&rx));
+    assert_connected(next(&rx));
+    sim.set_silent(true);
+    assert_lost(next(&rx));
+    sim.set_silent(false);
+    assert_connected(next(&rx));
+    sim.recall(7);
+    assert_eq!(next(&rx), recall("7", ""));
+}
+
+#[test]
+fn ah_console_on_another_midi_channel_is_reported() {
+    let sim = AhSim::start(AhOptions {
+        midi_channel: 2,
+        ..Default::default()
+    });
+    let (_w, rx) = watch_ah(ConsoleKind::DLive, &sim.addr.to_string(), 1);
+    match next(&rx) {
+        WatchEvent::Lost { reason } => assert!(reason.contains("MIDI channel 1"), "{reason}"),
+        e => panic!("{e:?}"),
+    }
 }

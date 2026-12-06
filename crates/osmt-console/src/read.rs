@@ -5,9 +5,9 @@
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
-use osmt_core::ConsoleKind;
+use osmt_core::{ConsoleKind, ConsoleSettings};
 
-use crate::{osc, yamaha, ConsoleChannel, ConsoleError};
+use crate::{allen_heath, osc, yamaha, ConsoleChannel, ConsoleError};
 
 /// How long to wait for each reply by default.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis(1500);
@@ -42,23 +42,38 @@ pub fn resolve_address(kind: ConsoleKind, address: &str) -> Result<SocketAddr, C
         .ok_or_else(|| ConsoleError::Address(address.to_owned()))
 }
 
-/// Reads every input channel's name and color from the console at `address`.
-/// Blocking: run it on a background thread. `timeout` is the wait for each
-/// reply. `progress(done, total)` is called as channels arrive; returning
-/// `false` cancels the read. Only the queries on the console's fixed list
-/// are sent.
+/// Reads every input channel's name and color from the console at `address`
+/// (an Allen & Heath console on its default MIDI channel; see
+/// [`read_console`]). Blocking: run it on a background thread. `timeout`
+/// is the wait for each reply. `progress(done, total)` is called as
+/// channels arrive; returning `false` cancels the read. Only the queries on
+/// the console's fixed list are sent.
 pub fn read_channels(
     kind: ConsoleKind,
     address: &str,
     timeout: Duration,
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<ConsoleRead, ConsoleError> {
-    let addr = resolve_address(kind, address)?;
+    read_console(&ConsoleSettings::new(kind, address), timeout, progress)
+}
+
+/// [`read_channels`] for the console in `console`: its kind, address and
+/// (Allen & Heath) base MIDI channel.
+pub fn read_console(
+    console: &ConsoleSettings,
+    timeout: Duration,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<ConsoleRead, ConsoleError> {
+    let kind = console.kind;
+    let addr = resolve_address(kind, &console.address)?;
     tracing::info!("reading channel names from {} at {addr}", kind.label());
     match kind {
         ConsoleKind::X32 => osc::read_x32(addr, timeout, progress),
         ConsoleKind::Wing => osc::read_wing(addr, timeout, progress),
         ConsoleKind::Yamaha => yamaha::read_yamaha(addr, timeout, progress),
+        ConsoleKind::DLive | ConsoleKind::Avantis => {
+            allen_heath::read_allen_heath(kind, console.midi_channel(), addr, timeout, progress)
+        }
     }
 }
 
@@ -74,6 +89,8 @@ mod tests {
         assert_eq!(a, "10.0.0.2:5000".parse().ok());
         let a = resolve_address(ConsoleKind::Wing, "::1").ok();
         assert_eq!(a, "[::1]:2223".parse().ok());
+        let a = resolve_address(ConsoleKind::DLive, "10.0.0.9").ok();
+        assert_eq!(a, "10.0.0.9:51325".parse().ok());
         assert!(resolve_address(ConsoleKind::Wing, "").is_err());
         assert!(resolve_address(ConsoleKind::Wing, "1.2.3.4:notaport").is_err());
     }

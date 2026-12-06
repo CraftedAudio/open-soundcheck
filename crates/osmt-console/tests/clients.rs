@@ -11,9 +11,10 @@ use std::collections::HashSet;
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
-use common::{OscSim, YamahaOptions, YamahaSim};
+use common::{ah_messages, AhOptions, AhSim, OscSim, YamahaOptions, YamahaSim};
 use osmt_console::{
-    colors, read_channels, ConsoleError, ConsoleKind, ConsoleRead, WingQuery, X32Query, YamahaQuery,
+    colors, read_channels, read_console, AhQuery, ConsoleError, ConsoleKind, ConsoleRead,
+    ConsoleSettings, WingQuery, X32Query, YamahaQuery,
 };
 use osmt_core::preset_color;
 
@@ -215,4 +216,113 @@ fn progress_can_cancel() {
     assert_eq!(calls, [(0, 40), (1, 40), (2, 40), (3, 40)]);
     // Name and color for channels 1–3 only.
     assert_eq!(sim.received().len(), 6);
+}
+
+fn read_ah(
+    kind: ConsoleKind,
+    addr: std::net::SocketAddr,
+    midi_channel: Option<u8>,
+) -> Result<ConsoleRead, ConsoleError> {
+    let console = ConsoleSettings {
+        midi_channel,
+        ..ConsoleSettings::new(kind, &addr.to_string())
+    };
+    read_console(&console, TIMEOUT, &mut |_, _| true)
+}
+
+/// Every byte the client sent was part of a Get Channel Name or Get
+/// Channel Colour on `midi_channel`; returns the queries.
+fn assert_only_ah_queries(sim: &AhSim, midi_channel: u8) -> Vec<AhQuery> {
+    let got = ah_messages(&sim.received());
+    assert!(!got.is_empty());
+    got.iter()
+        .map(|m| match AhQuery::parse(m) {
+            Some((c, q)) if c == midi_channel => q,
+            _ => panic!("{m:02X?} is not an allowed query on MIDI channel {midi_channel}"),
+        })
+        .collect()
+}
+
+#[test]
+fn dlive_names_and_colours() {
+    let sim = AhSim::start(AhOptions {
+        channels: vec![
+            ("Kick In ", 1),
+            ("Snare", 4),
+            ("", 0),
+            ("Vox", 6),
+            ("Keys", 7),
+        ],
+        noise: true,
+        ..Default::default()
+    });
+    let r = read_ah(ConsoleKind::DLive, sim.addr, None).unwrap();
+    assert_eq!(r.model, None, "the protocol does not report a model");
+    assert_eq!(r.channels.len(), 128);
+    let c = &r.channels;
+    assert_eq!((c[0].channel, c[0].name.as_str()), (1, "Kick In"));
+    assert_eq!(c[0].color, preset("red"));
+    assert_eq!(c[1].color, preset("blue"));
+    assert_eq!((c[2].name.as_str(), c[2].color.as_ref()), ("", None));
+    assert_eq!(c[3].color, preset("cyan"), "light blue");
+    assert_eq!(c[4].color, preset("light gray"), "white");
+    assert_eq!(c[127].channel, 128);
+    let qs = assert_only_ah_queries(&sim, 1);
+    assert_eq!(qs.len(), 256, "one name and one colour query per input");
+    assert_eq!(qs[0], AhQuery::ChannelName(1));
+    assert_eq!(qs[255], AhQuery::ChannelColour(128));
+}
+
+#[test]
+fn avantis_uses_its_midi_channel() {
+    let sim = AhSim::start(AhOptions {
+        midi_channel: 12,
+        channels: vec![("Gtr", 3)],
+        ..Default::default()
+    });
+    // Avantis defaults to MIDI channel 12.
+    let r = read_ah(ConsoleKind::Avantis, sim.addr, None).unwrap();
+    assert_eq!(r.channels.len(), 64);
+    assert_eq!(r.channels[0].name, "Gtr");
+    assert_eq!(r.channels[0].color, preset("yellow"));
+    assert_only_ah_queries(&sim, 12);
+
+    // On the wrong channel the console stays quiet: the error says which
+    // channel was used.
+    let e = read_ah(ConsoleKind::Avantis, sim.addr, Some(3)).unwrap_err();
+    assert!(matches!(e, ConsoleError::NoReply(_)), "{e:?}");
+    assert!(e.to_string().contains("MIDI channel 3"), "{e}");
+}
+
+#[test]
+fn ah_console_without_colour_answers_is_asked_once() {
+    let sim = AhSim::start(AhOptions {
+        channels: vec![("A", 1), ("B", 2)],
+        colours: false,
+        ..Default::default()
+    });
+    let r = read_ah(ConsoleKind::Avantis, sim.addr, Some(1)).unwrap();
+    assert_eq!(r.channels.len(), 64);
+    assert_eq!(r.channels[1].name, "B");
+    assert!(r.channels.iter().all(|c| c.color.is_none()));
+    let qs = assert_only_ah_queries(&sim, 1);
+    let colours = qs
+        .iter()
+        .filter(|q| matches!(q, AhQuery::ChannelColour(_)))
+        .count();
+    assert_eq!(colours, 1);
+}
+
+#[test]
+fn silent_ah_console_times_out() {
+    let sim = AhSim::start(AhOptions {
+        silent: true,
+        ..Default::default()
+    });
+    let console = ConsoleSettings::new(ConsoleKind::DLive, &sim.addr.to_string());
+    let t = Instant::now();
+    let e = read_console(&console, Duration::from_millis(100), &mut |_, _| true);
+    assert!(matches!(e, Err(ConsoleError::NoReply(_))), "{e:?}");
+    assert!(t.elapsed() < Duration::from_secs(2));
+    assert_eq!(assert_only_ah_queries(&sim, 1), [AhQuery::ChannelName(1)]);
 }
