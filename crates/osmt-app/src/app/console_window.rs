@@ -275,13 +275,16 @@ impl OsmtApp {
                 }
                 ui.end_row();
             });
-        ui.label(
-            RichText::new(format!(
+        let status = match s.kind {
+            // Confirmed by the maintainer on a TF5, 2026-12-05.
+            ConsoleKind::Yamaha => "Yamaha: names and colors confirmed on a TF. QL, CL,                  DM3, DM7 and scene recalls are experimental until confirmed on a real console."
+                .to_owned(),
+            k => format!(
                 "{}: experimental until confirmed on a real console.",
-                s.kind.label()
-            ))
-            .color(WARN),
-        );
+                k.label()
+            ),
+        };
+        ui.label(RichText::new(status).color(WARN));
         if s.kind == ConsoleKind::Yamaha {
             ui.label(
                 RichText::new("Yamaha: allow external control on the console (port 49280).").weak(),

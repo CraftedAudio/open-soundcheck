@@ -907,8 +907,9 @@ def content():
         "type and its IP address, then <b>Test connection</b>. Supported: Behringer "
         "X32 and Midas M32, Behringer Wing, and Yamaha TF, QL, CL, DM3 and DM7 (allow "
         "external control on the Yamaha). The app only <i>reads</i>: it sends queries and "
-        "never changes anything on the console. Console support is experimental until "
-        "it has been checked on each model.",
+        "never changes anything on the console. Names and colors are confirmed on a "
+        "Yamaha TF; the other consoles are experimental until they have been checked "
+        "on each model.",
         "<b>CSV or paste</b>: one row per channel, <i>channel,name,color</i> (color is "
         "optional), separated by commas, semicolons or tabs, as most consoles and "
         "spreadsheets export. A first row of headings is skipped; rows that cannot be "
@@ -939,7 +940,7 @@ def content():
         "When not recording, a recall is only noted in the log.",
         "Like the name import, the app only listens and asks: it never changes "
         "anything on the console. Works with X32/M32, Wing and Yamaha TF, QL, CL, DM3 "
-        "and DM7 (experimental until checked on each).",
+        "and DM7 (experimental until checked on each; not yet confirmed on the TF either).",
         "A scene recall at a song start counts as the start of that song for "
         "auto-markers.",
     ])
