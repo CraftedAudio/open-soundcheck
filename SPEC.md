@@ -487,7 +487,7 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
 
 **v0.2 (released 2026-12-04):** OSC and phone remote (FR-17, "Remote control"; milestones 10 to 13). (The original v0.2 goals, selection and export, shipped in v0.1.)
 
-**v0.3:** auto-markers, console channel names and scene recalls, setlist and pacing, click and tap tempo, play tracks (FR-27 to FR-31; milestones 14 to 20).
+**v0.3 (released 2026-12-05):** auto-markers, console channel names and scene recalls, setlist and pacing, click and tap tempo, play tracks (FR-27 to FR-31; milestones 14 to 20).
 
 **Not yet planned:** redundant recording to a second drive, per-track playback gain trims, recording what play tracks send, MIDI program changes as a marker source, console channel-name import from DiGiCo and Allen & Heath (other than CSV).
 
