@@ -128,8 +128,10 @@ pub struct ShowConfig {
     /// Auto-marker settings (FR-27, v2); `None` means the defaults (off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_markers: Option<AutoMarkerSettings>,
-    /// The console channel names are read from (FR-28, v2).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The console channel names are read from (FR-28, v2). Written as
+    /// `console`, or as `allen_heath` for dLive and Avantis (v0.4), which
+    /// version 0.3 ignores rather than refusing the show.
+    #[serde(flatten, with = "crate::console::wire")]
     pub console: Option<ConsoleSettings>,
     /// The setlist (FR-29, v2).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -570,7 +572,7 @@ impl ShowConfig {
             a.repair();
         }
         if let Some(c) = &mut self.console {
-            c.address = c.address.trim().to_owned();
+            c.repair();
         }
         if let Some(s) = &mut self.setlist {
             s.repair();

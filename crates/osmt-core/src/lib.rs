@@ -35,7 +35,7 @@ mod show;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
 pub use click::{ClickSettings, ClickSound, Tempo};
-pub use console::{ConsoleKind, ConsoleSettings};
+pub use console::{ConsoleKind, ConsoleSettings, MIDI_CHANNELS};
 pub use error::{CoreError, Result};
 pub use export::{
     export_bext_description, export_file_name, numbered_export_name, ExportDir, ExportSection,

@@ -520,6 +520,7 @@ fn v2_auto_markers_and_marker_sources_round_trip() {
             kind: ConsoleKind::X32,
             address: "192.168.1.50".into(),
             markers_on_scene_recall: false,
+            midi_channel: None,
         })
     );
     let a: Value = serde_json::from_str(show_json).unwrap();
@@ -552,6 +553,60 @@ fn v2_auto_markers_and_marker_sources_round_trip() {
     let a: Value = serde_json::from_str(&session_json).unwrap();
     let b: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
     assert_eq!(a, b);
+}
+
+#[test]
+fn allen_heath_consoles_are_written_where_version_0_3_ignores_them() {
+    let mut show = ShowConfig::new("A&H", 4).unwrap();
+    show.console = Some(ConsoleSettings::new(ConsoleKind::Avantis, "10.0.0.9"));
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    // 0.3 refuses unknown `console.kind` values; it ignores unknown keys.
+    assert!(v.get("console").is_none(), "{v}");
+    assert_eq!(
+        v["allen_heath"],
+        json!({ "kind": "avantis", "address": "10.0.0.9",
+                            "markers_on_scene_recall": false, "midi_channel": 12 })
+    );
+    let back = ShowConfig::from_json(&show.to_json().unwrap()).unwrap();
+    assert_eq!(back.console.as_ref().map(|c| c.midi_channel()), Some(12));
+    assert_eq!(
+        back.console.as_ref().map(|c| c.kind),
+        Some(ConsoleKind::Avantis)
+    );
+
+    // The session's show snapshot is written the same way.
+    let session = Session::new(show.clone(), None);
+    let v: Value = serde_json::from_str(&session.to_json().unwrap()).unwrap();
+    assert!(v["show"].get("console").is_none());
+    assert_eq!(v["show"]["allen_heath"]["kind"], "avantis");
+
+    // Older kinds stay under `console`, without a MIDI channel.
+    let mut x32 = ShowConfig::new("Yamaha", 2).unwrap();
+    x32.console = Some(ConsoleSettings {
+        midi_channel: Some(5),
+        ..ConsoleSettings::new(ConsoleKind::Yamaha, "10.0.0.2")
+    });
+    let v: Value = serde_json::from_str(&x32.to_json().unwrap()).unwrap();
+    assert!(v.get("allen_heath").is_none());
+    assert_eq!(
+        v["console"],
+        json!({ "kind": "yamaha", "address": "10.0.0.2",
+                            "markers_on_scene_recall": false })
+    );
+
+    // `console` with an A&H kind (written by hand) loads too; a MIDI
+    // channel out of range falls back to the default.
+    let mut v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    let ah = v.as_object_mut().unwrap().remove("allen_heath").unwrap();
+    v["console"] = ah;
+    v["console"]["kind"] = "dlive".into();
+    v["console"]["midi_channel"] = 40.into();
+    let back = ShowConfig::from_json(&v.to_string()).unwrap();
+    let c = back.console.unwrap();
+    assert_eq!(
+        (c.kind, c.midi_channel, c.midi_channel()),
+        (ConsoleKind::DLive, None, 1)
+    );
 }
 
 #[test]
