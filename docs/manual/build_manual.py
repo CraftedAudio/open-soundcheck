@@ -428,7 +428,8 @@ def content():
         "Auto-markers: song starts and ends marked by level, so nobody has to watch the "
         "transport during the show.",
         "Track names and colors from the console (Behringer X32/M32 and Wing, Yamaha TF, "
-        "QL, CL, DM3 and DM7) or from a CSV file, read-only.",
+        "QL, CL, DM3 and DM7, Allen &amp; Heath dLive and Avantis) or from a CSV file, "
+        "read-only.",
         "A meter bridge for the line check, labeled with each track's name and channel.",
         "Select a song (or any range), loop it, and export it as stems: one file per "
         "track, sample-exact, ready for a mix or for the artist.",
@@ -929,11 +930,18 @@ def content():
     s += bullets([
         "<b>The console</b>: set it up once under <i>Options → Console…</i>: the console "
         "type and its IP address, then <b>Test connection</b>. Supported: Behringer "
-        "X32 and Midas M32, Behringer Wing, and Yamaha TF, QL, CL, DM3 and DM7 (allow "
-        "external control on the Yamaha). The app only <i>reads</i>: it sends queries and "
+        "X32 and Midas M32, Behringer Wing, Yamaha TF, QL, CL, DM3 and DM7 (allow "
+        "external control on the Yamaha), and Allen &amp; Heath dLive (firmware 2.0 or "
+        "later; use the MixRack's address) and Avantis (1.10 or later). The app only "
+        "<i>reads</i>: it sends queries and "
         "never changes anything on the console. Names and colors are confirmed on a "
         "Yamaha TF; the other consoles are experimental until they have been checked "
         "on each model.",
+        "<b>Allen &amp; Heath</b>: also set the console's <b>MIDI channel</b> to the base "
+        "channel under <i>Utility → Control → MIDI</i> on the console (factory setting: "
+        "1 on dLive, 12 on Avantis). The app uses the unencrypted port 51325. dLive "
+        "reads inputs 1–128, Avantis 1–64. Allen &amp; Heath SQ is not supported: "
+        "export a CSV from it instead.",
         "<b>CSV or paste</b>: one row per channel, <i>channel,name,color</i> (color is "
         "optional), separated by commas, semicolons or tabs, as most consoles and "
         "spreadsheets export. A first row of headings is skipped; rows that cannot be "
@@ -963,8 +971,11 @@ def content():
         "recording is never affected. Click the item to open the Console window.",
         "When not recording, a recall is only noted in the log.",
         "Like the name import, the app only listens and asks: it never changes "
-        "anything on the console. Works with X32/M32, Wing and Yamaha TF, QL, CL, DM3 "
-        "and DM7 (experimental until checked on each; not yet confirmed on the TF either).",
+        "anything on the console. Works with X32/M32, Wing, Yamaha TF, QL, CL, DM3 "
+        "and DM7, and Allen &amp; Heath dLive and Avantis (experimental until checked on "
+        "each; not yet confirmed on the TF either).",
+        "Allen &amp; Heath consoles do not send scene names, so their markers are named "
+        "<i>Scene N</i> (scenes 1 to 500, from all four banks).",
         "A scene recall at a song start counts as the start of that song for "
         "auto-markers.",
     ])
@@ -1265,6 +1276,7 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 osmt-cli console-watch --kind yamaha --address 192.168.1.60
+osmt-cli console-names --kind avantis --address 192.168.1.70 --midi-channel 12
 osmt-cli media-info "Intro Stem.flac"
 osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
 """))
@@ -1290,8 +1302,11 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "the show. <b>record</b> plays the show's play tracks; <b>play</b> plays them "
         "too.",
         "<b>console-names</b>: reads the channel names and colors from an X32/M32 "
-        "(<i>x32</i>), Wing (<i>wing</i>) or Yamaha (<i>yamaha</i>); <i>--csv</i> writes "
-        "a list for <i>Import names…</i>.",
+        "(<i>x32</i>), Wing (<i>wing</i>), Yamaha (<i>yamaha</i>), dLive (<i>dlive</i>) "
+        "or Avantis (<i>avantis</i>); <i>--csv</i> writes a list for <i>Import "
+        "names…</i>. For Allen &amp; Heath, <i>--midi-channel N</i> sets the console's "
+        "base MIDI channel (default 1 for dLive, 12 for Avantis); console-watch takes "
+        "it too.",
         "<b>meter</b>, <b>record</b> and <b>play</b> take <i>--host</i> and "
         "<i>--device</i>; <i>--host fake</i> needs no hardware. "
         "<i>osmt-cli help &lt;command&gt;</i> lists all options.",
@@ -1335,7 +1350,9 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
          "Nothing is marked until the first silence after Record."],
         ["The console does not answer", "Check the IP address and that the computer is "
          "on the console's network. X32/M32: remote control on, UDP port 10023. Wing: "
-         "UDP port 2223. Yamaha: external control allowed, TCP port 49280. A firewall "
+         "UDP port 2223. Yamaha: external control allowed, TCP port 49280. Allen &amp; "
+         "Heath: TCP port 51325 (dLive: the MixRack's address) and the same MIDI channel "
+         "as on the console. A firewall "
          "may block the replies. If it still fails, export a CSV channel list from the "
          "console and import that."],
         ["<i>Console: lost</i> in the status bar", "The console stopped answering "

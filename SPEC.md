@@ -270,7 +270,7 @@ Playback maps files to tracks by `track_id`, then routes each track to its **cur
 
 Both files carry a required `version`; the loader refuses versions newer than it knows and migrates older ones.
 
-**Version 2 (v0.3).** Both files move to `"version": 2` in v0.3, so v0.1/v0.2 refuse them rather than silently dropping the new settings on save. Version 1 files load and migrate with every new field at its default (no setlist, every track in record mode, auto-markers off, markers with source "manual"). A v1 file is only rewritten as v2 when it is saved. Version 2 is fixed as released in v0.3.0. Later releases may add **optional** fields to version 2 that older versions can ignore (v0.4: `print`, the Allen & Heath console kinds, `backup`); a change that older versions could not read safely needs a new format version.
+**Version 2 (v0.3).** Both files move to `"version": 2` in v0.3, so v0.1/v0.2 refuse them rather than silently dropping the new settings on save. Version 1 files load and migrate with every new field at its default (no setlist, every track in record mode, auto-markers off, markers with source "manual"). A v1 file is only rewritten as v2 when it is saved. Version 2 is fixed as released in v0.3.0. Later releases may add **optional** fields to version 2 that older versions can ignore (v0.4: `print`, `allen_heath` for the Allen & Heath consoles, `backup`); a change that older versions could not read safely needs a new format version.
 
 Show config v2 adds (all optional except where noted):
 
@@ -309,7 +309,8 @@ Show config v2 adds (all optional except where noted):
 - `auto_markers.track_ids`: `null` means all armed tracks.
 - `segments[].file`: relative to the `.osmt` file. `anchor` is either `{ "time_s": … }` (fixed, seconds from the record start) or `{ "song": <song id>, "offset_s": … }` (tied, FR-31). A segment whose track or song no longer exists is kept and shown as unplaced.
 - `auto_start`: whether an auto-marker may start this song's tied segments (FR-31); default false, so only Go and manual, remote or console markers start them.
-- `console.kind`: `"x32"` (also M32), `"wing"` or `"yamaha"` (TF, QL, CL, DM3, DM7); v0.4 adds `"dlive"` and `"avantis"`, with `console.midi_channel` (1–12, the console's base MIDI channel; default 1 for dLive, 12 for Avantis).
+- `console.kind`: `"x32"` (also M32), `"wing"` or `"yamaha"` (TF, QL, CL, DM3, DM7).
+- v0.4: an Allen & Heath console is written as `allen_heath` in place of `console`, with the same fields plus `midi_channel` (1–12, the console's base MIDI channel; default 1 for dLive, 12 for Avantis): `"allen_heath": { "kind": "dlive", "address": "192.168.1.70", "markers_on_scene_recall": false, "midi_channel": 1 }` (`kind` `"dlive"` or `"avantis"`). Version 0.3 refuses `console.kind` values it does not know but ignores unknown keys, so it still opens these shows and the recordings made with them (without a console set). A `console` with an A&H kind is also accepted on load.
 - v0.4: `print` (play tracks; default false, omitted): record what the track sends (FR-33). Version 0.3 ignores it, and drops it if it saves the show.
 
 Session v2 adds to each marker a `source` (`"manual"`, `"remote"`, `"auto"`, `"console"`, `"go"`), an optional `kind` (`"song_start"`, `"song_end"`, absent for plain markers) and an optional `song` (setlist song id), and where the show folder was, for finding play-track media:
