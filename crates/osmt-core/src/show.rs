@@ -82,6 +82,10 @@ pub struct Track {
     /// Play tracks: segments cannot be changed by hand (FR-31).
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
+    /// Play tracks: while recording, what the track sends is written to a
+    /// file in each take (FR-33). Set with [`ShowConfig::set_print`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub print: bool,
 }
 
 impl Track {
@@ -355,6 +359,15 @@ impl ShowConfig {
             .collect()
     }
 
+    /// Play tracks set to print that play on a device with
+    /// `output_channels` outputs (FR-33, FR-22).
+    pub fn printed_tracks(&self, output_channels: u32) -> Vec<&Track> {
+        self.play_tracks(output_channels)
+            .into_iter()
+            .filter(|t| t.print)
+            .collect()
+    }
+
     /// Play tracks that play on a device with `output_channels` outputs
     /// (FR-31, FR-22).
     pub fn play_tracks(&self, output_channels: u32) -> Vec<&Track> {
@@ -389,7 +402,18 @@ impl ShowConfig {
             t.armed = false;
         } else {
             t.locked = false;
+            t.print = false;
         }
+        Ok(())
+    }
+
+    /// Sets whether a play track is printed while recording (FR-33).
+    pub fn set_print(&mut self, id: u32, print: bool) -> Result<()> {
+        let t = self.track_mut(id)?;
+        if !t.is_play() {
+            return Err(CoreError::NotPlayTrack(id));
+        }
+        t.print = print;
         Ok(())
     }
 
@@ -726,6 +750,7 @@ impl ShowConfig {
                 color: None,
                 mode: TrackMode::Record,
                 locked: false,
+                print: false,
             });
         }
     }

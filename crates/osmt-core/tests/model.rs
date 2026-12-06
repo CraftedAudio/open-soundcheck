@@ -896,3 +896,52 @@ fn backup_refuses_a_different_recording_or_its_own_folder() {
         Err(CoreError::BackupInsideRecording(_))
     ));
 }
+
+#[test]
+fn print_is_optional_for_play_tracks_only_and_round_trips() {
+    // A v0.3 show (no `print`) loads and saves unchanged (FR-33).
+    let v03 = r#"{
+  "format": "osmt-show",
+  "version": 2,
+  "name": "MyTour",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [
+    { "id": 1, "name": "Kick In", "channel": 1, "armed": true },
+    { "id": 2, "name": "Click", "channel": 3, "armed": false, "mode": "play" }
+  ]
+}"#;
+    let mut show = ShowConfig::from_json(v03).unwrap();
+    assert!(!show.track(2).unwrap().print);
+    let saved = show.to_json().unwrap();
+    assert!(!saved.contains("print"), "{saved}");
+    let a: Value = serde_json::from_str(v03).unwrap();
+    let b: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(a, b);
+
+    // Only play tracks print.
+    assert!(matches!(
+        show.set_print(1, true),
+        Err(CoreError::NotPlayTrack(1))
+    ));
+    show.set_print(2, true).unwrap();
+    assert_eq!(
+        show.printed_tracks(8)
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>(),
+        [2]
+    );
+    // Unavailable on a 2-output device (FR-22): not printed.
+    assert!(show.printed_tracks(2).is_empty());
+
+    let back = ShowConfig::from_json(&show.to_json().unwrap()).unwrap();
+    assert!(back.track(2).unwrap().print);
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(v["tracks"][1]["print"], json!(true));
+    assert!(v["tracks"][0].get("print").is_none());
+
+    // Back to a record track: print is cleared.
+    show.set_mode(2, TrackMode::Record).unwrap();
+    assert!(!show.track(2).unwrap().print);
+}

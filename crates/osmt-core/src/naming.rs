@@ -104,6 +104,14 @@ pub fn take_folder_name(take: u32) -> String {
     format!("T{}", take_label(take))
 }
 
+/// `bext` description of a printed play track (FR-33): says it was printed.
+pub fn bext_description_printed(track_name: &str, take: u32) -> String {
+    format!(
+        "{track_name} - take {} - printed play track",
+        take_label(take)
+    )
+}
+
 /// Text for the BWF `bext` description, so the track name and take survive a
 /// file rename (SPEC "Data formats").
 pub fn bext_description(track_name: &str, take: u32) -> String {
@@ -133,6 +141,10 @@ mod tests {
         assert_eq!(take_file_name("Kick In", 1000), "Kick In_1000.wav");
         assert_eq!(take_folder_name(12), "T012");
         assert_eq!(bext_description("Vocal Mic", 3), "Vocal Mic - take 003");
+        assert_eq!(
+            bext_description_printed("Click", 3),
+            "Click - take 003 - printed play track"
+        );
     }
 
     fn show_named(names: &[&str]) -> ShowConfig {
