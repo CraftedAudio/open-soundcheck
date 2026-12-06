@@ -1,26 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `osmt-cli console-names`: read channel names from a console (FR-28).
+//! `osmt-cli console-names` and `console-watch`: read channel names from a
+//! console, and watch it for scene recalls (FR-28).
 
 use std::io::Write;
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use osmt_console::{
-    read_channels, scene_marker_name, ConsoleKind, SceneWatch, WatchEvent, WatchTiming,
+    read_console, scene_marker_name, ConsoleKind, ConsoleSettings, SceneWatch, WatchEvent,
+    WatchTiming,
 };
 
-fn parse_kind(kind: &str) -> Result<ConsoleKind> {
-    ConsoleKind::from_key(kind)
-        .ok_or_else(|| anyhow!("unknown console \"{kind}\" (use x32, wing or yamaha)"))
+/// The console from the command line: kind, address and (Allen & Heath)
+/// base MIDI channel.
+pub fn target(kind: &str, address: &str, midi_channel: Option<u8>) -> Result<ConsoleSettings> {
+    let kind = ConsoleKind::from_key(kind).ok_or_else(|| {
+        anyhow!("unknown console \"{kind}\" (use x32, wing, yamaha, dlive or avantis)")
+    })?;
+    if midi_channel.is_some() && !kind.is_allen_heath() {
+        bail!("--midi-channel is only used with dlive and avantis");
+    }
+    Ok(ConsoleSettings {
+        midi_channel,
+        ..ConsoleSettings::new(kind, address)
+    })
+}
+
+/// The console in words, e.g. `Allen & Heath Avantis at 10.0.0.9 (MIDI
+/// channel 12)`.
+fn describe(c: &ConsoleSettings) -> String {
+    let mut s = format!("{} at {}", c.kind.label(), c.address);
+    if c.kind.is_allen_heath() {
+        s.push_str(&format!(" (MIDI channel {})", c.midi_channel()));
+    }
+    s
 }
 
 /// Prints scene recalls, losses and reconnects until Enter or `seconds`.
-pub fn console_watch(kind: &str, address: &str, seconds: Option<Duration>) -> Result<()> {
-    let kind = parse_kind(kind)?;
+pub fn console_watch(console: &ConsoleSettings, seconds: Option<Duration>) -> Result<()> {
     eprintln!(
-        "Watching {} at {address} for scene recalls (read-only). {}",
-        kind.label(),
+        "Watching {} for scene recalls (read-only). {}",
+        describe(console),
         if seconds.is_some() {
             ""
         } else {
@@ -28,7 +49,7 @@ pub fn console_watch(kind: &str, address: &str, seconds: Option<Duration>) -> Re
         }
     );
     let start = std::time::Instant::now();
-    let watch = SceneWatch::start(kind, address, WatchTiming::default(), move |e| {
+    let watch = SceneWatch::watch_console(console, WatchTiming::default(), move |e| {
         let t = start.elapsed().as_secs_f64();
         match e {
             WatchEvent::Connected { model } => {
@@ -58,11 +79,10 @@ pub fn console_watch(kind: &str, address: &str, seconds: Option<Duration>) -> Re
 }
 
 /// Reads and prints the console's input channel names and colors.
-pub fn console_names(kind: &str, address: &str, csv: bool, timeout: Duration) -> Result<()> {
-    let kind = parse_kind(kind)?;
-    eprintln!("Reading channel names from {} at {address}…", kind.label());
+pub fn console_names(console: &ConsoleSettings, csv: bool, timeout: Duration) -> Result<()> {
+    eprintln!("Reading channel names from {}…", describe(console));
     let mut last = 0;
-    let read = read_channels(kind, address, timeout, &mut |done, total| {
+    let read = read_console(console, timeout, &mut |done, total| {
         if done >= last + 8 || done == total {
             last = done;
             eprint!("\r  {done}/{total} channels");
@@ -114,6 +134,24 @@ fn csv_field(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn targets_from_the_command_line() {
+        let t = target("Avantis", "10.0.0.9", None).unwrap();
+        assert_eq!((t.kind, t.midi_channel()), (ConsoleKind::Avantis, 12));
+        assert_eq!(
+            describe(&t),
+            "Allen & Heath Avantis at 10.0.0.9 (MIDI channel 12)"
+        );
+        let t = target("dlive", "10.0.0.8", Some(5)).unwrap();
+        assert_eq!(t.midi_channel(), 5);
+        assert!(target("x32", "10.0.0.7", Some(5)).is_err());
+        assert!(target("sq", "10.0.0.7", None).is_err());
+        assert_eq!(
+            describe(&target("wing", "w", None).unwrap()),
+            "Behringer Wing at w"
+        );
+    }
 
     #[test]
     fn csv_fields_round_trip_through_the_parser() {

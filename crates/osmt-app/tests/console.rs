@@ -7,7 +7,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::HashMap;
-use std::net::{SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -130,6 +131,7 @@ fn console_settings_are_saved_in_the_show() {
         kind: ConsoleKind::Yamaha,
         address: "10.0.0.20".into(),
         markers_on_scene_recall: false,
+        midi_channel: None,
     };
     ctl.set_console_settings(s.clone());
     let path = dir.0.join("s.osmt");
@@ -166,6 +168,7 @@ fn console_windows_draw() {
         kind: ConsoleKind::Yamaha,
         address: "127.0.0.1:9".into(),
         markers_on_scene_recall: true,
+        midi_channel: None,
     });
     let ctx = egui::Context::default();
     frame(&ctx, &mut app);
@@ -326,6 +329,7 @@ fn scene_recalls_place_console_markers_while_recording() {
         kind: ConsoleKind::X32,
         address: sim.addr.to_string(),
         markers_on_scene_recall: true,
+        midi_channel: None,
     });
     tick_until(&mut ctl, "connected", |c| {
         matches!(c.console_link(), ConsoleLink::Connected { .. })
@@ -382,4 +386,132 @@ fn scene_recalls_place_console_markers_while_recording() {
     let n = sim.received();
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(sim.received(), n, "nothing sent after switching off");
+}
+
+// ------------------------------------------ Allen & Heath (Milestone 23)
+
+const AH_HEADER: [u8; 8] = [0xF0, 0x00, 0x00, 0x1A, 0x50, 0x10, 0x01, 0x00];
+
+/// A small simulated Avantis on MIDI channel `n + 1`: answers Get Channel
+/// Name, logs what it receives, and sends scene recalls.
+struct Avantis {
+    addr: SocketAddr,
+    n: u8,
+    conn: Arc<Mutex<Option<TcpStream>>>,
+    received: Arc<Mutex<Vec<u8>>>,
+    _thread: JoinHandle<()>,
+}
+
+impl Avantis {
+    fn start(midi_channel: u8) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let n = midi_channel - 1;
+        let conn: Arc<Mutex<Option<TcpStream>>> = Arc::default();
+        let received: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let (c2, r2) = (conn.clone(), received.clone());
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { return };
+                *c2.lock().unwrap() = s.try_clone().ok();
+                let mut buf = [0u8; 256];
+                let mut pending = Vec::new();
+                while let Ok(k) = s.read(&mut buf) {
+                    if k == 0 {
+                        break;
+                    }
+                    r2.lock().unwrap().extend_from_slice(&buf[..k]);
+                    pending.extend_from_slice(&buf[..k]);
+                    while let Some(end) = pending.iter().position(|&b| b == 0xF7) {
+                        let msg: Vec<u8> = pending.drain(..=end).collect();
+                        if msg[8..] == [n, 0x01, msg[10], 0xF7] {
+                            let mut reply = AH_HEADER.to_vec();
+                            reply.extend([n, 0x02, msg[10]]);
+                            reply.extend(b"Kick");
+                            reply.push(0xF7);
+                            let _ = s.write_all(&reply);
+                        }
+                    }
+                }
+            }
+        });
+        Avantis {
+            addr,
+            n,
+            conn,
+            received,
+            _thread: thread,
+        }
+    }
+
+    fn recall(&self, scene: u32) {
+        let (bank, prog) = ((scene - 1) / 128, (scene - 1) % 128);
+        if let Some(c) = self.conn.lock().unwrap().as_mut() {
+            let _ = c.write_all(&[0xB0 | self.n, 0x00, bank as u8, 0xC0 | self.n, prog as u8]);
+        }
+    }
+}
+
+#[test]
+fn allen_heath_scene_recalls_place_scene_n_markers() {
+    let dir = TestDir::new("ah-scenes");
+    let sim = Avantis::start(12);
+    let mut ctl = Controller::with_device(Settings::default(), fake(4)).unwrap();
+    ctl.new_show(2).unwrap();
+    ctl.arm_all();
+    ctl.new_folder(&dir.0.join("rec")).unwrap();
+    ctl.set_console_timing(FAST);
+    ctl.set_console_settings(ConsoleSettings {
+        markers_on_scene_recall: true,
+        ..ConsoleSettings::new(ConsoleKind::Avantis, &sim.addr.to_string())
+    });
+    tick_until(&mut ctl, "connected", |c| {
+        matches!(c.console_link(), ConsoleLink::Connected { .. })
+    });
+    tick_until(&mut ctl, "disk estimate", |c| c.disk().is_some());
+    ctl.record().unwrap();
+    for (i, scene) in [1, 200, 300, 500].into_iter().enumerate() {
+        sim.recall(scene);
+        tick_until(&mut ctl, "console marker", |c| marker_count(c) == i + 1);
+        let m = ctl.session().unwrap().markers[i].clone();
+        assert_eq!(m.name, format!("Scene {scene}"));
+        assert_eq!(m.source, MarkerSource::Console);
+    }
+    ctl.stop_recording().unwrap();
+    ctl.set_scene_markers(false);
+    ctl.tick(Instant::now());
+    // Only the heartbeat query on MIDI channel 12 was ever sent.
+    let got = sim.received.lock().unwrap().clone();
+    let beat = osmt_console::AhQuery::ChannelName(1).bytes(12);
+    assert!(!got.is_empty());
+    for m in got.chunks(beat.len()) {
+        assert_eq!(m, beat.as_slice());
+    }
+
+    // Saved in the show under `allen_heath`, with its MIDI channel.
+    let path = dir.0.join("ah.osmt");
+    ctl.save_show(Some(&path)).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(v.get("console").is_none());
+    assert_eq!(v["allen_heath"]["midi_channel"], 12);
+    let back = osmt_core::ShowConfig::load(&path).unwrap();
+    assert_eq!(back.console.map(|c| c.kind), Some(ConsoleKind::Avantis));
+}
+
+#[test]
+fn console_window_draws_for_allen_heath() {
+    let ctl = Controller::with_device(Settings::default(), fake(2)).unwrap();
+    let mut app = OsmtApp::new(ctl);
+    app.ctl.new_show(4).unwrap();
+    app.console.settings_open = true;
+    for kind in [ConsoleKind::DLive, ConsoleKind::Avantis] {
+        app.ctl.set_console_settings(ConsoleSettings {
+            midi_channel: Some(3),
+            ..ConsoleSettings::new(kind, "127.0.0.1:9")
+        });
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut app);
+        frame(&ctx, &mut app);
+        assert_eq!(app.ctl.console_settings().midi_channel(), 3);
+    }
 }

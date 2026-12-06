@@ -11,8 +11,7 @@
 
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_console::{
-    scene_marker_name, ConsoleKind, ConsoleSettings, ImportPlan, SceneWatch, WatchEvent,
-    WatchTiming,
+    scene_marker_name, ConsoleSettings, ImportPlan, SceneWatch, WatchEvent, WatchTiming,
 };
 use osmt_core::MarkerSource;
 
@@ -42,7 +41,9 @@ struct Watching {
     // (first, before the channel goes away).
     _watch: SceneWatch,
     rx: Receiver<WatchEvent>,
-    key: (ConsoleKind, String),
+    /// The console watched (kind, address, MIDI channel; the marker
+    /// setting is always on here).
+    key: ConsoleSettings,
 }
 
 /// The controller's console part.
@@ -109,9 +110,10 @@ impl Controller {
     /// Starts, restarts or stops the scene watch to match the show, and
     /// handles its events.
     pub(super) fn console_tick(&mut self) {
-        let s = self.console_settings();
-        let address = s.address.trim().to_owned();
-        let want = (s.markers_on_scene_recall && !address.is_empty()).then_some((s.kind, address));
+        let mut s = self.console_settings();
+        s.address = s.address.trim().to_owned();
+        s.midi_channel = s.kind.is_allen_heath().then(|| s.midi_channel());
+        let want = (s.markers_on_scene_recall && !s.address.is_empty()).then_some(s);
         let have = self.console.watching.as_ref().map(|w| w.key.clone());
         if want != have {
             self.console.watching = None; // stops the old watch
@@ -129,10 +131,10 @@ impl Controller {
         }
     }
 
-    fn start_console_watch(&mut self, key: (ConsoleKind, String)) {
+    fn start_console_watch(&mut self, key: ConsoleSettings) {
         let (tx, rx) = unbounded();
         let wake = self.wake_cell();
-        let started = SceneWatch::start(key.0, &key.1, self.console.timing, move |e| {
+        let started = SceneWatch::watch_console(&key, self.console.timing, move |e| {
             let _ = tx.send(e);
             if let Some(w) = wake.get() {
                 w();

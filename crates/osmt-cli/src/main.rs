@@ -13,7 +13,8 @@
 //! - `osmt-cli export`: export a time range, a take or every marker
 //!   section to stems (FR-16).
 //! - `osmt-cli console-names`: read channel names and colors from an
-//!   X32/M32, Wing or Yamaha console, read-only (FR-28).
+//!   X32/M32, Wing, Yamaha or Allen & Heath dLive / Avantis console,
+//!   read-only (FR-28).
 //! - `osmt-cli console-watch`: print scene recalls and drop-outs (FR-28).
 //! - `osmt-cli media-info` / `media-convert`: media for play tracks
 //!   (FR-31). `record` and `play` play the show's play tracks.
@@ -181,12 +182,17 @@ enum Command {
     /// Read input channel names and colors from a console (read-only: only
     /// queries are sent).
     ConsoleNames {
-        /// Console: x32 (also M32), wing or yamaha (TF, QL, CL, DM3, DM7).
+        /// Console: x32 (also M32), wing, yamaha (TF, QL, CL, DM3, DM7),
+        /// dlive or avantis.
         #[arg(long)]
         kind: String,
         /// Console IP address or host name, optionally with :port.
         #[arg(long)]
         address: String,
+        /// Allen & Heath: the console's base MIDI channel, 1-12 (default 1
+        /// for dLive, 12 for Avantis).
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=12))]
+        midi_channel: Option<u8>,
         /// Print a CSV channel list (channel,name,color) for Tracks → Import names.
         #[arg(long)]
         csv: bool,
@@ -230,12 +236,17 @@ enum Command {
     /// Watch a console for scene recalls and print them, with connection
     /// losses and reconnects (read-only).
     ConsoleWatch {
-        /// Console: x32 (also M32), wing or yamaha (TF, QL, CL, DM3, DM7).
+        /// Console: x32 (also M32), wing, yamaha (TF, QL, CL, DM3, DM7),
+        /// dlive or avantis.
         #[arg(long)]
         kind: String,
         /// Console IP address or host name, optionally with :port.
         #[arg(long)]
         address: String,
+        /// Allen & Heath: the console's base MIDI channel, 1-12 (default 1
+        /// for dLive, 12 for Avantis).
+        #[arg(long, value_parser = clap::value_parser!(u8).range(1..=12))]
+        midi_channel: Option<u8>,
         /// Stop after this many seconds (default: on Enter).
         #[arg(long)]
         seconds: Option<f64>,
@@ -327,14 +338,23 @@ fn main() -> Result<()> {
         Command::ConsoleNames {
             kind,
             address,
+            midi_channel,
             csv,
             timeout_ms,
-        } => console::console_names(&kind, &address, csv, Duration::from_millis(timeout_ms)),
+        } => console::console_names(
+            &console::target(&kind, &address, midi_channel)?,
+            csv,
+            Duration::from_millis(timeout_ms),
+        ),
         Command::ConsoleWatch {
             kind,
             address,
+            midi_channel,
             seconds,
-        } => console::console_watch(&kind, &address, seconds.map(Duration::from_secs_f64)),
+        } => console::console_watch(
+            &console::target(&kind, &address, midi_channel)?,
+            seconds.map(Duration::from_secs_f64),
+        ),
         Command::MediaInfo { file } => media::media_info(&file),
         Command::MediaConvert {
             file,

@@ -14,8 +14,8 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Color32, RichText, Ui};
 use osmt_console::{
-    parse_channel_list, read_channels, ConsoleChannel, ConsoleKind, ConsoleRead, CsvProblem,
-    ImportOptions, ImportPlan, Mapping, DEFAULT_TIMEOUT,
+    parse_channel_list, read_console, ConsoleChannel, ConsoleKind, ConsoleRead, ConsoleSettings,
+    CsvProblem, ImportOptions, ImportPlan, Mapping, DEFAULT_TIMEOUT, MIDI_CHANNELS,
 };
 
 use super::{parse_color, OsmtApp};
@@ -107,13 +107,7 @@ impl ConsoleWindows {
         self.job.is_some()
     }
 
-    fn start_read(
-        &mut self,
-        ctx: &egui::Context,
-        kind: ConsoleKind,
-        address: String,
-        purpose: Purpose,
-    ) {
+    fn start_read(&mut self, ctx: &egui::Context, console: ConsoleSettings, purpose: Purpose) {
         let (tx, rx) = crossbeam_channel::unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
@@ -121,7 +115,7 @@ impl ConsoleWindows {
         let spawned = std::thread::Builder::new()
             .name("osmt-console-read".into())
             .spawn(move || {
-                let r = read_channels(kind, &address, DEFAULT_TIMEOUT, &mut |d, t| {
+                let r = read_console(&console, DEFAULT_TIMEOUT, &mut |d, t| {
                     let _ = tx.send(JobMsg::Progress(d, t));
                     ctx.request_repaint();
                     !stop.load(Ordering::Relaxed)
@@ -274,7 +268,24 @@ impl OsmtApp {
                     }
                 }
                 ui.end_row();
+                if s.kind.is_allen_heath() {
+                    ui.label("MIDI channel");
+                    let mut ch = s.midi_channel();
+                    let r = ui
+                        .add(egui::DragValue::new(&mut ch).range(MIDI_CHANNELS))
+                        .on_hover_text(
+                            "The console's base MIDI channel, set on the console under                              Utility / Control / MIDI.",
+                        );
+                    if r.changed() {
+                        s.midi_channel = Some(ch);
+                    }
+                    ui.end_row();
+                }
             });
+        if before.kind != s.kind {
+            // Each A&H console starts on its own default channel.
+            s.midi_channel = None;
+        }
         let status = match s.kind {
             // Confirmed by the maintainer on a TF5, 2026-12-05.
             ConsoleKind::Yamaha => "Yamaha: names and colors confirmed on a TF. QL, CL,                  DM3, DM7 and scene recalls are experimental until confirmed on a real console."
@@ -288,6 +299,19 @@ impl OsmtApp {
         if s.kind == ConsoleKind::Yamaha {
             ui.label(
                 RichText::new("Yamaha: allow external control on the console (port 49280).").weak(),
+            );
+        }
+        if s.kind.is_allen_heath() {
+            let what = if s.kind == ConsoleKind::DLive {
+                "dLive: use the MixRack's address (firmware 2.0 or later)."
+            } else {
+                "Avantis: firmware 1.10 or later."
+            };
+            ui.label(
+                RichText::new(format!(
+                    "{what} Port 51325 (unencrypted MIDI over TCP). Scene markers are named                      \"Scene N\": the console does not send scene names."
+                ))
+                .weak(),
             );
         }
         ui.separator();
@@ -317,8 +341,7 @@ impl OsmtApp {
             {
                 self.console.test_result = None;
                 let ctx = ui.ctx().clone();
-                self.console
-                    .start_read(&ctx, s.kind, s.address.clone(), Purpose::Test);
+                self.console.start_read(&ctx, s.clone(), Purpose::Test);
             }
             if ui.button("Import names…").clicked() {
                 self.console.import_open = true;
@@ -463,12 +486,8 @@ impl OsmtApp {
                         .clicked()
                     {
                         let ctx = ui.ctx().clone();
-                        self.console.start_read(
-                            &ctx,
-                            console.kind,
-                            console.address.clone(),
-                            Purpose::Import,
-                        );
+                        self.console
+                            .start_read(&ctx, console.clone(), Purpose::Import);
                     }
                     if ready {
                         ui.label(format!("{} at {}", console.kind.label(), console.address));
