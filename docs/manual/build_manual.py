@@ -434,14 +434,29 @@ def content():
         "Select a song (or any range), loop it, and export it as stems: one file per "
         "track, sample-exact, ready for a mix or for the artist.",
         "Built not to lose audio: file headers are updated every 5 seconds, the session "
-        "is autosaved every 10 seconds, and after a crash the recording is recovered.",
+        "is autosaved every 10 seconds, and after a crash the recording is recovered. "
+        "A backup copy can be written to a second drive at the same time.",
         "A setlist with <b>Go</b>: song markers named in order, and how far ahead or "
         "behind the set the show is running. Tap tempo in the app and on the phone.",
-        "Backing tracks and a click on <b>play tracks</b>, sent to the console while "
+        "Backing tracks and a click on <b>play tracks</b> (and, if you like, recorded "
+        "with the show), sent to the console while "
         "everything else records, started on each song's marker.",
         "Remote control from a phone or an OSC controller: transport, markers, record "
         "and splice from the stage or the monitor desk.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
+    ])
+    h2(s, "New in version 0.4")
+    s += bullets([
+        "<b>Backup copy</b>: a second, complete copy of every recording on another "
+        "drive, written while recording; a slow, full or unplugged backup drive never "
+        "stops the main recording (chapter 6).",
+        "<b>Print play tracks</b>: record what a play track sends (stems, the click) "
+        "as files next to the recorded tracks, sample-aligned (chapter 9).",
+        "<b>Allen &amp; Heath dLive and Avantis</b>: track names and colors, and "
+        "markers on scene recalls (chapter 10).",
+        "BPMs are shown and saved as whole numbers.",
+        "Files saved by 0.4 are still format version 2, and version 0.3 opens them "
+        "(without the backup, print and Allen &amp; Heath settings, which it ignores).",
     ])
     h2(s, "New in version 0.3")
     s += bullets([
