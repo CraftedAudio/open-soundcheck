@@ -48,7 +48,7 @@ open-soundcheck/
 - `osmt-core` and `osmt-wav` must **not** depend on `cpal`, `egui` or any audio/GUI crate.
 - `osmt-engine` must not depend on `egui`.
 - `osmt-remote` must not depend on `cpal`, `egui` or `osmt-engine`; the app connects it to its controller. Remote commands go through the same controller methods as the app's buttons.
-- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28).
+- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour.
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
 
 ## Non-negotiable rules
@@ -67,6 +67,7 @@ Breaking any of these is a bug, even if tests pass.
 - Stopping, splicing or crashing must leave every file playable. Rewrite WAV headers with correct sizes every 5 s (NFR-04); autosave session metadata every 10 s while recording.
 - Switch to RF64 automatically past 4 GB; reserve a `JUNK` chunk at file creation (NFR-05).
 - Low disk: warn at 30 min remaining; stop cleanly before the disk is full (NFR-09).
+- v0.4 backup copy (FR-32): written by its own thread from its own ring; a slow, full or failed backup drive stops only the backup, never the main recording, and never causes a dropout. Take numbers are checked in both copies.
 
 ### Tracks and channel mapping (FR-03, FR-18–FR-22)
 - A show has N tracks (1–256), set by the user, independent of the connected device.
@@ -145,6 +146,7 @@ Breaking any of these is a bug, even if tests pass.
   - File-name sanitizing and duplicate-name suffixes.
   - Peaks: peaks streamed while recording equal peaks rebuilt from the finished WAV; a partial or corrupt peak file is detected and rebuilt.
   - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
+  - v0.4: backup copy identical to the main copy across splices; a failing backup never touches the main recording; printed files equal what was sent, sample-aligned; A&H client sends only the two Get queries.
   - v0.3: v1 → v2 migration; auto-marker detector cases (FR-27); console clients against simulated consoles, sending only allowed queries; pacing; Go double-press; tied segments sample-exact at their marker, late starts skip exactly the elapsed samples; click beats on exact samples; a slow media reader never causes a recording dropout.
 
 ## Milestones (build in this order)
@@ -194,6 +196,15 @@ See SPEC "Auto-markers", "Setlist and pacing", "Console connection" and "Play tr
 18. **Play tracks: engine and media.** Track mode, output while recording, fixed segments, media conversion (`symphonia`, `rubato`), lanes, playback.
 19. **Tied segments, Go and click.** Pre-loaded starts mixed in the callback, late-start skip, click generator.
 20. **Release v0.3.** Version 0.3.0, manual, release candidate, human checks, draft release.
+
+### v0.4: belt and braces (FR-32, FR-33, FR-28 Allen & Heath; v0.3 shipped on 2026-12-05)
+
+See SPEC "Redundant recording", "Print play tracks" and "Console connection". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
+
+21. **Redundant recording.** Backup writer and ring, failure isolation, take numbers in both copies, Options → Backup, per-drive disk time, `record --backup`.
+22. **Print play tracks.** Print toggle, print ring from the output callback, printed files in each take.
+23. **Allen & Heath.** dLive and Avantis names, colors and scene recalls in `osmt-console`; app and CLI.
+24. **Release v0.4.** Version 0.4.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
 

@@ -40,6 +40,7 @@ The primary user is a FOH or monitor engineer with a laptop connected to a conso
 4. **Line check.** Before doors, engineer glances at the meter bridge to confirm every channel has signal and nothing is clipping.
 5. **Hands-off show (v0.3).** Engineer reads the channel names from the console, loads the setlist, switches auto-markers on and records. Each song gets a start and end marker named from the setlist without anyone touching the transport; the phone shows how far ahead or behind the set is.
 6. **Backing tracks (v0.3).** A smaller band plays with stems, clicks and effects: some tracks are play tracks carrying audio files tied to songs in the setlist. The engineer (or the drummer on a phone) presses Go at each song; the song's segments and click start while every other track records. A theatre production uses the same feature for sound effects and foley cues.
+7. **Belt and braces (v0.4).** The engineer sets a backup folder on a second drive once. Every show then records to both drives at the same time; if one drive is unplugged or fills up mid-show, the other copy is complete. Play tracks that are printed land in the takes next to the band, so the DAW session afterwards has the stems and the click exactly as the band heard them.
 
 ## Functional requirements
 
@@ -74,10 +75,12 @@ IDs are stable so issues, commits and tests can reference them. MVP = must ship 
 | FR-16 | Export | Export the current selection (FR-24) as a new set of stems in a new folder under Exports/, e.g. one folder per song from a recorded show. Folder name defaults to the marker at the selection start (e.g. Song 1), else Export 001; user can edit it. Files are named \<track name>\_\<export name>.wav, one per track that has audio in the range, sample-exact, same format as the source, with the BWF time reference set to the original position so stems still line up in a DAW. Source recordings are never modified. Export runs on a background thread with progress and can run while not recording. Batch option: export every marker-to-marker section at once, one folder each. | MVP |
 | FR-17 | Remote | Control transport and markers from another device: over OSC (UDP) and from a simple web page for a phone on the local network. Play, pause, go to start, previous/next marker, loop, add a marker, record, splice, and stop recording with a confirmation; live status back. Off by default; the web page asks for a PIN. Details in "Remote control". | v0.2 |
 | FR-27 | Markers | Auto-markers. While recording, the app watches the level of chosen tracks (default: all armed tracks) and places markers by itself. After at least *silence length* (default 10 s, an option) below a threshold (default −50 dBFS), a level above the threshold for at least 0.5 s places a **song start** marker at the sample where the level first crossed. Optionally (on by default), once a song has started and the level then stays below the threshold for the silence length, a **song end** marker is placed retroactively at the sample where the silence began. Start markers are named from the setlist (FR-29) when there is one, else Song 1, Song 2…; end markers are named "<song> end". Recording that starts during sound waits for the first silence. A manual, remote or Go marker (FR-31) counts as a song start, so the detector does not mark the same song twice. Levels are measured on the disk-writer thread, never in the audio callback (NFR-01). Off by default; switchable during recording in the app and from the remote. Every marker stores where it came from: manual, remote, auto, console or go. Details in "Auto-markers". | v0.3 |
-| FR-28 | Tracks | Console channel names. Fill in track names, channel numbers and colors from (a) a CSV file or pasted table (`channel,name[,color]`), or (b) a one-way read from the console over the network: Behringer X32/M32 and Wing over OSC, Yamaha TF, QL, CL, DM3 and DM7 over Yamaha's text control protocol (TCP). Reading only sends queries and keep-alive subscriptions, never a command that changes the console. A preview shows console channel → track (default: console channel N goes to the track on channel N), what changes, and can raise the track count to the console's channel count (FR-19 rules); nothing changes until the user applies it. Console colors map to the nearest FR-25 preset. Optionally, while connected, a **scene recall** on the console places a marker named after the scene (marker source "console"); off by default. Details in "Console connection". | v0.3 |
+| FR-28 | Tracks | Console channel names. Fill in track names, channel numbers and colors from (a) a CSV file or pasted table (`channel,name[,color]`), or (b) a one-way read from the console over the network: Behringer X32/M32 and Wing over OSC, Yamaha TF, QL, CL, DM3 and DM7 over Yamaha's text control protocol (TCP). Reading only sends queries and keep-alive subscriptions, never a command that changes the console. A preview shows console channel → track (default: console channel N goes to the track on channel N), what changes, and can raise the track count to the console's channel count (FR-19 rules); nothing changes until the user applies it. Console colors map to the nearest FR-25 preset. Optionally, while connected, a **scene recall** on the console places a marker named after the scene (marker source "console"); off by default. v0.4 adds Allen & Heath dLive and Avantis (names, colors and scene recalls over A&H's MIDI over TCP protocol). Details in "Console connection". | v0.3, v0.4 |
 | FR-29 | Setlist | A setlist in the show config: songs in order, each with a name and optional target duration, BPM and time signature (default 4/4), plus an optional changeover time between songs. During recording, each song start marker (any source) takes the next song in the setlist, or a song the user picked as next. The app and the phone show the current and next song, the time in the current song against its target, and how far **ahead or behind the set** the show is: the actual start of the current song against its planned start (first song's start + the targets and changeovers of the songs before it), and live once the current song runs past its target. The actual start and end of each song are kept in `session.json` through its markers. | v0.3 |
 | FR-30 | Setlist | Tempo, click and tap tempo. Shows each song's BPM. A **click** is generated on a play track the user chooses (FR-31), with a time signature, accent on beat 1 (option) and a sound: beep, woodblock, cowbell, stick or hi-hat (all made in code, no sample files). The click is switched on and off by hand; while on, a song start marker whose song has a BPM changes the click to that tempo and time signature, with beat 1 on the marker's sample; a song without a BPM keeps the current tempo. No count-in. **Tap tempo**: a Tap button (app, hotkey T, and the phone) gives the BPM from the average of the last taps (at least 4 taps, up to 8; resets after 2 s without a tap) and shows it next to the current song's target, with the difference, so the band's timing can be checked in practice. Buttons use the tapped BPM for the click now, or save it as the song's target BPM. On the phone, taps are timed on the phone and only the resulting BPM is sent, so network delay does not affect it. | v0.3 |
 | FR-31 | Playback | Play tracks. A track's mode is **record** (default) or **play**. A play track is never armed or recorded; it sends audio to its channel's output, both while recording and during playback, while record tracks record. Audio files are placed on a play track's lane as **segments**; several segments on one lane are summed into one output. Files can be WAV, AIFF, FLAC, MP3, OGG Vorbis or M4A/AAC from any folder or a recording folder; on loading, a file is converted once to a WAV at the show's sample rate (decoded and resampled as needed) in the show's media folder, and the original is never changed. A multichannel file asks for one channel or a mono mix. A segment is either **fixed** at a time on the timeline (from the record start, moving with the record head) or **tied to a setlist song** (FR-29) with an optional offset. A tied segment starts when its song's start marker is placed: by **Go** (app button, hotkey G, phone, OSC, or a console scene recall), which places the next song's marker at once (default), or, if the song allows it, by an auto-marker; since an auto-marker is found after the song began, the segment then starts with the elapsed part skipped so it stays in time. In playback of a recording, segments are placed from their **current** positions: fixed segments from the start of each recording run, tied segments at their song's start markers plus their offset, so timing can be adjusted by reviewing a recording before the next show. A play track can be **locked**: its segments cannot be moved, re-tied, removed or added by hand, while tied segments still start automatically when their song's marker is placed. Play tracks are not recorded. | v0.3 |
+| FR-32 | Record | Redundant recording. An optional **backup folder** (a computer setting, e.g. on a second drive) receives a second, complete copy of every recording while it is made: when a recording folder is created, a folder with the same name is created under the backup folder, with its own `session.json`, `Audio/` take folders and `Recovery/`, so it opens on its own if the main drive is lost. Both copies get the same take numbers, file names and markers. The backup is written by its own thread from its own buffer (at least 10 s), so a slow, full or missing backup drive never causes a dropout or stops the main recording: the backup stops for the rest of the recording with a warning, and the main copy carries on. Header rewrites, autosave, crash recovery, RF64 and the low-disk rules (NFR-04, NFR-05, NFR-09) apply to each copy. The transport shows the disk time of both drives and the backup state (OK, behind, stopped). Off by default. Details in "Redundant recording". | v0.4 |
+| FR-33 | Record | Print play tracks. A play track (FR-31) can be set to **print**: while recording, what it sends (its segments and the click, after the lane limiter, before mute) is written to a file in each take like a recorded track (`<track name>_<take>.wav`), sample-aligned with the recorded tracks. Silence the play track sent (e.g. after an underrun) is written as silence. Printed files are for the DAW and for export (FR-16); playback of a recording plays the play track's segments from their current positions (FR-31), not its printed files. Off by default, per play track. Details in "Print play tracks". | v0.4 |
 
 ## Non-functional requirements
 
@@ -121,6 +124,8 @@ Recording and playback use separate cpal input and output streams. v0.1 and v0.2
 - **The click** is synthesized into memory ahead of time (one short buffer per sound and accent); the callback places clicks at exact samples from the current tempo, which it reads from atomics.
 - Real-time rules are unchanged (NFR-01, NFR-11). The play-track outputs reach the console one output latency after their sample position; in playback of a recording, segments are placed from their current positions (FR-31), and a play-track offset setting (ms, default 0) can line them up with the recorded band if the round trip is audible.
 
+**From v0.4 (FR-32, FR-33):** a **backup writer** thread writes the backup copy. The disk writer hands it each block it has written (a copy into a second ring, never blocking): when that ring is full, the backup is marked behind and then stopped, and the disk writer carries on. Printed play tracks travel from the output callback to the disk writer through one more ring (a copy per block, NFR-01) and are written by the disk writer like recorded tracks, placed by the output frame that matches the input frame.
+
 **Console connection** (FR-28) and the **remote** (FR-17) run on their own threads and reach the engine only through the app's controller.
 
 **Crates**
@@ -150,7 +155,7 @@ WAV/RF64/BWF writing and reading is our own small crate (`osmt-wav`), because we
 
 The v0.2 remote is a sixth crate, `osmt-remote`: the command and status model and the OSC and web servers. It has no audio or GUI dependencies; the app connects it to its controller.
 
-v0.3 adds a seventh crate, `osmt-console` (FR-28): CSV parsing, console models, the X32/M32 and Wing OSC clients and the Yamaha client (TF, QL, CL, DM3, DM7), with the same boundaries as `osmt-remote` (no audio, GUI or engine dependencies). Auto-marker detection, setlist and pacing logic live in `osmt-core` as plain, testable state machines; media decoding and resampling live in `osmt-engine`.
+v0.3 adds a seventh crate, `osmt-console` (FR-28): CSV parsing, console models, the X32/M32 and Wing OSC clients and the Yamaha client (TF, QL, CL, DM3, DM7), with the same boundaries as `osmt-remote` (no audio, GUI or engine dependencies). Auto-marker detection, setlist and pacing logic live in `osmt-core` as plain, testable state machines; media decoding and resampling live in `osmt-engine`. v0.4 adds the Allen & Heath client to `osmt-console`; no new crates or dependencies.
 
 ## Data formats
 
@@ -185,7 +190,15 @@ Recordings/
         Kick In_001.peaks
     Recovery/
       session.autosave.json    # written every 10 s while recording
+
+Backup/                        # v0.4: the backup folder (FR-32), e.g. on a second drive
+  2026-12-05_Seattle/          # same name, a complete recording folder of its own
+    session.json
+    Audio/T001/Kick In_001.wav ...
+    Recovery/
 ```
+
+A printed play track (FR-33) records like any track: `Audio/T001/Click_001.wav`.
 
 **File names are the track name plus a take number**, so every file in a recording folder is unique and nothing is ever overwritten: `<track name>_<take>.wav`. Vocal Mic records to `Vocal Mic_001.wav`; after a splice, or a stop and a new record, it records to `Vocal Mic_002.wav`, and `Vocal Mic_001.wav` is kept. Rules:
 
@@ -257,7 +270,7 @@ Playback maps files to tracks by `track_id`, then routes each track to its **cur
 
 Both files carry a required `version`; the loader refuses versions newer than it knows and migrates older ones.
 
-**Version 2 (v0.3).** Both files move to `"version": 2` in v0.3, so v0.1/v0.2 refuse them rather than silently dropping the new settings on save. Version 1 files load and migrate with every new field at its default (no setlist, every track in record mode, auto-markers off, markers with source "manual"). A v1 file is only rewritten as v2 when it is saved. Version 2 is fixed as released in v0.3.0: a later change that older 0.3 versions could not read safely needs a new format version.
+**Version 2 (v0.3).** Both files move to `"version": 2` in v0.3, so v0.1/v0.2 refuse them rather than silently dropping the new settings on save. Version 1 files load and migrate with every new field at its default (no setlist, every track in record mode, auto-markers off, markers with source "manual"). A v1 file is only rewritten as v2 when it is saved. Version 2 is fixed as released in v0.3.0. Later releases may add **optional** fields to version 2 that older versions can ignore (v0.4: `print`, the Allen & Heath console kinds, `backup`); a change that older versions could not read safely needs a new format version.
 
 Show config v2 adds (all optional except where noted):
 
@@ -296,7 +309,8 @@ Show config v2 adds (all optional except where noted):
 - `auto_markers.track_ids`: `null` means all armed tracks.
 - `segments[].file`: relative to the `.osmt` file. `anchor` is either `{ "time_s": … }` (fixed, seconds from the record start) or `{ "song": <song id>, "offset_s": … }` (tied, FR-31). A segment whose track or song no longer exists is kept and shown as unplaced.
 - `auto_start`: whether an auto-marker may start this song's tied segments (FR-31); default false, so only Go and manual, remote or console markers start them.
-- `console.kind`: `"x32"` (also M32), `"wing"` or `"yamaha"` (TF, QL, CL, DM3, DM7).
+- `console.kind`: `"x32"` (also M32), `"wing"` or `"yamaha"` (TF, QL, CL, DM3, DM7); v0.4 adds `"dlive"` and `"avantis"`, with `console.midi_channel` (1–12, the console's base MIDI channel; default 1 for dLive, 12 for Avantis).
+- v0.4: `print` (play tracks; default false, omitted): record what the track sends (FR-33). Version 0.3 ignores it, and drops it if it saves the show.
 
 Session v2 adds to each marker a `source` (`"manual"`, `"remote"`, `"auto"`, `"console"`, `"go"`), an optional `kind` (`"song_start"`, `"song_end"`, absent for plain markers) and an optional `song` (setlist song id), and where the show folder was, for finding play-track media:
 
@@ -309,6 +323,8 @@ Session v2 adds to each marker a `source` (`"manual"`, `"remote"`, `"auto"`, `"c
 ],
 "show_folder": { "path": "D:/Shows/MyTour", "relative": "../../Shows/MyTour" }
 ```
+
+v0.4 adds to the session an optional `backup`: in the main copy, `{ "path": "E:/Backup/2026-12-05_Seattle" }`, and in the backup copy, `{ "of": "D:/Recordings/2026-12-05_Seattle" }`. It is information only (shown in the app); neither copy needs the other. Printed files are listed in `takes[].files` like recorded ones, with the play track's `track_id`.
 
 Marker `position_samples` stays relative to the start of its take, as in v1 (the same offset as the WAV cue point). `show_folder` is the folder of the `.osmt` used for the recording (absent if it was never saved): `segments[].file` in the session's show snapshot is relative to it. Playback tries `path`, then `relative` (from the recording folder), then asks the user to locate the folder. Where segments played is not stored: playback places them from the current show (FR-31).
 
@@ -362,6 +378,8 @@ A phone or an OSC controller (TouchOSC, Bitfocus Companion, a console's OSC outp
 
 On/off use separate addresses because a lone `0` argument is a button release (see above). Go is refused (with a status message) when not recording or at the end of the setlist; a second Go within 2 s is ignored, so a double press cannot skip a song. The status adds: current and next song, time in the song and its target, ahead/behind the set, the song's BPM, the click tempo and on/off, the last tapped BPM, auto-markers on/off, and whether the next song is waiting for Go.
 
+**v0.4 additions:** the status adds the backup state (`off`, `ok`, `behind`, `stopped`) and the backup drive's disk time (OSC `/osmt/status/backup`, `/osmt/status/backupdisk`). No new commands.
+
 ## Auto-markers (FR-27, v0.3)
 
 - **Level.** The disk writer measures each chosen track's RMS over 10 ms windows; the loudest chosen track's value is the window level. Tracks that are unavailable (FR-22) or not recording are ignored.
@@ -383,11 +401,13 @@ On/off use separate addresses because a lone `0` argument is a button release (s
 | Behringer X32, Midas M32 | OSC over UDP, port 10023 | input channel names and colors; scene recalls through the console's change notifications (renewed with `/xremote` about every 9 s) |
 | Behringer Wing | OSC over UDP, port 2223 | input channel names and colors; scene recalls |
 | Yamaha TF, QL, CL, DM3, DM7 | Yamaha's text control protocol over TCP, port 49280 (channel numbers counted from 0 in the protocol) | input channel names and colors; scene recalls (`NOTIFY` messages) |
+| Allen & Heath dLive (firmware 2.0+), Avantis (1.10+) (v0.4) | A&H MIDI over TCP, unencrypted, port 51325 (dLive: the MixRack) | input channel names and colors (dLive inputs 1–128, Avantis 1–64); scene recalls (the console sends the bank and program change it uses for a recall) |
 
 - The client sends only queries and subscription renewals, from a fixed list per console; a test checks that nothing else can be sent.
 - The console's address and type are set in Options → Console; the connection is off until the user reads names or switches on scene-recall markers.
 - Exact addresses and value ranges are checked against each manufacturer's documentation during the milestone. Every console needs a check on real hardware by the human; until then it is marked experimental in the app.
-- DiGiCo, Allen & Heath and other consoles use the CSV import (most can export a channel list).
+- **Allen & Heath (v0.4).** Messages use the console's base MIDI channel N (set on the console under Utility / Control / MIDI and in Options → Console). Queries: Get Channel Name `F0 00 00 1A 50 10 01 00 0N 01 CH F7` (reply `… 0N 02 CH <ASCII name> F7`) and Get Channel Colour `… 0N 04 CH F7` (reply `… 0N 05 CH Col F7`, Col 0–7: off, red, green, yellow, blue, purple, light blue, white). A recall arrives as `BN 00 BK CN SS`: scene = BK × 128 + SS + 1. The protocol has no scene names, so markers are named *Scene N*. The parser handles MIDI running status. There is no keep-alive message: a Get Channel Name for input 1 every 3 s serves as the heartbeat. The encrypted ports (username and password) are not used. Allen & Heath SQ is not included: its protocol has no name or colour queries, and does not document that a recall is sent.
+- DiGiCo, Allen & Heath SQ and other consoles use the CSV import (most can export a channel list).
 
 ## Play tracks (FR-31, v0.3)
 
@@ -397,6 +417,22 @@ On/off use separate addresses because a lone `0` argument is a button release (s
 - **In playback.** Segments are placed from their current positions: fixed segments at their time from the start of each recording run (each take not started by a splice); tied segments at each start marker of their song plus their offset; tied segments whose song never started are not played. Moving a segment (on an unlocked play track) takes effect at once, also while playing, so its timing can be adjusted against the recorded band and saved in the show for the next show. Seek and loop work as for recorded tracks. The play-track offset (`play_offset_ms`) shifts play tracks in playback only.
 - **Locking.** A locked play track's segments cannot be moved, nudged, re-tied, removed or added by hand; tied segments on it still start automatically on their song's marker. While recording, every segment is locked for hand edits.
 - **Click track.** The click is mixed into its play track on top of any segments.
+
+## Redundant recording (FR-32, v0.4)
+
+- **Setting.** Options → Backup: on/off and the backup folder. It is kept in the app's settings (each computer has its own drives), not in the show. The CLI takes `record --backup <folder>`.
+- **Folders.** Creating or opening a recording folder for recording also creates or opens `<backup folder>/<same name>`. Before a take starts, its file names are checked in both copies; if any exists in either, the take number moves on until all are new in both. A backup copy is never written into a folder that holds a different recording (its `session.json` must name the same recording, or the folder must be new).
+- **Writing.** The backup writer writes the same samples, file names, BWF time references, cue markers and session as the main writer, a little later. Waveform peak files are only written in the main copy (the backup's are rebuilt when it is opened).
+- **Failure.** If the backup ring fills (the backup drive is too slow), the backup is marked *behind*; if it stays full for 2 s, or a write fails, or the backup drive has less than 1 minute left, the backup is closed cleanly (headers rewritten, session saved, everything written so far stays playable) and *stopped* for the rest of the recording, with a warning in the app and the remote. The main recording is never affected. The next recording starts a fresh backup again.
+- **Disk time.** The transport shows the time left on each drive; the low-disk warning (30 min) applies to each. The main drive's limit stops the recording (NFR-09); the backup drive's only stops the backup.
+- **Crash recovery** works on each copy separately.
+
+## Print play tracks (FR-33, v0.4)
+
+- **Setting.** A *Print* toggle on each play track (lane header and show editor), saved in the show as `print`.
+- **What is printed.** The play track's lane after its segments, click and lane limiter, before mute and before output-channel summing: exactly what that track contributes to its output. While the play output is not running (no device output), nothing is printed.
+- **Timing.** Each printed sample is placed at the record position of the output frame it was sent on, so the printed file lines up sample-exactly with the recorded tracks. The time it takes to reach the console (output latency) is not included, as for playback (NFR-07).
+- **Files.** Same naming, take numbering, folders, BWF data, markers, header rewrites and backup copy as recorded tracks; the printed file's `bext` description says it was printed. A printed play track counts as recording for disk time.
 
 ## Repo, license and tooling
 
@@ -483,13 +519,25 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
    - Done when: fake-device tests start a tied segment within one buffer of Go, sample-exact at the marker; an auto-marker start skips exactly the elapsed samples; playback places tied segments at their song start markers plus offset; click beats land on exact samples across tempo changes; `assert_no_alloc` holds; human confirms with a band-style test on hardware.
 20. **Release v0.3.** Version 0.3.0, manual chapters, release candidate, human checks, draft release.
 
+**v0.4: belt and braces (FR-32, FR-33, FR-28 for Allen & Heath)**
+
+21. **Redundant recording.** Backup writer thread and ring in the engine, failure isolation, take numbers checked in both copies, per-drive disk time; Options → Backup; backup state in the transport and remote status; `osmt-cli record --backup`.
+   - Done when: fake-device tests show both copies hold identical files and sessions across 10 splices; a backup that fails (write error, drive removed, ring full) or runs out of space mid-take stops only the backup, leaves its files playable, and leaves the main recording sample-exact with 0 dropouts; take numbers never collide in either copy; each copy recovers after a simulated crash; human confirms with two real drives, unplugging the backup mid-take.
+22. **Print play tracks.** Print toggle, the print ring from the output callback, printed files in each take (and the backup), lanes and manual.
+   - Done when: fake-device tests show a printed file equals the samples sent (fixed and tied segments, the click, late-start skips, underrun silence), aligned sample-exact with the record tracks, across splices; `assert_no_alloc` holds; a v0.3 show without `print` loads unchanged; human confirms in a DAW.
+23. **Allen & Heath.** dLive and Avantis client in `osmt-console` (names, colors, scene recalls, running status, heartbeat); Options → Console, the import preview and `osmt-cli console-names` / `console-watch`.
+   - Done when: a simulated console over loopback TCP returns names and colors and sends recalls from all four banks, which place *Scene N* markers while recording; a dropped connection is reported and recovers; a test shows only the two Get queries are ever sent; human confirms on each A&H console available.
+24. **Release v0.4.** Version 0.4.0, manual chapters, release candidate, human checks, draft release.
+
 ## Roadmap and open questions
 
 **v0.2 (released 2026-12-04):** OSC and phone remote (FR-17, "Remote control"; milestones 10 to 13). (The original v0.2 goals, selection and export, shipped in v0.1.)
 
 **v0.3 (released 2026-12-05):** auto-markers, console channel names and scene recalls, setlist and pacing, click and tap tempo, play tracks (FR-27 to FR-31; milestones 14 to 20).
 
-**Not yet planned:** redundant recording to a second drive, per-track playback gain trims, recording what play tracks send, MIDI program changes as a marker source, console channel-name import from DiGiCo and Allen & Heath (other than CSV).
+**v0.4 (planned):** redundant recording to a backup drive (FR-32), printing play tracks (FR-33), Allen & Heath dLive and Avantis names, colors and scene recalls (FR-28); milestones 21 to 24.
+
+**Not yet planned:** per-track playback gain trims, pre-roll (recording the seconds before Record is pressed), MIDI program changes as a marker source, console channel-name import from DiGiCo and Allen & Heath SQ (other than CSV).
 
 **Open questions**
 
