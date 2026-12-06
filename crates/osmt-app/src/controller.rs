@@ -35,9 +35,9 @@ use osmt_core::{
     RecordingFolder, Session, ShowConfig, Take, Track,
 };
 use osmt_engine::{
-    AutoSplice, Device, EngineError, ExportEvent, Exporter, InputConfig, MeterReader, MeterValue,
-    OutputConfig, PeakLoader, Player, PlayerEvent, PlayerOptions, Recorder, RecorderEvent,
-    RecorderOptions, StopReason,
+    AutoSplice, BackupState, Device, EngineError, ExportEvent, Exporter, InputConfig, MeterReader,
+    MeterValue, OutputConfig, PeakLoader, Player, PlayerEvent, PlayerOptions, Recorder,
+    RecorderEvent, RecorderOptions, StopReason,
 };
 
 use crate::settings::Settings;
@@ -157,6 +157,8 @@ pub struct Controller {
     messages: Vec<Message>,
     disk: Option<DiskStatus>,
     disk_checked: Option<Instant>,
+    backup_disk: Option<DiskStatus>,
+    backup_refused: bool,
     dropout_frames: u64,
     pending_recovery: Vec<PathBuf>,
     input_reopened: Option<Instant>,
@@ -243,6 +245,8 @@ impl Controller {
             messages: Vec::new(),
             disk: None,
             disk_checked: None,
+            backup_disk: None,
+            backup_refused: false,
             dropout_frames: 0,
             pending_recovery: Vec::new(),
             input_reopened: None,
@@ -304,6 +308,29 @@ impl Controller {
     pub fn edit_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         f(&mut self.settings);
         self.save_settings();
+    }
+
+    /// Sets the backup copy (FR-32): on/off and the backup folder. Takes
+    /// effect at the next record start; refused while recording.
+    pub fn set_backup(&mut self, enabled: bool, folder: Option<PathBuf>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Change the backup when not recording.");
+        }
+        if enabled && folder.is_none() {
+            return msg("Choose a backup folder first.");
+        }
+        if let (Some(f), Some(main)) = (&folder, &self.folder) {
+            if f.starts_with(main.root()) {
+                return msg("The backup folder cannot be inside the recording folder.");
+            }
+        }
+        self.edit_settings(|s| {
+            s.backup.enabled = enabled;
+            s.backup.folder = folder;
+        });
+        self.disk_checked = None;
+        self.backup_disk = None;
+        Ok(())
     }
 
     /// Saves settings (errors become messages).
@@ -787,7 +814,25 @@ impl Controller {
             return msg("No input device is open.");
         };
         let start_frame = rec.input().stats().frames();
-        let take = rec.record(folder, session.clone())?;
+        // The backup copy (FR-32): a backup that cannot start never stops
+        // the main recording; it is reported and the recording goes on.
+        self.backup_refused = false;
+        let mut backup_warning = None;
+        let backup = match self.settings.backup.active_folder() {
+            Some(root) => match folder.prepare_backup(root) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    self.backup_refused = true;
+                    backup_warning = Some(format!("No backup copy for this recording: {e}."));
+                    None
+                }
+            },
+            None => None,
+        };
+        let take = rec.record_with_backup(folder, session.clone(), backup)?;
+        if let Some(w) = backup_warning {
+            self.warn(w);
+        }
         self.session = Some(session);
         self.play_take = None;
         self.loop_range = None;
@@ -821,10 +866,17 @@ impl Controller {
         let result = r.stop();
         self.rec = None;
         self.auto_state = None;
+        // The writer has finished: handle its last events now, so a stale
+        // `Stopped` cannot end a recording started before the next tick.
+        self.drain_recorder();
         let session = result?;
         self.playhead = 0;
         self.session = Some(session);
-        self.info("Recording stopped.");
+        if self.backup_finishing() {
+            self.info("Recording stopped. The backup copy is finishing its last seconds.");
+        } else {
+            self.info("Recording stopped.");
+        }
         Ok(())
     }
 
@@ -923,6 +975,39 @@ impl Controller {
     /// Disk space and recording time left.
     pub fn disk(&self) -> Option<DiskStatus> {
         self.disk
+    }
+
+    /// Disk space and recording time left on the backup drive (FR-32),
+    /// when the backup is on.
+    pub fn backup_disk(&self) -> Option<DiskStatus> {
+        self.settings.backup.active_folder().and(self.backup_disk)
+    }
+
+    /// The backup copy's state (FR-32): [`BackupState::Off`] when the
+    /// backup is off or not recording.
+    pub fn backup_state(&self) -> BackupState {
+        if self.rec.is_none() || self.settings.backup.active_folder().is_none() {
+            return BackupState::Off;
+        }
+        if self.backup_refused {
+            return BackupState::Stopped;
+        }
+        self.recorder
+            .as_ref()
+            .map_or(BackupState::Off, Recorder::backup_state)
+    }
+
+    /// Whether the backup is still writing the end of a stopped recording.
+    pub fn backup_finishing(&self) -> bool {
+        self.recorder.as_ref().is_some_and(Recorder::backup_busy)
+    }
+
+    /// Waits up to `timeout` for the backup to finish the end of a stopped
+    /// recording (quit, tests). Returns whether it finished.
+    pub fn wait_backup(&self, timeout: Duration) -> bool {
+        self.recorder
+            .as_ref()
+            .is_none_or(|r| r.wait_backup(timeout))
     }
 
     // ------------------------------------------------------------ playback
@@ -1577,6 +1662,31 @@ impl Controller {
                         seconds_left / 60.0
                     ));
                 }
+                RecorderEvent::Backup { state, message } => {
+                    if let Some(m) = message {
+                        if state == BackupState::Stopped {
+                            self.error(format!("{m} The main recording carries on."));
+                        } else {
+                            self.warn(m);
+                        }
+                    }
+                }
+                RecorderEvent::BackupDisk {
+                    free_bytes,
+                    seconds_left,
+                } => {
+                    self.backup_disk = Some(DiskStatus {
+                        free_bytes,
+                        seconds_left,
+                        low: seconds_left < DISK_WARN_SECONDS,
+                    });
+                }
+                RecorderEvent::BackupDiskLow { seconds_left } => {
+                    self.warn(format!(
+                        "Backup disk nearly full: {:.0} minutes left.",
+                        seconds_left / 60.0
+                    ));
+                }
                 RecorderEvent::Stopped { session, reason } => {
                     let was = self.rec.take().is_some();
                     self.auto_state = None;
@@ -1666,18 +1776,24 @@ impl Controller {
             Some(ch) => self.show.recordable_tracks(ch).len(),
             None => self.show.tracks().iter().filter(|t| t.armed).count(),
         };
-        self.disk = osmt_engine::disk_time_left(
-            folder.root(),
-            tracks.max(1),
-            self.show.sample_rate,
-            self.show.sample_format,
-        )
-        .ok()
-        .map(|(free_bytes, seconds_left)| DiskStatus {
-            free_bytes,
-            seconds_left,
-            low: seconds_left < DISK_WARN_SECONDS,
-        });
+        let status = |root: &Path| {
+            osmt_engine::disk_time_left(
+                root,
+                tracks.max(1),
+                self.show.sample_rate,
+                self.show.sample_format,
+            )
+            .ok()
+            .map(|(free_bytes, seconds_left)| DiskStatus {
+                free_bytes,
+                seconds_left,
+                low: seconds_left < DISK_WARN_SECONDS,
+            })
+        };
+        let disk = status(folder.root());
+        let backup = self.settings.backup.active_folder().and_then(status);
+        self.disk = disk;
+        self.backup_disk = backup;
     }
 
     // -------------------------------------------------------- test helpers

@@ -15,10 +15,12 @@
 //! between two markers. Export (FR-16) works on the selection or on every
 //! marker section.
 //!
-//! Options → Remote control (FR-17) is in [`remote_window`]. Play-track
+//! Options → Remote control (FR-17) is in [`remote_window`], Options →
+//! Backup (FR-32) in [`backup_window`]. Play-track
 //! lanes and the Add audio file dialog (FR-31) are in [`play_lanes`].
 
 pub mod automark_window;
+pub mod backup_window;
 pub mod console_window;
 pub mod play_lanes;
 pub mod remote_window;
@@ -130,6 +132,8 @@ pub struct OsmtApp {
     /// Options → Remote control.
     pub remote: remote_window::RemoteWindow,
     remote_wake_set: bool,
+    /// Options → Backup (FR-32).
+    pub backup: backup_window::BackupWindow,
     /// Whether the Auto-markers window is open (FR-27).
     pub auto_markers_open: bool,
     /// Options → Console and Tracks → Import names (FR-28).
@@ -171,6 +175,7 @@ impl OsmtApp {
             export_name: String::new(),
             remote: remote_window::RemoteWindow::default(),
             remote_wake_set: false,
+            backup: backup_window::BackupWindow::default(),
             auto_markers_open: false,
             console: console_window::ConsoleWindows::default(),
             setlist: setlist_window::SetlistWindow::default(),
@@ -213,6 +218,7 @@ impl OsmtApp {
         self.show_editor_window(&ctx);
         self.paste_window(&ctx);
         self.remote_window(&ctx, now);
+        self.backup_window(&ctx);
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.setlist_window(&ctx);
@@ -548,6 +554,14 @@ impl OsmtApp {
             .clicked()
         {
             self.remote.open = true;
+            ui.close();
+        }
+        if ui
+            .button("Backup…")
+            .on_hover_text("A second copy of every recording on another drive (FR-32)")
+            .clicked()
+        {
+            self.backup.open = true;
             ui.close();
         }
     }
@@ -931,6 +945,7 @@ impl OsmtApp {
                     ui.label(text);
                 }
             }
+            self.backup_status(ui);
             let drops = self.ctl.dropout_frames();
             let drop_text = format!("Dropouts: {drops}");
             if drops > 0 {

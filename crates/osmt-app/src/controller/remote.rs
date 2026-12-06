@@ -13,10 +13,11 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_core::MarkerSource;
+use osmt_engine::BackupState;
 use osmt_remote::{
-    generate_pin, valid_pin, MarkerStatus, OscConfig, OscServer, RemoteCommand, RemoteMessage,
-    RemoteRequest, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WakeFn, WebConfig,
-    WebServer,
+    generate_pin, valid_pin, BackupStatus, MarkerStatus, OscConfig, OscServer, RemoteCommand,
+    RemoteMessage, RemoteRequest, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WakeFn,
+    WebConfig, WebServer,
 };
 
 use super::{msg, AppResult, Controller, Mode};
@@ -352,6 +353,13 @@ impl Controller {
             take,
             recording_time: self.record_elapsed().map(|d| d.as_secs_f64()),
             disk_time_left: self.disk.map(|d| d.seconds_left),
+            backup: match self.backup_state() {
+                BackupState::Off => BackupStatus::Off,
+                BackupState::Ok => BackupStatus::Ok,
+                BackupState::Behind => BackupStatus::Behind,
+                BackupState::Stopped => BackupStatus::Stopped,
+            },
+            backup_disk_time_left: self.backup_disk().map(|d| d.seconds_left),
             dropouts: self.dropout_frames,
             looping: self.loop_range.is_some(),
             auto_markers: self.auto_markers_on(),

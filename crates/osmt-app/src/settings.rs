@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Per-user app settings: last device choice (FR-02), recent show
-//! configs and recording folders (FR-13) and the remote (FR-17). Stored as JSON in the OS config
+//! configs and recording folders (FR-13), the remote (FR-17) and the
+//! backup folder (FR-32). Stored as JSON in the OS config
 //! directory. A missing or unreadable file gives the defaults; this file
 //! never holds anything that cannot be recreated.
 
@@ -35,6 +36,31 @@ pub struct Settings {
     pub auto_splice_gb: Option<f64>,
     /// OSC and phone remote (FR-17).
     pub remote: RemoteSettings,
+    /// Backup copy on a second drive (FR-32).
+    pub backup: BackupSettings,
+}
+
+/// Redundant recording settings (FR-32, SPEC "Redundant recording").
+/// Kept per computer, not in the show: each computer has its own drives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupSettings {
+    /// Write a backup copy (off by default).
+    pub enabled: bool,
+    /// The backup folder; each recording folder gets a folder with the
+    /// same name inside it.
+    pub folder: Option<PathBuf>,
+}
+
+impl BackupSettings {
+    /// The backup folder when the backup is on and a folder is set.
+    pub fn active_folder(&self) -> Option<&Path> {
+        if self.enabled {
+            self.folder.as_deref()
+        } else {
+            None
+        }
+    }
 }
 
 /// Remote control settings (FR-17, SPEC "Remote control").
