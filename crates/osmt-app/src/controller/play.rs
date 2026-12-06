@@ -313,6 +313,16 @@ impl Controller {
         Ok(())
     }
 
+    /// Sets whether a play track is printed while recording (FR-33): what
+    /// it sends is written to a file in each take. Not while recording.
+    pub fn set_track_print(&mut self, id: u32, print: bool) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Change printing before recording.");
+        }
+        self.edit_show(|s| s.set_print(id, print))?;
+        Ok(())
+    }
+
     /// Locks or unlocks a play track's segments.
     pub fn set_track_locked(&mut self, id: u32, locked: bool) -> AppResult<()> {
         self.edit_show(|s| s.set_locked(id, locked))?;

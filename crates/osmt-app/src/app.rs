@@ -2129,20 +2129,35 @@ impl OsmtApp {
                             }
                             self.name_field(ui, t, 200.0);
                             let mut mode = t.mode;
+                            let mut print = t.print;
                             ui.add_enabled_ui(!self.ctl.is_recording(), |ui| {
-                                egui::ComboBox::from_id_salt(("mode", t.id))
-                                    .width(70.0)
-                                    .selected_text(match mode {
-                                        TrackMode::Record => "Record",
-                                        TrackMode::Play => "Play",
-                                    })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut mode, TrackMode::Record, "Record");
-                                        ui.selectable_value(&mut mode, TrackMode::Play, "Play");
-                                    });
+                                ui.horizontal(|ui| {
+                                    egui::ComboBox::from_id_salt(("mode", t.id))
+                                        .width(70.0)
+                                        .selected_text(match mode {
+                                            TrackMode::Record => "Record",
+                                            TrackMode::Play => "Play",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(
+                                                &mut mode,
+                                                TrackMode::Record,
+                                                "Record",
+                                            );
+                                            ui.selectable_value(&mut mode, TrackMode::Play, "Play");
+                                        });
+                                    if t.is_play() {
+                                        ui.checkbox(&mut print, "Print").on_hover_text(
+                                            "Write what this play track sends to a file in each take (FR-33)",
+                                        );
+                                    }
+                                });
                             });
                             if mode != t.mode {
                                 let r = self.ctl.set_track_mode(t.id, mode);
+                                self.report(r);
+                            } else if print != t.print {
+                                let r = self.ctl.set_track_print(t.id, print);
                                 self.report(r);
                             }
                             let mut ch = t.channel;

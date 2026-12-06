@@ -274,3 +274,53 @@ fn play_lanes_and_the_add_dialog_draw() {
     assert_eq!(segs.len(), 1);
     assert_eq!(segs[0].at, 480);
 }
+
+#[test]
+fn a_printed_play_track_gets_a_file_but_playback_plays_its_segments() {
+    let dir = TestDir::new("print");
+    let (mut ctl, p) = setup(&dir.0);
+    let media = read_wav(&source());
+    let seg = ctl.show().segments()[0].id;
+    // Only play tracks print.
+    let rec_track = ctl.show().tracks()[0].id;
+    assert!(ctl.set_track_print(rec_track, true).is_err());
+    ctl.set_track_print(p, true).unwrap();
+    assert!(ctl.show_dirty(), "print is saved in the show");
+    ctl.save_show(None).unwrap();
+
+    wait_cued(&mut ctl);
+    ctl.record().unwrap();
+    assert!(
+        ctl.set_track_print(p, false).is_err(),
+        "not while recording"
+    );
+    let out = step(&mut ctl, 30);
+    ctl.stop_recording().unwrap();
+    let session = ctl.session().unwrap().clone();
+    let take = &session.takes[0];
+    let file = take
+        .files
+        .iter()
+        .find(|f| f.track_id == p)
+        .expect("printed file");
+    let path = dir.0.join("rec").join(&take.folder).join(&file.file);
+    let printed = read_wav(&path);
+    let sent = channel(&out, 3);
+    assert_eq!(printed.len(), sent.len());
+    // 24-bit file: equal within one step of 24-bit PCM.
+    for (i, (a, b)) in printed.iter().zip(&sent).enumerate() {
+        assert!((a - b).abs() <= 1.0 / 8_388_608.0, "sample {i}: {a} vs {b}");
+    }
+    assert!(printed[480..].iter().any(|&v| v != 0.0));
+
+    // Playback plays the segment from where it is now (5 ms), not the
+    // printed file (10 ms).
+    ctl.set_segment_anchor(seg, Anchor::Fixed { time_s: 0.005 })
+        .unwrap();
+    ctl.play().unwrap();
+    settle(&mut ctl);
+    let out = ctl.step_output(10).unwrap();
+    let ch3 = channel(&out, 3);
+    assert!(ch3[..240].iter().all(|&v| v == 0.0));
+    assert_eq!(&ch3[240..640], &media[..400], "segments, not the print");
+}

@@ -1772,10 +1772,18 @@ impl Controller {
             self.disk = None;
             return;
         };
-        let tracks = match self.input_channels() {
-            Some(ch) => self.show.recordable_tracks(ch).len(),
-            None => self.show.tracks().iter().filter(|t| t.armed).count(),
-        };
+        // Printed play tracks record too (FR-33).
+        let printed = self
+            .show
+            .tracks()
+            .iter()
+            .filter(|t| t.is_play() && t.print)
+            .count();
+        let tracks = printed
+            + match self.input_channels() {
+                Some(ch) => self.show.recordable_tracks(ch).len(),
+                None => self.show.tracks().iter().filter(|t| t.armed).count(),
+            };
         let status = |root: &Path| {
             osmt_engine::disk_time_left(
                 root,

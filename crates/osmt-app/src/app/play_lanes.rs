@@ -120,6 +120,27 @@ impl OsmtApp {
             let r = self.ctl.set_track_locked(t.id, !t.locked);
             self.report(r);
         }
+        let print_tip = if t.print {
+            "Printing: while recording, what this track sends is written to a file in each take (FR-33). Click to stop printing."
+        } else {
+            "Print: while recording, write what this track sends to a file in each take, for the DAW and export (FR-33)."
+        };
+        let print_text = if t.print && recording {
+            RichText::new("PRINT")
+                .color(Color32::from_rgb(255, 90, 90))
+                .strong()
+        } else {
+            RichText::new("Print")
+        };
+        if ui
+            .add_enabled(!recording, Button::new(print_text).selected(t.print))
+            .on_hover_text(print_tip)
+            .on_disabled_hover_text(print_tip)
+            .clicked()
+        {
+            let r = self.ctl.set_track_print(t.id, !t.print);
+            self.report(r);
+        }
         let can_add = !recording && !t.locked;
         if ui
             .add_enabled(can_add, Button::new("+ Audio"))
