@@ -18,20 +18,23 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
-    naming, rfc3339_utc, Anchor, AutoEvent, AutoMarkerSettings, AutoState, ClickSettings,
-    MarkerKind, MarkerSource, NewMarker, RecordingFolder, Session, Setlist, SetlistCursor,
-    ShowConfig, Take, TakeAllocation, Tempo,
+    naming, rfc3339_utc, Anchor, AutoEvent, AutoMarkerSettings, AutoState, BackupFolder,
+    BackupLink, ClickSettings, MarkerKind, MarkerSource, NewMarker, RecordingFolder, Session,
+    Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation, Tempo,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
 
 use crate::automark::AutoLevels;
+use crate::backup::{
+    BackupOptions, BackupSetup, BackupState, BackupTrack, BackupWriter, Draining, SharedState,
+};
 use crate::capture::{CaptureConsumer, Dropout};
 use crate::device::Device;
 use crate::error::{EngineError, Result};
@@ -90,6 +93,9 @@ pub struct RecorderOptions {
     pub peak_event_interval: Duration,
     /// How often the recovery autosave is written (FR-13: 10 s).
     pub autosave_interval: Duration,
+    /// Backup copy settings (FR-32); the backup folder is given per
+    /// recording, see [`Recorder::record_with_backup`].
+    pub backup: BackupOptions,
 }
 
 impl Default for RecorderOptions {
@@ -107,6 +113,7 @@ impl Default for RecorderOptions {
             free_space: Arc::new(|p: &Path| fs4::available_space(p)),
             peak_event_interval: Duration::from_millis(100),
             autosave_interval: Duration::from_secs(10),
+            backup: BackupOptions::default(),
         }
     }
 }
@@ -123,6 +130,7 @@ impl std::fmt::Debug for RecorderOptions {
             .field("disk_warn_seconds", &self.disk_warn_seconds)
             .field("disk_stop_seconds", &self.disk_stop_seconds)
             .field("disk_stop_bytes", &self.disk_stop_bytes)
+            .field("backup", &self.backup)
             .finish_non_exhaustive()
     }
 }
@@ -203,12 +211,34 @@ pub enum RecorderEvent {
     },
     /// A non-fatal or fatal error, as text for the log/UI.
     Error(String),
+    /// The backup copy's state changed (FR-32), with a message to show
+    /// when it stopped.
+    Backup {
+        /// New state.
+        state: BackupState,
+        /// Why, when it stopped.
+        message: Option<String>,
+    },
+    /// Free space on the backup drive, about once a second (FR-32).
+    BackupDisk {
+        /// Free bytes.
+        free_bytes: u64,
+        /// Recording time left there.
+        seconds_left: f64,
+    },
+    /// Less than [`RecorderOptions::disk_warn_seconds`] left on the backup
+    /// drive.
+    BackupDiskLow {
+        /// Recording time left there.
+        seconds_left: f64,
+    },
 }
 
 enum Command {
     Record {
         folder: RecordingFolder,
         session: Box<Session>,
+        backup: Option<BackupFolder>,
         at: u64,
         reply: Sender<Result<u32>>,
     },
@@ -247,6 +277,10 @@ pub struct Recorder {
     /// writer when recording ends by itself.
     play_until: Arc<AtomicU64>,
     playout: Option<Playout>,
+    /// The backup copy's state (FR-32).
+    backup_state: Arc<SharedState>,
+    /// Backup threads finishing the end of a recording.
+    draining: Arc<Mutex<Vec<Draining>>>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -276,14 +310,20 @@ impl Recorder {
         let control = Arc::new(PlayControl::new(Arc::new(move |e: String| {
             let _ = errors.send(RecorderEvent::Error(format!("Play tracks: {e}")));
         })));
+        let backup_state = Arc::new(SharedState::default());
+        let draining = Arc::new(Mutex::new(Vec::new()));
         let writer = Writer::new(
             capture,
             usize::from(input.channels()),
             input.sample_rate(),
             options,
             ev_tx.clone(),
-            play_until.clone(),
-            control.clone(),
+            WriterShared {
+                play_until: play_until.clone(),
+                control: control.clone(),
+                backup_state: backup_state.clone(),
+                draining: draining.clone(),
+            },
         );
         let thread = std::thread::Builder::new()
             .name("osmt-disk-writer".into())
@@ -298,6 +338,8 @@ impl Recorder {
             control,
             play_until,
             playout: None,
+            backup_state,
+            draining,
         })
     }
 
@@ -324,6 +366,29 @@ impl Recorder {
     /// same frame (FR-31), from the media folder `session.show_folder`, and
     /// tied segments start on their songs' start markers.
     pub fn record(&mut self, folder: RecordingFolder, session: Session) -> Result<u32> {
+        self.record_with_backup(folder, session, None)
+    }
+
+    /// Like [`record`](Self::record), and also writes a complete second
+    /// copy into `backup` (FR-32), from [`RecordingFolder::prepare_backup`].
+    /// Take numbers start at least at its `min_take`. The backup is written
+    /// by its own thread: if it falls behind, fails or fills up, it stops
+    /// and the recording carries on (see [`RecorderEvent::Backup`]).
+    pub fn record_with_backup(
+        &mut self,
+        folder: RecordingFolder,
+        mut session: Session,
+        backup: Option<BackupFolder>,
+    ) -> Result<u32> {
+        // The previous recording's backup finishes first (it may write
+        // into the same folder).
+        if !self.wait_backup(Duration::from_secs(5)) {
+            tracing::warn!("the previous recording's backup did not finish in time");
+        }
+        session.backup = backup.as_ref().map(|b| BackupLink {
+            path: Some(b.folder.root().to_path_buf()),
+            of: None,
+        });
         let at = self.input.stats().frames();
         self.control.begin_recording(session.show.setlist.clone());
         if let Some(p) = &mut self.playout {
@@ -339,6 +404,7 @@ impl Recorder {
             .send(Command::Record {
                 folder,
                 session: Box::new(session),
+                backup,
                 at,
                 reply,
             })
@@ -434,6 +500,36 @@ impl Recorder {
             p.recue();
         }
         r
+    }
+
+    // ------------------------------------------------------------ backup
+
+    /// The backup copy's state (FR-32).
+    pub fn backup_state(&self) -> BackupState {
+        self.backup_state.get()
+    }
+
+    /// Whether a backup is still writing the end of a recording that has
+    /// stopped (it can be up to the backup buffer behind).
+    pub fn backup_busy(&self) -> bool {
+        self.draining
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|d| !d.is_finished())
+    }
+
+    /// Waits for backups finishing a stopped recording, up to `timeout`
+    /// each; one that does not finish is asked to stop and close its files.
+    /// Returns whether all finished in time.
+    pub fn wait_backup(&self, timeout: Duration) -> bool {
+        let all: Vec<Draining> =
+            std::mem::take(&mut *self.draining.lock().unwrap_or_else(PoisonError::into_inner));
+        let mut ok = true;
+        for d in all {
+            ok &= d.wait(timeout);
+        }
+        ok
     }
 
     // ------------------------------------------------------- play tracks
@@ -655,6 +751,8 @@ impl Drop for Recorder {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        // Let the backup write what it still holds.
+        self.wait_backup(Duration::from_secs(30));
     }
 }
 
@@ -778,6 +876,10 @@ struct Recording {
     last_disk: Instant,
     disk_warned: bool,
     last_peaks: Instant,
+    /// Lowest take number to use (free in the backup copy, FR-32).
+    min_take: u32,
+    /// The backup copy, while it takes part (FR-32).
+    backup: Option<BackupWriter>,
 }
 
 impl Recording {
@@ -786,6 +888,14 @@ impl Recording {
         let setlist = self.session.show.setlist.as_ref()?;
         self.cursor.next(setlist).map(|s| s.id)
     }
+}
+
+/// State the writer shares with the [`Recorder`].
+struct WriterShared {
+    play_until: Arc<AtomicU64>,
+    control: Arc<PlayControl>,
+    backup_state: Arc<SharedState>,
+    draining: Arc<Mutex<Vec<Draining>>>,
 }
 
 struct Writer {
@@ -807,6 +917,8 @@ struct Writer {
     play_until: Arc<AtomicU64>,
     /// Song starts go to the play output (tied segments, click tempo).
     control: Arc<PlayControl>,
+    backup_state: Arc<SharedState>,
+    draining: Arc<Mutex<Vec<Draining>>>,
 }
 
 impl Writer {
@@ -816,9 +928,14 @@ impl Writer {
         sample_rate: u32,
         opts: RecorderOptions,
         events: Sender<RecorderEvent>,
-        play_until: Arc<AtomicU64>,
-        control: Arc<PlayControl>,
+        shared: WriterShared,
     ) -> Self {
+        let WriterShared {
+            play_until,
+            control,
+            backup_state,
+            draining,
+        } = shared;
         Writer {
             cap,
             channels: channels.max(1),
@@ -836,6 +953,8 @@ impl Writer {
             paused: false,
             play_until,
             control,
+            backup_state,
+            draining,
         }
     }
 
@@ -891,10 +1010,11 @@ impl Writer {
             Command::Record {
                 folder,
                 session,
+                backup,
                 at,
                 reply,
             } => {
-                let r = self.start(folder, *session, at);
+                let r = self.start(folder, *session, backup, at);
                 let _ = reply.send(r);
             }
             Command::Splice { at } => {
@@ -966,7 +1086,13 @@ impl Writer {
 
     // ---------------------------------------------------------------- start
 
-    fn start(&mut self, folder: RecordingFolder, mut session: Session, at: u64) -> Result<u32> {
+    fn start(
+        &mut self,
+        folder: RecordingFolder,
+        mut session: Session,
+        backup: Option<BackupFolder>,
+        at: u64,
+    ) -> Result<u32> {
         if self.rec.is_some() {
             return Err(EngineError::AlreadyRecording);
         }
@@ -997,11 +1123,26 @@ impl Writer {
             .map(|t| t.start_sample + t.length_samples)
             .max()
             .unwrap_or(0);
-        let current = open_take(&folder, &session, &tracks, spec, &self.opts, base_sample)?;
+        let min_take = backup.as_ref().map_or(1, |b| b.min_take);
+        let current = open_take(
+            &folder,
+            &session,
+            &tracks,
+            spec,
+            &self.opts,
+            base_sample,
+            min_take,
+        )?;
         let take = new_take(&current, base_sample, false);
         let number = take.id;
         session.add_take(take);
         folder.save_session(&session)?;
+        let backup = backup.and_then(|b| {
+            self.start_backup(b, &folder, &tracks, spec, &current, base_sample, &session)
+        });
+        if backup.is_none() {
+            self.backup_state.set_off();
+        }
 
         let bytes_per_sample = u64::from(format.bytes_per_sample());
         let auto_limit = [
@@ -1052,6 +1193,8 @@ impl Writer {
             last_disk: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
             disk_warned: false,
             last_peaks: now,
+            min_take,
+            backup,
         };
         rec.next = self.preopen(&rec);
         let next_song = rec.next_song();
@@ -1066,6 +1209,59 @@ impl Writer {
         Ok(number)
     }
 
+    /// Starts the backup copy of a recording (FR-32) with its first take.
+    /// A backup that cannot start is reported; the recording goes on.
+    #[allow(clippy::too_many_arguments)]
+    fn start_backup(
+        &self,
+        backup: BackupFolder,
+        main: &RecordingFolder,
+        tracks: &[RecTrack],
+        spec: WavSpec,
+        first: &OpenTake,
+        start_sample: u64,
+        session: &Session,
+    ) -> Option<BackupWriter> {
+        let setup = BackupSetup {
+            folder: backup.folder,
+            main_root: main.root().to_path_buf(),
+            tracks: tracks
+                .iter()
+                .map(|t| BackupTrack {
+                    channel_index: t.channel_index,
+                    name: t.name.clone(),
+                })
+                .collect(),
+            channels: self.channels,
+            spec,
+            wav: self.opts.wav,
+            free_space: self.opts.free_space.clone(),
+            disk_warn_seconds: self.opts.disk_warn_seconds,
+            opts: self.opts.backup.clone(),
+            events: self.events.clone(),
+            state: self.backup_state.clone(),
+        };
+        match BackupWriter::start(setup, self.sample_rate) {
+            Ok(b) => {
+                b.open(first.alloc.number, file_names(first), start_sample);
+                b.session(session);
+                self.emit(RecorderEvent::Backup {
+                    state: BackupState::Ok,
+                    message: None,
+                });
+                Some(b)
+            }
+            Err(e) => {
+                self.backup_state.set_stopped();
+                self.emit(RecorderEvent::Backup {
+                    state: BackupState::Stopped,
+                    message: Some(format!("Backup could not start: {e}.")),
+                });
+                None
+            }
+        }
+    }
+
     /// Pre-opens the next take's files; on failure the splice opens them itself.
     fn preopen(&self, rec: &Recording) -> Option<OpenTake> {
         match open_take(
@@ -1075,6 +1271,7 @@ impl Writer {
             rec.spec,
             &self.opts,
             0,
+            rec.min_take,
         ) {
             Ok(t) => Some(t),
             Err(e) => {
@@ -1222,6 +1419,9 @@ impl Writer {
         if let Some(msg) = failed {
             self.fail(msg);
             return;
+        }
+        if let Some(backup) = &mut rec.backup {
+            backup.audio(a, b, n);
         }
         if let Some(auto) = &mut rec.auto {
             let before = auto.state();
@@ -1394,6 +1594,9 @@ impl Writer {
                         label: name.clone(),
                     });
                 }
+                if let Some(b) = &rec.backup {
+                    b.marker(take, id, pos, name.clone());
+                }
             }
             if let Some(m) = rec.session.markers.iter().find(|m| m.id == id) {
                 let _ = self.events.send(RecorderEvent::MarkerAdded(m.clone()));
@@ -1418,6 +1621,7 @@ impl Writer {
                 rec.spec,
                 &self.opts,
                 start_sample,
+                rec.min_take,
             ),
         };
         let mut next = match next {
@@ -1455,6 +1659,11 @@ impl Writer {
         rec.session.add_take(take);
         if let Err(e) = rec.folder.save_session(&rec.session) {
             self.emit(RecorderEvent::Error(format!("saving session: {e}")));
+        }
+        if let Some(b) = &rec.backup {
+            b.close();
+            b.open(number, file_names(&rec.current), start_sample);
+            b.session(&rec.session);
         }
         rec.next = self.preopen(&rec);
         self.rec = Some(rec);
@@ -1545,6 +1754,14 @@ impl Writer {
             }
             Err(e) => self.emit(RecorderEvent::Error(format!("saving session: {e}"))),
         }
+        if let Some(b) = rec.backup.take() {
+            if let Some(d) = b.finish(&rec.session) {
+                self.draining
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(d);
+            }
+        }
         let session = rec.session;
         self.emit(RecorderEvent::Stopped {
             session: Box::new(session.clone()),
@@ -1593,6 +1810,9 @@ impl Writer {
             }
             if let Err(e) = rec.folder.save_autosave(&rec.session) {
                 self.emit(RecorderEvent::Error(format!("autosave: {e}")));
+            }
+            if let Some(b) = &rec.backup {
+                b.autosave(&rec.session);
             }
         }
         let mut disk_full = false;
@@ -1651,9 +1871,10 @@ fn open_take(
     spec: WavSpec,
     opts: &RecorderOptions,
     start_sample: u64,
+    min_take: u32,
 ) -> Result<OpenTake> {
     let ids: Vec<u32> = tracks.iter().map(|t| t.track_id).collect();
-    let alloc = folder.allocate_take(session, &ids)?;
+    let alloc = folder.allocate_take_from(session, &ids, min_take)?;
     let peaks_dir = folder.take_peaks_dir(alloc.number);
     std::fs::create_dir_all(&peaks_dir).map_err(|e| EngineError::Io(peaks_dir.clone(), e))?;
     let now = SystemTime::now();
@@ -1678,6 +1899,11 @@ fn open_take(
         });
     }
     Ok(OpenTake { alloc, files })
+}
+
+/// The file names of a take's tracks, in track order.
+fn file_names(t: &OpenTake) -> Vec<String> {
+    t.alloc.files.iter().map(|f| f.file.clone()).collect()
 }
 
 fn new_take(t: &OpenTake, start_sample: u64, spliced: bool) -> Take {

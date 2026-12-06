@@ -6,7 +6,8 @@
 //! - Input streams with lock-free peak meters (FR-11, NFR-01).
 //! - [`Recorder`]: capture ring, disk writer thread, takes, gapless splice,
 //!   markers, waveform peaks, disk-space guard (FR-05, FR-10, FR-12, FR-14,
-//!   FR-23, NFR-03, NFR-04, NFR-09).
+//!   FR-23, NFR-03, NFR-04, NFR-09), with an optional backup copy written by
+//!   its own thread (FR-32).
 //! - A deterministic fake device for tests (`fake-device` feature).
 //! - Windows: ASIO in every build, and `open_asio_control_panel` (FR-01).
 //!
@@ -29,6 +30,7 @@
 //! Front ends use only this public API.
 
 mod automark;
+mod backup;
 mod capture;
 mod click;
 mod device;
@@ -50,6 +52,7 @@ mod recovery;
 mod asio_panel;
 #[cfg(windows)]
 pub use asio_panel::open_asio_control_panel;
+pub use backup::{BackupHook, BackupOptions, BackupState};
 pub use click::click_sound;
 #[cfg(windows)]
 pub use device::asio_has_drivers;
