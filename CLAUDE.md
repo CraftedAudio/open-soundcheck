@@ -50,6 +50,7 @@ open-soundcheck/
 - `osmt-remote` must not depend on `cpal`, `egui` or `osmt-engine`; the app connects it to its controller. Remote commands go through the same controller methods as the app's buttons.
 - `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour.
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
+- v0.5: MIDI input (FR-36) lives in `osmt-remote` (with `midir`, behind a trait so tests use a simulated source) and is read-only: it never sends MIDI.
 
 ## Non-negotiable rules
 
@@ -85,6 +86,14 @@ Breaking any of these is a bug, even if tests pass.
 - Every marker has a `source` (manual, remote, auto, console, go). Auto-markers are detected from levels measured on the disk writer, with the state machine in `osmt-core`. Retroactive markers in an already closed take go in `session.json` only: never reopen a finished WAV to add a cue.
 - Media for play tracks is converted once into the show's media folder (`<show> Media/`); the original file is never changed and no media file is overwritten.
 - Playback places segments from their current positions (fixed: from each recording run's start; tied: song start markers + offset); nothing about where they played is stored. A locked play track blocks hand edits of its segments, never automatic tied starts.
+
+### v0.5 trims, pre-roll, marker edits, tempo and DAW export (FR-10, FR-30, FR-34–FR-37)
+- Formats stay version 2; v0.5 only adds optional fields (`trim_db`, `invert`, `pre_roll_s`, marker `bpm`/`time_sig`/`via`, take `pre_roll_samples`). Never add a marker `source` value: 0.4 refuses unknown ones, so MIDI markers are `"source": "remote"` (or `"go"`) with `"via": "midi"`.
+- Trims and polarity are plain arithmetic in the callback; they never change recorded files, exported stems or any file.
+- Pre-roll audio is kept by the disk writer, never the audio callback; only the first take of a recording is pre-rolled, never a splice; memory stays under 1 GiB.
+- While recording, marker renames, deletes and tempo edits go through the disk writer (it owns the session). A closed take's WAV is never reopened: its markers change in `session.json` only.
+- Tapping never places a marker and never changes a stored tempo by itself, except to fill a section marker that has no BPM.
+- DAW export references audio by relative path, never copies or modifies sources, never overwrites a file, writes only in `Exports/`.
 
 ### Waveforms (FR-12, NFR-10)
 - Peaks are computed on the disk-writer thread (recording) or a background thread (playback), **never in the audio callback**.
@@ -130,7 +139,7 @@ Breaking any of these is a bug, even if tests pass.
 - Logging with `tracing`, never from the audio callback.
 - Paths: use `std::path` / `directories`; never hard-code separators or user paths.
 - Keep public APIs small and documented (`///` on every public item).
-- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04). Ask before adding others.
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04); for v0.5 `midir` (MIDI input) and `zip` (DAWproject) (approved 2026-12-06). Ask before adding others.
 
 ## Testing
 
@@ -147,6 +156,7 @@ Breaking any of these is a bug, even if tests pass.
   - Peaks: peaks streamed while recording equal peaks rebuilt from the finished WAV; a partial or corrupt peak file is detected and rebuilt.
   - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
   - v0.4: backup copy identical to the main copy across splices; a failing backup never touches the main recording; printed files equal what was sent, sample-aligned; A&H client sends only the two Get queries.
+  - v0.5: trims and invert sample-exact on output, files untouched; marker rename/delete while recording lands in the open take's cues and `session.json`, closed takes in `session.json` only; tap fills an empty section once and never places a marker; pre-roll starts exactly N samples early, sample-exact, never on splices; MIDI simulated source with channel filter and nothing sent; DAW export golden files with every take at its exact sample; v0.5 files load in 0.4.0.
   - v0.3: v1 → v2 migration; auto-marker detector cases (FR-27); console clients against simulated consoles, sending only allowed queries; pacing; Go double-press; tied segments sample-exact at their marker, late starts skip exactly the elapsed samples; click beats on exact samples; a slow media reader never causes a recording dropout.
 
 ## Milestones (build in this order)
@@ -205,6 +215,16 @@ See SPEC "Redundant recording", "Print play tracks" and "Console connection". Th
 22. **Print play tracks.** Print toggle, print ring from the output callback, printed files in each take.
 23. **Allen & Heath.** dLive and Avantis names, colors and scene recalls in `osmt-console`; app and CLI.
 24. **Release v0.4.** Version 0.4.0, manual, release candidate, human checks, draft release.
+
+### v0.5: soundcheck to mixdown (FR-34–FR-37, FR-10/FR-17/FR-30 additions; v0.4 shipped on 2026-12-06)
+
+See SPEC "Section tempo", "Pre-roll", "MIDI markers", "DAW export" and "Remote control" (phone page layout). The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
+
+25. **Trims, marker edits and section tempo.** Playback trim and polarity, marker rename/delete while recording, marker tempo with tap rules and Set section, paged phone layout with the separate tap pad.
+26. **Pre-roll.** Writer ring, first take moved back, `pre_roll_samples`, memory cap, backup and print, `record --pre-roll`.
+27. **MIDI program-change markers.** `midir` input, Options → MIDI, marker/song-start/Go actions, reconnect, CLI.
+28. **DAW export.** Reaper `.RPP` and DAWproject, whole recording and with selection exports, `export --daw`.
+29. **Release v0.5.** Version 0.5.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
 
