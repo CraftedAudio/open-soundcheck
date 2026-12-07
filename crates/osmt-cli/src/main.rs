@@ -179,8 +179,11 @@ enum Command {
         seconds: Option<f64>,
     },
     /// Export a time range, a take, or every marker section to stems in the
-    /// recording folder's Exports/ (one mono WAV per track with audio).
-    #[command(group(clap::ArgGroup::new("what").required(true).args(["range", "take", "sections"])))]
+    /// recording folder's Exports/ (one mono WAV per track with audio); and/or
+    /// a DAW project (--daw): alone for the whole recording, else one next to
+    /// each set of stems.
+    #[command(group(clap::ArgGroup::new("what").args(["range", "take", "sections"])))]
+    #[command(group(clap::ArgGroup::new("any").required(true).multiple(true).args(["range", "take", "sections", "daw"])))]
     Export {
         /// Recording folder (contains session.json).
         #[arg(long)]
@@ -200,6 +203,9 @@ enum Command {
         /// Take track names from this show (same track IDs).
         #[arg(long)]
         show: Option<PathBuf>,
+        /// Write a DAW project (FR-37): reaper (.RPP) or dawproject.
+        #[arg(long, value_parser = export::parse_daw)]
+        daw: Option<osmt_core::DawFormat>,
     },
     /// Read input channel names and colors from a console (read-only: only
     /// queries are sent).
@@ -359,6 +365,7 @@ fn main() -> Result<()> {
             sections,
             name,
             show,
+            daw,
         } => export::export(export::ExportArgs {
             folder,
             show,
@@ -366,6 +373,7 @@ fn main() -> Result<()> {
             take,
             sections,
             name,
+            daw,
         }),
         Command::ConsoleNames {
             kind,

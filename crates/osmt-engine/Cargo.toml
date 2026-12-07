@@ -38,6 +38,7 @@ fake-device = []
 
 [dev-dependencies]
 osmt-engine = { path = ".", features = ["fake-device"] }
+zip.workspace = true
 
 [lints]
 workspace = true

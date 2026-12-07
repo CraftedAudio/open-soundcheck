@@ -79,6 +79,9 @@ rubato = "5.1.0"
 # v0.5 MIDI program-change markers (FR-36; maintainer-approved 2026-12-06):
 # MIDI input only (MIT). Linux uses ALSA, like cpal.
 midir = "0.11.2"
+# v0.5 DAWproject export: zip container (FR-37; approved 2026-12-06, MIT). The
+# project XML is small and stored uncompressed, so no codec features.
+zip = { version = "9.9.0", default-features = false }
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 

@@ -9,6 +9,7 @@
 //! - [`naming`]: file-name sanitizing, duplicate suffixes and take names.
 //! - [`RecordingFolder`]: folder layout and take-number allocation.
 //! - [`ExportSection`] and export names: what an export covers (FR-16, FR-24).
+//! - [`daw`]: Reaper and DAWproject projects for a recording (FR-37).
 //! - [`automark`]: auto-marker settings and the song start/end detector (FR-27).
 //! - [`ConsoleSettings`]: which console channel names are read from (FR-28).
 //! - [`setlist`]: setlist, pacing and tap tempo (FR-29, FR-30).
@@ -23,6 +24,7 @@
 pub mod automark;
 pub mod click;
 mod console;
+pub mod daw;
 mod error;
 mod export;
 mod folder;
@@ -36,6 +38,7 @@ mod show;
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
 pub use click::{ClickSettings, ClickSound, Tempo};
 pub use console::{ConsoleKind, ConsoleSettings, MIDI_CHANNELS};
+pub use daw::{write_daw_project, DawFormat, DawProject};
 pub use error::{CoreError, Result};
 pub use export::{
     export_bext_description, export_file_name, numbered_export_name, ExportDir, ExportSection,

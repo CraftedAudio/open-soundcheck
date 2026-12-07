@@ -2,7 +2,8 @@
 
 //! Per-user app settings: last device choice (FR-02), recent show
 //! configs and recording folders (FR-13), the remote (FR-17), the
-//! backup folder (FR-32) and MIDI input (FR-36). Stored as JSON in the OS config
+//! backup folder (FR-32), MIDI input (FR-36) and the DAW export choice
+//! (FR-37). Stored as JSON in the OS config
 //! directory. A missing or unreadable file gives the defaults; this file
 //! never holds anything that cannot be recreated.
 
@@ -40,6 +41,18 @@ pub struct Settings {
     pub backup: BackupSettings,
     /// MIDI program-change markers (FR-36).
     pub midi: MidiSettings,
+    /// DAW project export (FR-37).
+    pub daw: DawSettings,
+}
+
+/// DAW project export choices (FR-37), remembered for the next export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DawSettings {
+    /// Project format.
+    pub format: osmt_core::DawFormat,
+    /// Selection and section exports also write a project for their stems.
+    pub with_stems: bool,
 }
 
 /// MIDI program-change markers (FR-36, SPEC "MIDI markers"). Kept per

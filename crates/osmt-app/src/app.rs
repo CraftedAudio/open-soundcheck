@@ -89,6 +89,7 @@ enum Dialog {
     Recovery,
     ExportSelection,
     ExportSections,
+    ExportDaw,
 }
 
 #[derive(Debug, Default)]
@@ -367,6 +368,31 @@ impl OsmtApp {
         !self.ctl.is_recording() && self.ctl.export_progress().is_none()
     }
 
+    /// Opens the Export for DAW dialog (FR-37).
+    pub fn open_export_daw(&mut self) {
+        if self.ctl.can_export_daw() {
+            self.dialog = Some(Dialog::ExportDaw);
+        }
+    }
+
+    /// "Also write a DAW project" for selection and section exports (FR-37).
+    fn daw_with_stems(&mut self, ui: &mut egui::Ui) {
+        let mut d = self.ctl.daw_settings();
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut d.with_stems, "Also write a DAW project:");
+            ui.add_enabled_ui(d.with_stems, |ui| {
+                egui::ComboBox::from_id_salt("daw-format-stems")
+                    .selected_text(d.format.label())
+                    .show_ui(ui, |ui| {
+                        for f in osmt_core::DawFormat::ALL {
+                            ui.selectable_value(&mut d.format, f, f.label());
+                        }
+                    });
+            });
+        });
+        self.ctl.set_daw_settings(d);
+    }
+
     // ---------------------------------------------------------------- menu
 
     fn menu_bar(&mut self, ui: &mut Ui) {
@@ -439,6 +465,16 @@ impl OsmtApp {
                     .clicked()
                 {
                     self.open_export_sections();
+                }
+                if ui
+                    .add_enabled(
+                        can && self.ctl.can_export_daw(),
+                        Button::new("Export for DAW…"),
+                    )
+                    .on_hover_text("A Reaper or DAWproject session with every take in place")
+                    .clicked()
+                {
+                    self.open_export_daw();
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
@@ -2587,6 +2623,7 @@ Click to switch on or off; right-click for the length.",
                     ui.weak(
                         "Files are named <track name>_<name>.wav. An existing export is never overwritten.",
                     );
+                    self.daw_with_stems(ui);
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(self.ctl.time_selection().is_some(), Button::new("Export"))
@@ -2639,12 +2676,40 @@ Click to switch on or off; right-click for the length.",
                             });
                     });
                     ui.weak("A section whose folder already exists gets a new name (e.g. \"Song 1 2\"); nothing is overwritten.");
+                    self.daw_with_stems(ui);
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(!sections.is_empty(), Button::new("Export all"))
                             .clicked()
                         {
                             let r = self.ctl.export_all_sections();
+                            self.report(r);
+                            close = true;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                Dialog::ExportDaw => {
+                    ui.heading("Export for DAW");
+                    ui.label(
+                        "Writes a project into Exports/ with every take of every track in place,                          in lane order, with names, colors, trims, markers and the tempo map.                          The audio is referenced where it is, not copied, so keep the recording                          folder together.",
+                    );
+                    let mut d = self.ctl.daw_settings();
+                    for f in osmt_core::DawFormat::ALL {
+                        ui.radio_value(&mut d.format, f, f.label());
+                    }
+                    self.ctl.set_daw_settings(d);
+                    ui.weak(
+                        "DAWproject opens in Bitwig Studio, Studio One, Cubase and Nuendo, among others.                          Pro Tools and Logic: import the WAVs; they line up by their BWF time stamp.",
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(self.can_export(), Button::new("Export"))
+                            .clicked()
+                        {
+                            let r = self.ctl.export_daw_project();
                             self.report(r);
                             close = true;
                         }

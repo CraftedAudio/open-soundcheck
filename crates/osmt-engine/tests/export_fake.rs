@@ -95,7 +95,15 @@ fn export(
 ) -> Result<Vec<ExportResult>> {
     let mut out = Vec::new();
     let cancel = AtomicBool::new(false);
-    export_sections(folder, s, sections, &cancel, |_, _| {}, |r| out.push(r))?;
+    export_sections(
+        folder,
+        s,
+        sections,
+        None,
+        &cancel,
+        |_, _| {},
+        |r| out.push(r),
+    )?;
     Ok(out)
 }
 
@@ -197,6 +205,7 @@ fn batch_export_makes_one_folder_per_marker_section() {
         &folder,
         &s,
         &sections,
+        None,
         &AtomicBool::new(false),
         |d, t| progress.push((d, t)),
         |r| out.push(r),
@@ -299,6 +308,7 @@ fn nothing_to_export_and_cancel_leave_no_files() {
         &folder,
         &s,
         &[section("Gone", 0, 2000)],
+        None,
         &AtomicBool::new(true),
         |_, _| {},
         |_| {},
@@ -313,13 +323,14 @@ fn exporter_thread_reports_progress_sections_and_done() {
     let (folder, mut s) = record(&dir, 4, SampleFormat::Pcm24, 200, 200);
     s.add_marker(1, 0, "One").unwrap();
     s.add_marker(2, 0, "Two").unwrap();
-    let ex = Exporter::spawn(folder.clone(), &s, s.marker_sections()).unwrap();
+    let ex = Exporter::spawn(folder.clone(), &s, s.marker_sections(), None).unwrap();
     let mut sections = Vec::new();
     let mut last = (0, 0);
     loop {
         match ex.events().recv_timeout(Duration::from_secs(30)).unwrap() {
             ExportEvent::Progress { done, total } => last = (done, total),
             ExportEvent::Section(r) => sections.push(r.name),
+            ExportEvent::Project(p) => panic!("no project asked for: {}", p.display()),
             ExportEvent::Done(r) => {
                 r.unwrap();
                 break;
@@ -328,4 +339,165 @@ fn exporter_thread_reports_progress_sections_and_done() {
     }
     assert_eq!(sections, ["One", "Two"]);
     assert_eq!(last, (4 * 25_600, 4 * 25_600));
+}
+
+// ------------------------------------------------- DAW projects (FR-37)
+
+/// `(track name, [(position in samples, file)])` per `<TRACK` of a Reaper
+/// project, in order.
+fn rpp_tracks(text: &str, rate: f64) -> Vec<(String, Vec<(u64, String)>)> {
+    let unquote = |s: &str| s.trim().trim_matches(['"', '\'', '`']).to_owned();
+    let mut out: Vec<(String, Vec<(u64, String)>)> = Vec::new();
+    let mut pos = 0;
+    for line in text.lines().map(str::trim) {
+        if line == "<TRACK" {
+            out.push((String::new(), Vec::new()));
+        } else if let Some(n) = line.strip_prefix("NAME ") {
+            if let Some(t) = out.last_mut() {
+                if t.0.is_empty() {
+                    t.0 = unquote(n);
+                }
+            }
+        } else if let Some(p) = line.strip_prefix("POSITION ") {
+            pos = (p.parse::<f64>().unwrap() * rate).round() as u64;
+        } else if let Some(f) = line.strip_prefix("FILE ") {
+            out.last_mut().unwrap().1.push((pos, unquote(f)));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_reaper_project_places_every_take_at_its_exact_sample() {
+    let dir = TestDir::new("daw-whole");
+    let folder = RecordingFolder::create(dir.0.join("2026-12-05_Seattle")).unwrap();
+    let mut show = ShowConfig::new("daw", 3).unwrap();
+    show.arm_all(None);
+    show.move_lanes(&[3], Some(1)).unwrap();
+    let mut rec = recorder(3);
+    rec.record(folder.clone(), Session::new(show, None))
+        .unwrap();
+    // Takes of odd lengths: 13, 7, 21 and 5 blocks (three splices).
+    for (i, blocks) in [13, 7, 21, 5].into_iter().enumerate() {
+        if i > 0 {
+            rec.splice().unwrap();
+        }
+        rec.input_mut().step(blocks).unwrap();
+    }
+    let s = rec.stop().unwrap();
+    assert_eq!(s.takes.len(), 4);
+    // An existing project with the same name is never overwritten.
+    std::fs::write(folder.exports_dir().join("2026-12-05_Seattle.RPP"), "mine").unwrap();
+    let audio_before = snapshot(&folder.audio_dir());
+
+    let path = export_daw_project(&folder, &s, osmt_core::DawFormat::Reaper).unwrap();
+    assert_eq!(path, folder.exports_dir().join("2026-12-05_Seattle 2.RPP"));
+    assert_eq!(
+        std::fs::read_to_string(folder.exports_dir().join("2026-12-05_Seattle.RPP")).unwrap(),
+        "mine"
+    );
+    let tracks = rpp_tracks(&std::fs::read_to_string(&path).unwrap(), 48_000.0);
+    let names: Vec<&str> = tracks.iter().map(|t| t.0.as_str()).collect();
+    assert_eq!(names, ["Track-03", "Track-01", "Track-02"], "lane order");
+    for (name, items) in &tracks {
+        let ch: u16 = name.trim_start_matches("Track-").parse().unwrap();
+        assert_eq!(items.len(), 4);
+        for ((pos, file), take) in items.iter().zip(&s.takes) {
+            assert_eq!(*pos, take.start_sample);
+            assert!(file.starts_with("../Audio/"), "{file}");
+            // The relative path from Exports/ finds the take's file, whose
+            // first sample is the one recorded at that timeline position.
+            let (_, v) = read_all(&folder.exports_dir().join(file));
+            assert_eq!(v.len() as u64, take.length_samples);
+            assert_eq!(v[0], counter_sample(ch, *pos), "{file}");
+        }
+    }
+    assert_eq!(
+        snapshot(&folder.audio_dir()),
+        audio_before,
+        "sources untouched"
+    );
+}
+
+#[test]
+fn a_selection_across_a_splice_gets_a_dawproject_with_its_stems_at_zero() {
+    use std::io::Read;
+    let dir = TestDir::new("daw-stems");
+    let (folder, mut s) = record(&dir, 2, SampleFormat::Pcm24, 100, 100); // splice at 6400
+    s.add_marker(2, 1000, "Chorus").unwrap(); // timeline 7400
+    let audio_before = snapshot(&folder.audio_dir());
+    let mut out = Vec::new();
+    export_sections(
+        &folder,
+        &s,
+        &[section("Song 1", 5000, 9000)],
+        Some(osmt_core::DawFormat::DawProject),
+        &AtomicBool::new(false),
+        |_, _| {},
+        |r| out.push(r),
+    )
+    .unwrap();
+    let r = &out[0];
+    let project = r.project.clone().unwrap();
+    assert_eq!(project, r.dir.join("Song 1.dawproject"));
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(&project).unwrap()).unwrap();
+    let mut xml = String::new();
+    zip.by_name("project.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    // Each stem at 0, referenced next to the project.
+    let clips: Vec<&str> = xml
+        .matches("<Clip time=\"0\" duration=\"0.08333333333333333\"")
+        .collect();
+    assert_eq!(clips.len(), 2, "{xml}");
+    for f in &r.files {
+        let name = f.file_name().unwrap().to_string_lossy();
+        assert!(xml.contains(&format!("<File path=\"{name}\" external=\"true\"/>")));
+    }
+    assert!(
+        xml.contains("<Marker time=\"0.05\" name=\"Chorus\"/>"),
+        "{xml}"
+    );
+    assert_eq!(
+        names(&r.dir),
+        [
+            "Song 1.dawproject",
+            "Track-01_Song 1.wav",
+            "Track-02_Song 1.wav"
+        ]
+    );
+    assert_eq!(
+        snapshot(&folder.audio_dir()),
+        audio_before,
+        "sources untouched"
+    );
+}
+
+#[test]
+fn the_exporter_writes_a_whole_recording_project_in_the_background() {
+    let dir = TestDir::new("daw-thread");
+    let (folder, s) = record(&dir, 2, SampleFormat::Pcm24, 20, 20);
+    let ex = Exporter::spawn_project(folder.clone(), &s, osmt_core::DawFormat::DawProject).unwrap();
+    let mut got = None;
+    loop {
+        match ex.events().recv_timeout(Duration::from_secs(30)).unwrap() {
+            ExportEvent::Project(p) => got = Some(p),
+            ExportEvent::Done(r) => {
+                r.unwrap();
+                break;
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    assert_eq!(got.unwrap(), folder.exports_dir().join("rec.dawproject"));
+
+    // A recording without takes has nothing to export.
+    let empty = RecordingFolder::create(dir.0.join("empty")).unwrap();
+    let none = Session::new(ShowConfig::new("x", 2).unwrap(), None);
+    assert!(matches!(
+        export_daw_project(&empty, &none, osmt_core::DawFormat::Reaper),
+        Err(EngineError::NothingToExport)
+    ));
+    assert!(names(&empty.exports_dir()).is_empty());
 }

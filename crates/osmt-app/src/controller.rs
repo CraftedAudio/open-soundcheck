@@ -1486,13 +1486,52 @@ impl Controller {
             return msg("Open a recording folder first.");
         };
         let n = sections.len();
-        self.exporter = Some(Exporter::spawn(folder, &session, sections)?);
+        let d = self.settings.daw;
+        let daw = d.with_stems.then_some(d.format);
+        self.exporter = Some(Exporter::spawn(folder, &session, sections, daw)?);
         self.export_progress = (0, 0);
         self.info(if n == 1 {
             "Exporting…".to_owned()
         } else {
             format!("Exporting {n} sections…")
         });
+        Ok(())
+    }
+
+    /// The DAW export choices (FR-37).
+    pub fn daw_settings(&self) -> crate::settings::DawSettings {
+        self.settings.daw
+    }
+
+    /// Changes the DAW export choices; kept in the settings.
+    pub fn set_daw_settings(&mut self, d: crate::settings::DawSettings) {
+        if d != self.settings.daw {
+            self.edit_settings(|s| s.daw = d);
+        }
+    }
+
+    /// Whether the open recording has takes to place in a DAW project.
+    pub fn can_export_daw(&self) -> bool {
+        self.folder.is_some() && self.session.as_ref().is_some_and(|s| !s.takes.is_empty())
+    }
+
+    /// Writes a DAW project for the whole recording in `Exports/`, in the
+    /// chosen format, on the export thread (FR-37). Audio is referenced,
+    /// never copied; no file is overwritten.
+    pub fn export_daw_project(&mut self) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Stop recording to export.");
+        }
+        if self.exporter.is_some() {
+            return msg("An export is already running.");
+        }
+        let (Some(folder), Some(session)) = (self.folder.clone(), self.export_session()) else {
+            return msg("Open a recording folder first.");
+        };
+        let format = self.settings.daw.format;
+        self.exporter = Some(Exporter::spawn_project(folder, &session, format)?);
+        self.export_progress = (0, 0);
+        self.info(format!("Writing a {} project…", format.label()));
         Ok(())
     }
 
@@ -1517,11 +1556,19 @@ impl Controller {
         while let Ok(e) = ex.events().try_recv() {
             match e {
                 ExportEvent::Progress { done, total } => self.export_progress = (done, total),
-                ExportEvent::Section(r) => lines.push(format!(
-                    "Exported {} stem(s) to {}.",
-                    r.files.len(),
-                    r.dir.display()
-                )),
+                ExportEvent::Section(r) => {
+                    lines.push(format!(
+                        "Exported {} stem(s) to {}.",
+                        r.files.len(),
+                        r.dir.display()
+                    ));
+                    if let Some(p) = r.project {
+                        lines.push(format!("DAW project: {}.", p.display()));
+                    }
+                }
+                ExportEvent::Project(p) => {
+                    lines.push(format!("DAW project written: {}.", p.display()));
+                }
                 ExportEvent::Done(r) => done = Some(r),
             }
         }

@@ -15,6 +15,9 @@
 //!   cancel. A cancelled or failed section's files are removed (they are
 //!   this job's own partial copies, never recordings); finished sections
 //!   stay.
+//! - FR-37: optionally a DAW project next to each section's stems, and
+//!   [`export_daw_project`] for the whole recording. Projects reference the
+//!   audio by relative path and are new files in `Exports/`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,8 +27,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use osmt_core::{
-    export_bext_description, export_file_name, naming::file_stems, ExportSection, RecordingFolder,
-    Session, Take,
+    export_bext_description, export_file_name, naming::file_stems, write_daw_project, DawFormat,
+    DawProject, ExportSection, RecordingFolder, Session, Take,
 };
 use osmt_wav::{Bext, Marker, SampleFormat, WavReader, WavSpec, WavWriter, WriterOptions};
 
@@ -49,6 +52,8 @@ pub struct ExportResult {
     pub range: (u64, u64),
     /// The stems written, in track order.
     pub files: Vec<PathBuf>,
+    /// The DAW project written next to them, if one was asked for (FR-37).
+    pub project: Option<PathBuf>,
 }
 
 /// What an export job reports.
@@ -63,18 +68,23 @@ pub enum ExportEvent {
     },
     /// A section is complete.
     Section(ExportResult),
+    /// A DAW project for the whole recording was written (FR-37).
+    Project(PathBuf),
     /// The job ended: `Ok` when every section was exported.
     Done(Result<()>),
 }
 
 /// Exports every section, one after the other. `progress(done, total)` is
 /// called as samples are written; `on_section` after each finished
-/// section. Checks the free disk space for the whole job first. Stops with
-/// [`EngineError::ExportCancelled`] when `cancel` is set.
+/// section. With `daw`, each section also gets a DAW project of that
+/// format for its stems (FR-37). Checks the free disk space for the whole
+/// job first. Stops with [`EngineError::ExportCancelled`] when `cancel` is
+/// set.
 pub fn export_sections(
     folder: &RecordingFolder,
     session: &Session,
     sections: &[ExportSection],
+    daw: Option<DawFormat>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
     mut on_section: impl FnMut(ExportResult),
@@ -110,6 +120,7 @@ pub fn export_sections(
             section.name.as_deref(),
             range,
             &tracks,
+            daw,
             cancel,
             &mut |n| {
                 done += n;
@@ -136,25 +147,31 @@ fn check_space(folder: &RecordingFolder, session: &Session, total_samples: u64) 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn export_one(
     folder: &RecordingFolder,
     session: &Session,
     name: Option<&str>,
     (start, end): (u64, u64),
     tracks: &[u32],
+    daw: Option<DawFormat>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<ExportResult> {
     let out = folder.create_export_dir(name)?;
     let stems = file_stems(&session.show);
     let mut files = Vec::new();
+    let mut written: Vec<(u32, String)> = Vec::new();
+    let mut project = None;
     let r = (|| {
         for &id in tracks {
             let (Some(stem), Some(track)) = (stems.get(&id), session.show.track(id)) else {
                 continue;
             };
-            let path = out.dir.join(export_file_name(stem, &out.name));
+            let file = export_file_name(stem, &out.name);
+            let path = out.dir.join(&file);
             files.push(path.clone());
+            written.push((id, file));
             let bext = Bext::new(
                 export_bext_description(&track.name, &out.name),
                 start,
@@ -171,11 +188,15 @@ fn export_one(
                 progress,
             )?;
         }
+        if let Some(format) = daw {
+            let p = DawProject::for_stems(session, &out.name, (start, end), &written);
+            project = Some(write_daw_project(&out.dir, &out.name, format, &p)?);
+        }
         Ok(())
     })();
     if let Err(e) = r {
         // Remove only this section's own new files, then its folder if empty.
-        for f in &files {
+        for f in files.iter().chain(&project) {
             let _ = std::fs::remove_file(f);
         }
         let _ = std::fs::remove_dir(&out.dir);
@@ -193,7 +214,34 @@ fn export_one(
         dir: out.dir,
         range: (start, end),
         files,
+        project,
     })
+}
+
+/// Writes a DAW project for the whole recording (FR-37) into `Exports/`,
+/// named after the recording folder (`2026-12-05_Seattle.RPP`; a name in
+/// use gets ` 2`, ` 3`…). Every take of every track with audio is placed
+/// at its `start_sample` and referenced as `../Audio/T###/<file>.wav`.
+/// Only the new project file is written.
+pub fn export_daw_project(
+    folder: &RecordingFolder,
+    session: &Session,
+    format: DawFormat,
+) -> Result<PathBuf> {
+    let name = folder
+        .root()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let project = DawProject::for_recording(session, &name);
+    if project.tracks.is_empty() {
+        return Err(EngineError::NothingToExport);
+    }
+    let dir = folder.exports_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| EngineError::Io(dir.clone(), e))?;
+    let path = write_daw_project(&dir, &name, format, &project)?;
+    tracing::info!("wrote DAW project {}", path.display());
+    Ok(path)
 }
 
 /// The track's file in `take`, if it has one.
@@ -323,19 +371,44 @@ pub struct Exporter {
 }
 
 impl Exporter {
-    /// Starts exporting `sections` of `session` from `folder`.
+    /// Starts exporting `sections` of `session` from `folder`, each with a
+    /// DAW project if `daw` is set (FR-37).
     pub fn spawn(
         folder: RecordingFolder,
         session: &Session,
         sections: Vec<ExportSection>,
+        daw: Option<DawFormat>,
     ) -> Result<Self> {
         let session = session.clone();
+        Self::start(move |flag, tx| run(&folder, &session, &sections, daw, flag, tx))
+    }
+
+    /// Starts writing a DAW project for the whole recording (FR-37); it
+    /// reports [`ExportEvent::Project`] and then `Done`.
+    pub fn spawn_project(
+        folder: RecordingFolder,
+        session: &Session,
+        format: DawFormat,
+    ) -> Result<Self> {
+        let session = session.clone();
+        Self::start(move |_, tx| {
+            let r = export_daw_project(&folder, &session, format).map(|p| {
+                let _ = tx.send(ExportEvent::Project(p));
+            });
+            if let Err(e) = &r {
+                tracing::warn!("DAW export ended: {e}");
+            }
+            let _ = tx.send(ExportEvent::Done(r));
+        })
+    }
+
+    fn start(job: impl FnOnce(&AtomicBool, &Sender<ExportEvent>) + Send + 'static) -> Result<Self> {
         let (tx, rx) = unbounded();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancel);
         let thread = std::thread::Builder::new()
             .name("osmt-export".into())
-            .spawn(move || run(&folder, &session, &sections, &flag, &tx))
+            .spawn(move || job(&flag, &tx))
             .map_err(|e| EngineError::Backend(format!("export thread: {e}")))?;
         Ok(Exporter {
             events: rx,
@@ -360,6 +433,7 @@ fn run(
     folder: &RecordingFolder,
     session: &Session,
     sections: &[ExportSection],
+    daw: Option<DawFormat>,
     cancel: &AtomicBool,
     tx: &Sender<ExportEvent>,
 ) {
@@ -368,6 +442,7 @@ fn run(
         folder,
         session,
         sections,
+        daw,
         cancel,
         |done, total| {
             let now = Instant::now();

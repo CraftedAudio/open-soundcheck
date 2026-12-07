@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use osmt_app::controller::{MeterSource, Mode};
-use osmt_app::settings::Settings;
+use osmt_app::settings::{DawSettings, Settings};
 use osmt_app::{Controller, OsmtApp};
-use osmt_core::RecordingFolder;
+use osmt_core::{DawFormat, RecordingFolder};
 use osmt_engine::{counter_sample, Device, FakeConfig, FakeSignal, FakeSpeed, MIN_DB};
 
 // Any allocation inside an audio callback aborts this test binary (debug
@@ -614,6 +614,37 @@ fn selection_loop_and_export_through_the_controller() {
     let last = ctl.messages().last().unwrap().text.clone();
     assert_eq!(last, "Export finished.");
 
+    // FR-37: a DAW project with the stems, in the chosen format (kept in
+    // the settings), and one for the whole recording.
+    ctl.set_daw_settings(DawSettings {
+        format: DawFormat::DawProject,
+        with_stems: true,
+    });
+    ctl.export_selection("Song 2").unwrap();
+    assert!(ctl.wait_export(Duration::from_secs(30)));
+    assert!(rec
+        .join("Exports")
+        .join("Song 2")
+        .join("Song 2.dawproject")
+        .is_file());
+    let mut d = ctl.daw_settings();
+    d.format = DawFormat::Reaper;
+    ctl.set_daw_settings(d);
+    assert!(ctl.can_export_daw());
+    for want in ["rec.RPP", "rec 2.RPP"] {
+        ctl.export_daw_project().unwrap();
+        assert!(ctl.wait_export(Duration::from_secs(30)));
+        let rpp = std::fs::read_to_string(rec.join("Exports").join(want)).unwrap();
+        assert!(
+            rpp.contains("FILE \"../Audio/T002/Kick In_002.wav\""),
+            "{rpp}"
+        );
+    }
+    assert!(ctl
+        .messages()
+        .iter()
+        .any(|m| m.text.starts_with("DAW project written:")));
+
     // The export dialogs and the selection draw.
     let mut app = OsmtApp::new(ctl);
     let ctx = egui::Context::default();
@@ -622,4 +653,7 @@ fn selection_loop_and_export_through_the_controller() {
     frame(&ctx, &mut app);
     app.open_export_sections();
     frame(&ctx, &mut app);
+    app.open_export_daw();
+    frame(&ctx, &mut app);
+    assert_eq!(app.ctl.daw_settings().format, DawFormat::Reaper);
 }

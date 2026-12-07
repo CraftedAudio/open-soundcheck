@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Project version="1.0">
+  <Application name="Open Soundcheck MT" version="VERSION"/>
+  <Transport>
+    <Tempo id="tempo" name="Tempo" unit="bpm" min="20" max="999" value="128"/>
+    <TimeSignature id="timesig" numerator="4" denominator="4"/>
+  </Transport>
+  <Structure>
+    <Track id="track1" name="Vocal &quot;Lead&quot;" contentType="audio" loaded="true" comment="Polarity inverted in Open Soundcheck MT">
+      <Channel id="channel1" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute1" value="false"/>
+        <Pan id="pan1" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume1" unit="linear" min="0" max="2" value="1.9952623149688795"/>
+      </Channel>
+    </Track>
+    <Track id="track2" name="Kick In" contentType="audio" loaded="true">
+      <Channel id="channel2" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute2" value="false"/>
+        <Pan id="pan2" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume2" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+    <Track id="track3" name="Snare" contentType="audio" loaded="true" color="#ff8000">
+      <Channel id="channel3" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute3" value="false"/>
+        <Pan id="pan3" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume3" unit="linear" min="0" max="2" value="0.6683439175686147"/>
+      </Channel>
+    </Track>
+    <Track id="mastertrack" name="Master" contentType="audio" loaded="true">
+      <Channel id="master" role="master" audioChannels="2" solo="false">
+        <Mute id="mastermute" value="false"/>
+        <Pan id="masterpan" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="mastervolume" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+  </Structure>
+  <Arrangement id="arrangement">
+    <Lanes id="lanes" timeUnit="seconds">
+      <Lanes id="lanes1" track="track1">
+        <Clips id="clips1">
+          <Clip time="0" duration="0.7291666666666666" playStart="0" contentTimeUnit="seconds" name="Vocal -Lead-_Song.wav">
+            <Warps id="warps1_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio1_1" channels="1" sampleRate="48000" duration="0.7291666666666666">
+                <File path="Vocal -Lead-_Song.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="0.7291666666666666" contentTime="0.7291666666666666"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+      <Lanes id="lanes2" track="track2">
+        <Clips id="clips2">
+          <Clip time="0" duration="0.7291666666666666" playStart="0" contentTimeUnit="seconds" name="Kick In_Song.wav">
+            <Warps id="warps2_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio2_1" channels="1" sampleRate="48000" duration="0.7291666666666666">
+                <File path="Kick In_Song.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="0.7291666666666666" contentTime="0.7291666666666666"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+      <Lanes id="lanes3" track="track3">
+        <Clips id="clips3">
+          <Clip time="0" duration="0.7291666666666666" playStart="0" contentTimeUnit="seconds" name="Snare_Song.wav">
+            <Warps id="warps3_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio3_1" channels="1" sampleRate="48000" duration="0.7291666666666666">
+                <File path="Snare_Song.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="0.7291666666666666" contentTime="0.7291666666666666"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+    </Lanes>
+    <Markers id="markers" timeUnit="seconds">
+      <Marker time="0.125" name="Program 5"/>
+      <Marker time="0.625" name="Song 1 end"/>
+    </Markers>
+    <TempoAutomation id="tempoautomation" timeUnit="seconds" unit="bpm">
+      <Target parameter="tempo"/>
+      <RealPoint time="0" value="128" interpolation="hold"/>
+    </TempoAutomation>
+    <TimeSignatureAutomation id="timesigautomation" timeUnit="seconds">
+      <Target parameter="timesig"/>
+      <TimeSignaturePoint time="0" numerator="4" denominator="4"/>
+    </TimeSignatureAutomation>
+  </Arrangement>
+</Project>

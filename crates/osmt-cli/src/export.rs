@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `osmt-cli export`: export a time range, a take, or every marker section
-//! of a recording folder to stems in `Exports/` (FR-16).
+//! of a recording folder to stems in `Exports/` (FR-16); with `--daw`, a DAW
+//! project for the whole recording or next to each set of stems (FR-37).
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, Context, Result};
-use osmt_core::{ExportSection, RecordingFolder, ShowConfig};
-use osmt_engine::export_sections;
+use osmt_core::{DawFormat, ExportSection, RecordingFolder, ShowConfig};
+use osmt_engine::{export_daw_project, export_sections};
 
 use crate::play::parse_range;
 
@@ -20,6 +21,12 @@ pub struct ExportArgs {
     pub take: Option<u32>,
     pub sections: bool,
     pub name: Option<String>,
+    pub daw: Option<DawFormat>,
+}
+
+/// `--daw reaper|dawproject`.
+pub fn parse_daw(s: &str) -> Result<DawFormat, String> {
+    DawFormat::parse(s).ok_or_else(|| format!("\"{s}\": use reaper or dawproject"))
 }
 
 pub fn export(args: ExportArgs) -> Result<()> {
@@ -58,8 +65,13 @@ pub fn export(args: ExportArgs) -> Result<()> {
             .clone()
             .or_else(|| session.take(t).and_then(|t| t.name.clone()));
         vec![ExportSection { name, start, end }]
+    } else if let Some(format) = args.daw {
+        // A project for the whole recording only.
+        let path = export_daw_project(&folder, &session, format)?;
+        println!("{}", path.display());
+        return Ok(());
     } else {
-        bail!("give --range A-B, --take N or --sections");
+        bail!("give --range A-B, --take N, --sections or --daw");
     };
 
     let mut shown = 0;
@@ -68,6 +80,7 @@ pub fn export(args: ExportArgs) -> Result<()> {
         &folder,
         &session,
         &sections,
+        args.daw,
         &cancel,
         |done, total| {
             let pct = done * 100 / total.max(1);
@@ -83,6 +96,9 @@ pub fn export(args: ExportArgs) -> Result<()> {
                 r.files.len(),
                 (r.range.1 - r.range.0) as f64 / rate
             );
+            if let Some(p) = &r.project {
+                println!("{}", p.display());
+            }
         },
     )?;
     Ok(())

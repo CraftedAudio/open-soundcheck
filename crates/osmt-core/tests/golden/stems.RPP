@@ -1,0 +1,54 @@
+<REAPER_PROJECT 0.1 "6.0" 0
+  RIPPLE 0
+  SAMPLERATE 48000 0 0
+  TEMPO 128 4 4
+  MARKER 1 0.125 "Program 5" 0
+  MARKER 2 0.625 "Song 1 end" 0
+  MARKER 1 0 "Song 1" 1
+  MARKER 1 0.625 "" 1
+  <TEMPOENVEX
+    ACT 1 -1
+    PT 0 128 1 262148 0 1
+  >
+  <TRACK
+    NAME 'Vocal "Lead"'
+    VOLPAN 1.9952623149688795 0 -1 -1 1
+    IPHASE 1
+    NCHAN 2
+    <ITEM
+      POSITION 0
+      LENGTH 0.7291666666666666
+      NAME "Vocal -Lead-_Song.wav"
+      <SOURCE WAVE
+        FILE "Vocal -Lead-_Song.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME "Kick In"
+    VOLPAN 1 0 -1 -1 1
+    NCHAN 2
+    <ITEM
+      POSITION 0
+      LENGTH 0.7291666666666666
+      NAME "Kick In_Song.wav"
+      <SOURCE WAVE
+        FILE "Kick In_Song.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME "Snare"
+    PEAKCOL 16810239
+    VOLPAN 0.6683439175686147 0 -1 -1 1
+    NCHAN 2
+    <ITEM
+      POSITION 0
+      LENGTH 0.7291666666666666
+      NAME "Snare_Song.wav"
+      <SOURCE WAVE
+        FILE "Snare_Song.wav"
+      >
+    >
+  >
+>

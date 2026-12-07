@@ -62,7 +62,7 @@ pub use device::{
     STANDARD_RATES,
 };
 pub use error::{EngineError, Result};
-pub use export::{export_sections, ExportEvent, ExportResult, Exporter};
+pub use export::{export_daw_project, export_sections, ExportEvent, ExportResult, Exporter};
 #[cfg(feature = "fake-device")]
 pub use fake::{
     counter_sample, decode_counter, FakeConfig, FakeSignal, FakeSource, FakeSpeed,
