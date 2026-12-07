@@ -685,7 +685,11 @@ def content():
     s += bullets([
         "Arming, names, channels and the track count are locked, because the take's "
         "files are already named. Colors, lane order, mute and solo still work.",
-        "Markers can be renamed after the recording, in the takes and markers panel.",
+        "Markers can be renamed, deleted and given a tempo while recording, in the "
+        "takes and markers panel (chapter 11) or from the phone, so a marker dropped in "
+        "a rush gets its proper name during the show. A marker in the take being "
+        "recorded gets the new name in its WAV files too; one in an earlier take "
+        "changes in the session only, since finished files are never reopened.",
         "<b>Dropouts</b> counts audio frames the computer could not take from the device "
         "in time. It should stay 0. If it does not, the missing frames are filled with "
         "silence so every track stays in sync; see chapter 18.",
@@ -816,6 +820,23 @@ def content():
                "the next one before the first song); <b>Use for click</b> gives it to the "
                "click from its next beat. On the phone, taps are timed on the phone itself, "
                "so a slow network does not change the result."))
+    h2(s, "Section tempo")
+    s.append(p("Markers can carry a tempo: the BPM and time signature of the section that "
+               "starts there. A song start for a setlist song takes the song's BPM when it "
+               "is placed. Tap tempo works on the <b>current section</b>, the latest marker "
+               "before the record position (or the playhead):"))
+    s += bullets([
+        "When a tap run ends (2 seconds after the last tap) and the section has no "
+        "tempo yet, the tapped BPM is stored on its marker.",
+        "If the section already has a tempo, nothing changes: the tapped BPM is shown "
+        "against it, e.g. <i>124 BPM (section 128, −4)</i>. Press <b>Set section</b> to "
+        "store it. The button waits until you stop tapping.",
+        "Tapping never adds a marker, so checking a song's tempo a few times, a few BPM "
+        "apart, leaves the markers as they are.",
+        "Set, change or clear a marker's tempo with its <font name='Mono'>♩</font> "
+        "button in the takes and markers panel. The DAW export uses the marker tempos "
+        "for its tempo map.",
+    ])
 
     # 9 ----------------------------------------------------------------
     chapter(s, 9, "Backing tracks and click", "Show time",
@@ -1012,6 +1033,11 @@ def content():
         + key("PgUp") + " / " + key("PgDn") + " jump between markers.",
         "Use <b>M</b> and <b>S</b> on the lanes to mute or solo tracks. They act "
         "instantly and only affect playback.",
+        "A channel that came in hotter or quieter than at the show? Drag its "
+        "<b>trim</b> (−24 to +24 dB; right-click for 0 dB) in the lane header, or press "
+        "<b>Ø</b> to invert its polarity. Select several lanes first to set them all at "
+        "once. Trims only change what is played back, never the recorded files or "
+        "exported stems, and are saved in the show. The show editor has them too.",
         "Loop a song to work on it (chapter 12).",
     ])
     h2(s, "Takes and markers panel")
@@ -1021,7 +1047,8 @@ def content():
         "<i>All takes, end to end</i> plays the whole show across splices. Pick one take "
         "to play only that part.",
         "Type a name next to a take, e.g. the song. Click a marker's time to go there; "
-        "rename it in its field, or delete it with <font name='Mono'>✖</font>.",
+        "rename it in its field, set its section tempo with <font name='Mono'>♩</font>, "
+        "or delete it with <font name='Mono'>✖</font>. This works while recording too.",
         "With the playhead on a take, " + key("M") + " adds a marker there too.",
     ])
     s.append(note("Output channels above the device's output count cannot play; those "
@@ -1129,25 +1156,42 @@ def content():
     s += bullets([
         "The top shows the mode, the position, the take, recording time, disk time "
         "left, the backup (when on) and dropouts, about four times a second.",
-        "<b>Start</b>, <b>Prev</b>, <b>Next</b>, <b>Play</b> and <b>Loop</b> work like "
-        "the buttons in the app. Like there, they are off while recording.",
-        "<b>Record</b> and <b>Splice</b> work at once: they never lose audio.",
-        "<b>Stop</b> stops a recording only when you <b>hold it for 1 second</b>; a "
-        "tap does nothing. During playback a tap pauses.",
-        "Type a name and tap <b>Add</b> to drop a marker at the playhead, or leave the "
-        "name empty for <i>Marker N</i>.",
-        "<b>Auto-markers</b> switches auto-markers (chapter 6) on and off.",
-        "With a setlist, a card shows the song playing, its time against its target, "
-        "ahead or behind the set, the BPM and the next song. Pick another next song "
-        "from the list; <b>Go</b> starts the next song (chapter 8); <i>Waiting for Go</i> "
-        "means the next song will not start by itself.",
-        "<b>Tap</b> works like the app's tap tempo; the phone times the taps and sends "
-        "only the BPM. <b>Click</b> switches the click on and off and shows its tempo; "
-        "<b>Use tapped tempo</b> gives the tapped BPM to the click.",
+        "Below it, the page bar switches between <b>Show</b> and <b>Playback</b>. "
+        "When recording starts, the phone switches to Show by itself.",
         "When the app refuses a command (no recording folder, nothing armed), the "
         "phone shows why for a few seconds.",
         "<i>Not connected</i> means the phone cannot reach the computer: check the "
         "network and that the remote is still on.",
+    ])
+    s.append(p("<b>Show</b> holds what you need during a show, on one screen:"))
+    s += bullets([
+        "With a setlist, a card shows the song playing, its time against its target, "
+        "ahead or behind the set, the BPM and the next song. Pick another next song "
+        "from the list; <i>Waiting for Go</i> means the next song will not start by "
+        "itself.",
+        "<b>Go</b> starts the next song (chapter 8). <b>Marker</b> drops a marker at "
+        "once, without a name. The line under them shows the last marker; "
+        "<b>Rename</b> opens a box to give it its proper name (saved with OK).",
+        "<b>Record</b> and <b>Splice</b> work at once: they never lose audio. "
+        "<b>Stop</b> stops a recording only when you <b>hold it for 1 second</b>; a "
+        "tap does nothing.",
+        "<b>Click</b> switches the click on and off and shows its tempo; "
+        "<b>Auto-markers</b> switches auto-markers (chapter 6) on and off.",
+        "At the bottom, on its own, the <b>TAP</b> pad works like the app's tap tempo; "
+        "the phone times the taps and sends only the BPM. Nothing else sits next to "
+        "it, so a stray touch while tapping cannot press another button. Under it, "
+        "<b>Set section</b> and <b>For click</b> (give the tapped BPM to the click) "
+        "only turn on once you stop tapping.",
+    ])
+    s.append(p("<b>Playback</b> is for the virtual soundcheck:"))
+    s += bullets([
+        "<b>Start</b>, <b>Prev</b>, <b>Next</b>, <b>Play</b> and <b>Loop</b> work like "
+        "the buttons in the app; they are off while recording (during playback, a tap "
+        "on Stop pauses).",
+        "Type a name and tap <b>Add</b> to drop a named marker, or leave the name "
+        "empty for <i>Marker N</i>.",
+        "Tap a marker in the list to go there, rename it, or delete it (asks first). "
+        "Renaming and deleting also work while recording.",
     ])
     h2(s, "OSC controllers")
     s.append(p("TouchOSC, Bitfocus Companion or a console's OSC output can send these "
@@ -1170,6 +1214,7 @@ def content():
          "than the phone)"],
         ["/osmt/click/on, /osmt/click/off", "Click on / off"],
         ["/osmt/tempo 126.5", "Click tempo in BPM, from the next beat"],
+        ["/osmt/tempo/section 124", "Set the current section's tempo (BPM)"],
         ["/osmt/status", "One status reply"],
         ["/osmt/subscribe", "Status updates for 60 seconds; send it again to renew"],
     ], [2.6 * inch, W - 2.6 * inch]))
@@ -1182,7 +1227,8 @@ def content():
         "<i>backupdisk</i> (the backup drive's time), <i>dropouts</i>, <i>loop</i>, <i>automark</i>, <i>show</i>, "
         "<i>song</i>, <i>next</i>, <i>songtime</i>, <i>target</i>, <i>ahead</i> (seconds, "
         "negative = behind), <i>pacing</i> (as text), <i>bpm</i>, <i>tap</i>, "
-        "<i>click</i> (1 = on), <i>clicktempo</i>, <i>waitgo</i>, <i>message</i> (why a command was refused), <i>markers</i> and one "
+        "<i>click</i> (1 = on), <i>clicktempo</i>, <i>waitgo</i>, <i>section</i> (the "
+        "current section's marker name, BPM and time signature), <i>message</i> (why a command was refused), <i>markers</i> and one "
         "<i>marker</i> per marker. Times and BPMs are −1 when there is none.",
     ])
     h2(s, "Safety")

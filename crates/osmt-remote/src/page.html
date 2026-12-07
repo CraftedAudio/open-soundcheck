@@ -93,29 +93,36 @@
   .pin button { width: 100%; background: var(--copper); }
   .pin .err { color: var(--rec); min-height: 1.3em; margin: 0 0 12px; font-weight: 600; }
   /* v0.5 pages (FR-17): a page bar; each page keeps its scroll position. */
-  .pages { display: flex; gap: 6px; margin-bottom: 10px; }
-  .pages button { flex: 1; min-height: 44px; border-radius: 12px; font-size: 15px;
+  .pages { display: flex; gap: 6px; margin-bottom: 8px; }
+  .pages button { flex: 1; min-height: 38px; border-radius: 12px; font-size: 15px;
     color: var(--grey); }
   .pages button.on { background: var(--copper); color: var(--cream); }
-  .status.compact { padding: 10px 14px; }
-  .status.compact .pos { font-size: 28px; margin: 2px 0; }
+  .status.compact { padding: 8px 14px; margin-bottom: 8px; }
+  .status.compact .pos { font-size: 24px; margin: 0; }
+  .status.compact .row { align-items: center; }
+  #page-show .status { padding: 8px 14px; margin-bottom: 8px; }
+  #page-show .song { font-size: 20px; margin: 0; }
+  #page-show .next { margin-top: 6px; }
+  #page-show .next select { min-height: 40px; }
+  #page-show .big { min-height: 62px; }
+  #page-show .grid { margin-bottom: 8px; gap: 8px; }
   .lastmk { display: flex; align-items: center; gap: 10px; background: var(--tile);
-    border-radius: 14px; padding: 6px 6px 6px 14px; margin-bottom: 10px; font-size: 15px; }
+    border-radius: 14px; padding: 4px 4px 4px 14px; margin-bottom: 8px; font-size: 15px; }
   .lastmk .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; }
   .lastmk .what time, .lastmk .what .tempo { color: var(--grey); margin-left: 8px; }
-  .lastmk button { min-height: 44px; padding: 0 16px; background: var(--tile2); }
-  .small { min-height: 52px; }
+  .lastmk button { min-height: 40px; padding: 0 16px; background: var(--tile2); }
+  .small { min-height: 46px; }
   /* The tap pad: its own card, below a clear gap, with nothing beside it
      and nothing below it but its result (stray touches, SPEC). */
-  .tapzone { margin-top: 26px; padding-top: 16px; border-top: 2px solid var(--line); }
+  .tapzone { margin-top: 18px; padding-top: 12px; border-top: 2px solid var(--line); }
   .tapcard { background: #23232A; border: 1px solid var(--line); border-radius: 18px;
-    padding: 12px; }
-  .tappad { display: block; width: 100%; min-height: 112px; font-size: 26px;
+    padding: 8px; }
+  .tappad { display: block; width: 100%; min-height: 96px; font-size: 26px;
     letter-spacing: .2em; background: #3B2A1E; border: 1px solid var(--copper); }
   .tappad:active { background: var(--copper); }
   .tappad small { letter-spacing: normal; font-size: 15px; color: var(--cream); }
-  .tapinfo { justify-content: center; margin: 10px 0 8px; min-height: 1.3em; }
+  .tapinfo { justify-content: center; margin: 6px 0; min-height: 1.3em; }
   .tapzone .grid { margin-bottom: 0; }
   .markers li.mk { cursor: pointer; }
   .markers li .tempo { color: var(--grey); margin-left: 8px; font-size: 13px; }
@@ -152,9 +159,9 @@
   <div class="status compact">
     <div class="row">
       <span id="mode" class="mode">STOPPED</span>
+      <span id="pos" class="pos">0:00:00.0</span>
       <span id="take" class="facts"></span>
     </div>
-    <div id="pos" class="pos">0:00:00.0</div>
     <div class="facts">
       <span id="rec-time" class="hidden">Rec <b></b></span>
       <span id="disk">Disk <b>&ndash;</b></span>
@@ -171,10 +178,9 @@
   <section id="page-show" class="page">
     <div id="setlist" class="status hidden">
       <div class="row">
-        <span class="label">Now</span>
+        <span id="song" class="song">&ndash;</span>
         <span id="pacing" class="pace"></span>
       </div>
-      <div id="song" class="song">&ndash;</div>
       <div class="facts">
         <span id="song-time">Time <b>&ndash;</b></span>
         <span id="song-bpm">BPM <b>&ndash;</b></span>
