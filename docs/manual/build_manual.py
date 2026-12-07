@@ -695,6 +695,28 @@ def content():
         "silence so every track stays in sync; see chapter 18.",
         "Quitting while recording asks first, then stops cleanly.",
     ])
+    h2(s, "Pre-roll")
+    s.append(p("Pressed Record a moment after the downbeat? With <b>Pre-roll</b> on, the "
+               "take starts before the press anyway. While the device is running and you "
+               "are not recording, the last few seconds of every available record track "
+               "(armed or not, so arming just before Record still works) are kept in "
+               "memory; Record then starts the take that much earlier."))
+    s += bullets([
+        "Click <b>Pre-roll</b> next to Record to switch it on (10 seconds) or off; "
+        "right-click it to set the length, 1 to 60 seconds. It is saved in the show.",
+        "If the device has been running for less time than that, the take starts at "
+        "the oldest audio kept.",
+        "Only the first take of a recording has a pre-roll; a splice never does. The "
+        "position and the REC time count from the take's start, so just after the "
+        "press they already show the pre-roll.",
+        "The backup copy, auto-markers (a song start inside the pre-roll is found) and "
+        "printed play tracks include it. Play tracks still start when Record is "
+        "pressed, so a printed track is silent in the pre-roll.",
+        "Memory: 4 bytes per sample, e.g. 64 tracks for 10 seconds at 48 kHz use about "
+        "123 MB (shown when you hover over the button). A setting that would need more "
+        "than 1 GiB is shortened to fit, with a notice.",
+        "Record from the phone or OSC is pre-rolled the same way.",
+    ])
     h2(s, "Splice and auto-splice")
     s.append(p("<b>Splice</b> (" + key("S") + ") closes the current take and continues "
                "in a new one on every track, at one exact sample, without stopping. Use "
@@ -1332,6 +1354,7 @@ osmt-cli devices                          hosts, devices, channels, rates
 osmt-cli meter --device "Dante"           live text meter bridge
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min 10 --click
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --backup "E:/Backup"
+osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --pre-roll 10
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
@@ -1347,8 +1370,10 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<i>c</i> to switch the click on or off, <i>stop</i> + Enter to stop. "
         "<i>--click</i> starts with the click on. <i>--backup FOLDER</i> writes a backup "
         "copy into <i>FOLDER/&lt;recording folder name&gt;</i>; the status line shows its "
-        "state, and after stop it waits for the backup to finish. Running it again on "
-        "the same folder adds takes.",
+        "state, and after stop it waits for the backup to finish. <i>--pre-roll S</i> "
+        "(or a pre-roll saved in the show) listens first: press Enter to record, and the "
+        "take starts up to S seconds earlier; <i>--pre-roll 0</i> switches the show's "
+        "pre-roll off. Running it again on the same folder adds takes.",
         "<b>play</b>: Enter or <i>p</i> play/pause, <i>0</i> start, <i>n</i>/<i>b</i> "
         "next/previous marker, <i>l</i> loop, <i>seek 1:23</i>, <i>mute 3</i>, "
         "<i>solo 3</i>, <i>q</i> quit. <i>--show</i> plays into another console's "
