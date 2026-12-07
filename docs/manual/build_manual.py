@@ -1170,6 +1170,33 @@ def content():
         "running export (the show comes first). A cancelled export removes its unfinished "
         "folder.",
     ])
+    h2(s, "Export for DAW")
+    s.append(p("<i>File → Export for DAW…</i> writes a session for a DAW with the whole "
+               "recording in place: a <b>Reaper</b> project (<i>.RPP</i>, Reaper 6 and "
+               "later) or a <b>DAWproject</b> file (<i>.dawproject</i>, opened by Bitwig "
+               "Studio, Studio One, Cubase, Nuendo and others). It goes into "
+               "<i>Exports/</i>, named after the recording folder."))
+    s += bullets([
+        "One track per track with audio, recorded and printed play tracks, in your lane "
+        "order, with its name and color. The trim becomes the track volume; polarity "
+        "invert is set in Reaper (DAWproject has no polarity switch, so the track's "
+        "comment says it).",
+        "Every take sits at its exact sample, splices end to end, so the songs play "
+        "straight through.",
+        "Markers keep their names. In Reaper, a song start with its song end also "
+        "becomes a region.",
+        "The tempo map comes from the markers' tempos (chapter 10): each marker with a "
+        "BPM is a tempo and time-signature change. Before the first one its tempo "
+        "applies; without any, 120 BPM 4/4.",
+        "The audio is referenced, not copied (<i>../Audio/T001/Kick In_001.wav</i>), so "
+        "move or copy the whole recording folder, never the project alone.",
+        "In <i>Export…</i> and <i>Export sections…</i>, tick <b>Also write a DAW "
+        "project</b> for a project next to each set of stems, with the stems at the "
+        "start and the markers and tempo of that range.",
+        "A project never overwrites a file: a second export gets <i>2</i> added to its "
+        "name. Pro Tools and Logic have no open session format: import the WAVs, which "
+        "line up by their time stamps.",
+    ])
 
     # 14 ---------------------------------------------------------------
     chapter(s, 14, "Remote control", "From the stage",
@@ -1389,6 +1416,7 @@ osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --midi-in "USB MI
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
+osmt-cli export --folder "D:/Shows/2026-12-05" --daw reaper
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 osmt-cli console-watch --kind yamaha --address 192.168.1.60
 osmt-cli console-names --kind avantis --address 192.168.1.70 --midi-channel 12
@@ -1412,7 +1440,9 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<i>solo 3</i>, <i>q</i> quit. <i>--show</i> plays into another console's "
         "channel layout.",
         "<b>export</b>: <i>--range A-B</i>, <i>--take N</i> or <i>--sections</i>, with "
-        "<i>--name</i> for the folder.",
+        "<i>--name</i> for the folder. <i>--daw reaper</i> or <i>--daw dawproject</i> "
+        "alone writes a project for the whole recording; with a range, take or sections "
+        "it also writes one next to each set of stems.",
         "<b>console-watch</b>: prints each scene recall, and when the console drops "
         "off and comes back, until Enter.",
         "<b>media-convert</b>: converts a file for a play track into the show's media "
