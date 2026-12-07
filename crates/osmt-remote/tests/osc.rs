@@ -197,6 +197,24 @@ fn tempo_takes_a_bpm() {
 }
 
 #[test]
+fn section_tempo_takes_a_bpm() {
+    // FR-30, v0.5.
+    let r = rig();
+    use OscType::*;
+    r.send(&msg("/osmt/tempo/section", vec![Float(124.0)]));
+    assert_eq!(r.next().command, RemoteCommand::SectionTempo(124.0));
+    for args in [
+        vec![],
+        vec![Int(0)],
+        vec![Float(-5.0)],
+        vec![String("x".into())],
+    ] {
+        r.send(&msg("/osmt/tempo/section", args));
+    }
+    r.assert_nothing_before_sentinel();
+}
+
+#[test]
 fn button_releases_are_ignored() {
     let r = rig();
     for addr in [
@@ -314,12 +332,22 @@ fn status_reply_matches_the_board() {
             MarkerStatus {
                 name: "Opener".into(),
                 time: 18.0,
+                ..MarkerStatus::default()
             },
             MarkerStatus {
                 name: "Ballad".into(),
                 time: 106.0,
+                ..MarkerStatus::default()
             },
         ],
+        section: Some(MarkerStatus {
+            id: 2,
+            name: "Ballad".into(),
+            time: 106.0,
+            bpm: Some(72.0),
+            time_sig: Some([6, 8]),
+        }),
+        last_marker: None,
         message: Some(RemoteMessage {
             id: 7,
             text: "Record refused: arm at least one track.".into(),
@@ -360,6 +388,10 @@ fn status_reply_matches_the_board() {
     assert_eq!(arg(&s, "/osmt/status/click"), [Int(1)]);
     assert_eq!(arg(&s, "/osmt/status/clicktempo"), [Float(128.0)]);
     assert_eq!(arg(&s, "/osmt/status/waitgo"), [Int(1)]);
+    assert_eq!(
+        arg(&s, "/osmt/status/section"),
+        [String("Ballad".into()), Float(72.0), String("6/8".into())]
+    );
     assert_eq!(arg(&s, "/osmt/status/markers"), [Int(2)]);
     let markers: Vec<_> = s
         .iter()

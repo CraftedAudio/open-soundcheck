@@ -131,6 +131,10 @@ pub fn parse_message(msg: &OscMessage) -> OscAction {
             Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::ClickTempo(bpm),
             _ => return OscAction::Ignore,
         },
+        "/osmt/tempo/section" => match args.first().and_then(number) {
+            Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::SectionTempo(bpm),
+            _ => return OscAction::Ignore,
+        },
         "/osmt/song/next" => match args.first().and_then(number) {
             Some(n) if n >= 1.0 && n.fract() == 0.0 && n <= f64::from(u32::MAX) => {
                 C::NextSong(Some(n as u32))
@@ -201,6 +205,19 @@ pub fn status_packet(s: &RemoteStatus) -> OscPacket {
         msg("click", vec![OscType::Int(i32::from(sl.click))]),
         msg("clicktempo", vec![opt_float(sl.click_bpm)]),
         msg("waitgo", vec![OscType::Int(i32::from(sl.waiting_for_go))]),
+        msg(
+            "section",
+            vec![
+                OscType::String(s.section.as_ref().map_or(String::new(), |m| m.name.clone())),
+                opt_float(s.section.as_ref().and_then(|m| m.bpm)),
+                OscType::String(
+                    s.section
+                        .as_ref()
+                        .and_then(|m| m.time_sig)
+                        .map_or(String::new(), |[n, d]| format!("{n}/{d}")),
+                ),
+            ],
+        ),
         msg(
             "message",
             vec![OscType::String(

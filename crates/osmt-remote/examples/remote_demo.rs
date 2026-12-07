@@ -83,10 +83,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             MarkerStatus {
                 name: "Opener".into(),
                 time: 18.0,
+                ..MarkerStatus::default()
             },
             MarkerStatus {
                 name: "Ballad".into(),
                 time: 106.0,
+                ..MarkerStatus::default()
             },
         ],
         ..RemoteStatus::default()
@@ -141,6 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 s.markers.push(MarkerStatus {
                     name: name.unwrap_or_else(|| format!("Marker {n}")),
                     time: s.position,
+                    ..MarkerStatus::default()
                 });
                 s.markers.sort_by(|a, b| a.time.total_cmp(&b.time));
             }

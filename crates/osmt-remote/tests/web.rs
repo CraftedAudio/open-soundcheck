@@ -199,9 +199,20 @@ fn status_json_matches_the_board() {
             click_available: true,
         },
         markers: vec![MarkerStatus {
+            id: 4,
             name: "Ballad".into(),
             time: 106.0,
+            bpm: Some(72.0),
+            time_sig: Some([6, 8]),
         }],
+        section: Some(MarkerStatus {
+            id: 4,
+            name: "Ballad".into(),
+            time: 106.0,
+            bpm: Some(72.0),
+            time_sig: Some([6, 8]),
+        }),
+        last_marker: None,
         message: Some(RemoteMessage {
             id: 3,
             text: "Splice refused: not recording.".into(),
@@ -245,7 +256,9 @@ fn status_json_matches_the_board() {
                 "click_bpm": 120.0,
                 "click_available": true,
             },
-            "markers": [{"name": "Ballad", "time": 106.0}],
+            "markers": [{"id": 4, "name": "Ballad", "time": 106.0, "bpm": 72.0, "time_sig": [6, 8]}],
+            "section": {"id": 4, "name": "Ballad", "time": 106.0, "bpm": 72.0, "time_sig": [6, 8]},
+            "last_marker": null,
             "message": {"id": 3, "text": "Splice refused: not recording."},
         })
     );
@@ -341,6 +354,26 @@ fn every_command_arrives_from_the_phone() {
             json!({"command": "tempo", "bpm": 126.5}),
             RemoteCommand::ClickTempo(126.5),
         ),
+        // v0.5: section tempo and marker edits (FR-30, FR-10).
+        (
+            json!({"command": "section_tempo", "bpm": 124}),
+            RemoteCommand::SectionTempo(124.0),
+        ),
+        (
+            json!({"command": "rename_marker", "id": 4, "name": " Intro "}),
+            RemoteCommand::RenameMarker {
+                id: 4,
+                name: "Intro".into(),
+            },
+        ),
+        (
+            json!({"command": "delete_marker", "id": 4}),
+            RemoteCommand::DeleteMarker(4),
+        ),
+        (
+            json!({"command": "goto_marker", "id": 4}),
+            RemoteCommand::GoToMarker(4),
+        ),
     ];
     let n = cases.len();
     for (body, want) in cases {
@@ -351,7 +384,7 @@ fn every_command_arrives_from_the_phone() {
         assert_eq!(got.from, RemoteSource::Web(a.me));
     }
     assert_eq!(r.wakes.load(Ordering::SeqCst), n);
-    assert_eq!(COMMAND_NAMES.len(), 19);
+    assert_eq!(COMMAND_NAMES.len(), 23);
 }
 
 #[test]
@@ -379,6 +412,10 @@ fn every_command_the_page_sends_is_accepted() {
         "click_on",
         "click_off",
         "tempo",
+        "section_tempo",
+        "rename_marker",
+        "delete_marker",
+        "goto_marker",
     ] {
         assert!(used.contains(&want), "the page never sends {want}");
     }
@@ -388,7 +425,7 @@ fn every_command_the_page_sends_is_accepted() {
             COMMAND_NAMES.contains(&name),
             "the API does not know {name}"
         );
-        let body = json!({"command": name, "confirm": true, "bpm": 120.0});
+        let body = json!({"command": name, "confirm": true, "bpm": 120.0, "id": 1, "name": "X"});
         let a = r.command(body, Some(PIN));
         assert_eq!(a.code, 204, "{name}");
     }
@@ -427,6 +464,12 @@ fn bad_requests_send_no_command() {
         json!({"command": "tap", "bpm": "fast"}),
         json!({"command": "tempo"}),
         json!({"command": "tempo", "bpm": -1}),
+        json!({"command": "section_tempo"}),
+        json!({"command": "rename_marker", "id": 4}),
+        json!({"command": "rename_marker", "id": 4, "name": "  "}),
+        json!({"command": "rename_marker", "name": "Intro"}),
+        json!({"command": "delete_marker"}),
+        json!({"command": "goto_marker"}),
     ] {
         let a = r.command(body.clone(), Some(PIN));
         assert_eq!(a.code, 400, "{body}");

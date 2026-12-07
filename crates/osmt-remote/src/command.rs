@@ -51,6 +51,22 @@ pub enum RemoteCommand {
     Click(bool),
     /// Set the click tempo in BPM (FR-30): it takes over at the next beat.
     ClickTempo(f64),
+    /// Set the current section's tempo in BPM (FR-30, v0.5): written to the
+    /// latest marker at or before the playhead or record position.
+    SectionTempo(f64),
+    /// Rename a marker (FR-10), also while recording. Phone only.
+    RenameMarker {
+        /// Marker ID (from the status).
+        id: u32,
+        /// New name (trimmed, never empty).
+        name: String,
+    },
+    /// Delete a marker (FR-10), also while recording. Phone only, after
+    /// the page's confirmation.
+    DeleteMarker(u32),
+    /// Move the playhead to a marker (not while recording). Phone only,
+    /// from its marker list.
+    GoToMarker(u32),
 }
 
 /// Where a remote command came from, for the app's log.

@@ -61,10 +61,16 @@ impl BackupStatus {
 /// A marker as a remote sees it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct MarkerStatus {
+    /// Marker ID, for renaming and deleting it (FR-10).
+    pub id: u32,
     /// Marker name.
     pub name: String,
     /// Position on the timeline, in seconds.
     pub time: f64,
+    /// Tempo of the section starting here (FR-30), if set.
+    pub bpm: Option<f64>,
+    /// Its time signature, with `bpm`.
+    pub time_sig: Option<[u8; 2]>,
 }
 
 /// A short note for every remote, e.g. why a command was refused. Remotes
@@ -143,6 +149,11 @@ pub struct RemoteStatus {
     pub show: String,
     /// Markers on the timeline, in time order.
     pub markers: Vec<MarkerStatus>,
+    /// The marker that starts the current section (FR-30): the latest at
+    /// or before the position.
+    pub section: Option<MarkerStatus>,
+    /// The marker placed last (highest ID), for the phone's Show page.
+    pub last_marker: Option<MarkerStatus>,
     /// The latest note for remotes, while it is recent (the app clears it).
     pub message: Option<RemoteMessage>,
 }

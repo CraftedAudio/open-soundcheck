@@ -7,7 +7,7 @@
 //! | --- | --- |
 //! | `GET /` | the phone page (no PIN: it holds no show data) |
 //! | `GET /api/status` | [`RemoteStatus`](crate::RemoteStatus) as JSON |
-//! | `POST /api/command` | `{"command": "splice"}`, `{"command": "marker", "name": "Song 3"}`, `{"command": "stop_recording", "confirm": true}` |
+//! | `POST /api/command` | `{"command": "splice"}`, `{"command": "marker", "name": "Song 3"}`, `{"command": "stop_recording", "confirm": true}`, `{"command": "rename_marker", "id": 4, "name": "Intro"}` |
 //!
 //! The API needs the PIN in the `X-OSMT-PIN` header. Answers: 204 done,
 //! 400 bad request (also a stop without `confirm`), 401 missing or wrong
@@ -205,9 +205,13 @@ struct CommandBody {
     /// the last one started.
     #[serde(default)]
     song: Option<u32>,
-    /// `tap`: the BPM tapped on the phone; `tempo`: the click tempo.
+    /// `tap`: the BPM tapped on the phone; `tempo`: the click tempo;
+    /// `section_tempo`: the current section's tempo.
     #[serde(default)]
     bpm: Option<f64>,
+    /// `rename_marker`, `delete_marker`: the marker's ID.
+    #[serde(default)]
+    id: Option<u32>,
 }
 
 /// JSON body of an error answer.
@@ -220,7 +224,7 @@ struct ErrorBody<'a> {
 }
 
 /// Command names of the API, for [`command_from`].
-pub const COMMAND_NAMES: [&str; 19] = [
+pub const COMMAND_NAMES: [&str; 23] = [
     "play",
     "pause",
     "toggle",
@@ -240,6 +244,10 @@ pub const COMMAND_NAMES: [&str; 19] = [
     "click_on",
     "click_off",
     "tempo",
+    "section_tempo",
+    "rename_marker",
+    "delete_marker",
+    "goto_marker",
 ];
 
 /// Maps an API command to a [`RemoteCommand`]. `Err` has the error code and
@@ -276,6 +284,25 @@ fn command_from(
         "tempo" => match body.bpm {
             Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::ClickTempo(bpm),
             _ => return Err(("bpm", "Tempo needs a BPM")),
+        },
+        "section_tempo" => match body.bpm {
+            Some(bpm) if bpm.is_finite() && bpm > 0.0 => C::SectionTempo(bpm),
+            _ => return Err(("bpm", "Section tempo needs a BPM")),
+        },
+        "rename_marker" => match (body.id, body.name.as_deref().map(str::trim)) {
+            (Some(id), Some(name)) if !name.is_empty() => C::RenameMarker {
+                id,
+                name: name.to_owned(),
+            },
+            _ => return Err(("name", "A marker needs a name")),
+        },
+        "delete_marker" => match body.id {
+            Some(id) => C::DeleteMarker(id),
+            None => return Err(("id", "Which marker?")),
+        },
+        "goto_marker" => match body.id {
+            Some(id) => C::GoToMarker(id),
+            None => return Err(("id", "Which marker?")),
         },
         "stop_recording" if body.confirm => C::StopRecording,
         "stop_recording" => return Err(("confirm", "Hold Stop for 1 second to stop recording")),
@@ -472,10 +499,11 @@ mod tests {
         for name in COMMAND_NAMES {
             let body = CommandBody {
                 command: name.into(),
-                name: None,
+                name: Some("Intro".into()),
                 confirm: true,
                 song: None,
                 bpm: Some(120.0),
+                id: Some(1),
             };
             assert!(command_from(body).is_ok(), "{name}");
         }
