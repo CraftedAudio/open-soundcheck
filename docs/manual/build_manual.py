@@ -432,7 +432,8 @@ def content():
         "read-only.",
         "A meter bridge for the line check, labeled with each track's name and channel.",
         "Select a song (or any range), loop it, and export it as stems: one file per "
-        "track, sample-exact, ready for a mix or for the artist.",
+        "track, sample-exact, ready for a mix or for the artist. Or export a Reaper or "
+        "DAWproject session with every take in place.",
         "Built not to lose audio: file headers are updated every 5 seconds, the session "
         "is autosaved every 10 seconds, and after a crash the recording is recovered. "
         "A backup copy can be written to a second drive at the same time.",
@@ -444,6 +445,25 @@ def content():
         "Remote control from a phone or an OSC controller: transport, markers, record "
         "and splice from the stage or the monitor desk.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
+    ])
+    h2(s, "New in version 0.5")
+    s += bullets([
+        "<b>Playback trims and polarity</b> per track, for channels whose gain changed "
+        "since the show; files are never changed (chapter 11).",
+        "<b>Pre-roll</b>: Record starts up to 60 seconds earlier, so a late press still "
+        "has the downbeat; after Stop it fills again for the next take (chapter 6).",
+        "<b>Marker edits while recording</b>: rename and delete markers during the "
+        "show, in the app and on the phone (chapter 6).",
+        "<b>Section tempo</b>: markers carry a BPM and time signature, filled by tap "
+        "tempo (chapter 8).",
+        "<b>MIDI program changes</b> place markers, song starts or Go; MIDI is only "
+        "read, never sent (chapter 10).",
+        "<b>Export for DAW</b>: a Reaper or DAWproject session with every take in "
+        "place, track names, colors, trims, markers and the tempo map (chapter 13).",
+        "The phone page has pages: <i>Show</i> and <i>Playback</i>, with the tap pad "
+        "on its own (chapter 14).",
+        "Files saved by 0.5 are still format version 2, and version 0.4 opens them "
+        "(without the trims, pre-roll and marker tempos, which it ignores).",
     ])
     h2(s, "New in version 0.4")
     s += bullets([
