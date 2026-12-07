@@ -507,3 +507,115 @@ fn each_copy_recovers_after_a_crash() {
         assert_counter(&x, 2, 10 * 64);
     }
 }
+
+/// Cue labels of a take's first file, in `root`.
+fn cues(root: &RecordingFolder, take: &Take) -> Vec<(u32, u64, String)> {
+    let f = &take.files[0];
+    WavReader::open(root.root().join(&take.folder).join(&f.file))
+        .unwrap()
+        .info()
+        .markers
+        .iter()
+        .map(|m| (m.id, m.position, m.label.clone()))
+        .collect()
+}
+
+#[test]
+fn markers_edited_while_recording_reach_both_copies() {
+    // FR-10, FR-30: renames, deletes and tempos while recording. The open
+    // take's cues change in both copies; a closed take's only in the session.
+    let dir = TestDir::new("edit");
+    let (main, backup) = folders(&dir);
+    let broot = backup.folder.clone();
+    let mut rec = open(&manual(2), RecorderOptions::default());
+    rec.record_with_backup(
+        main.clone(),
+        Session::new(show(&[1, 2]), None),
+        Some(backup),
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for (i, name) in ["M1", "M2", "M3", "M4", "M5"].into_iter().enumerate() {
+        if i == 3 {
+            rec.splice().unwrap();
+            step(&mut rec, 4);
+        }
+        rec.add_marker(name).unwrap();
+        step(&mut rec, 4);
+        let e = wait_event(&rec, WAIT, |e| matches!(e, RecorderEvent::MarkerAdded(_)));
+        let RecorderEvent::MarkerAdded(m) = e else {
+            unreachable!()
+        };
+        assert_eq!(m.name, name);
+        ids.push(m.id);
+    }
+    let tempo = osmt_core::MarkerTempo::new(124.0, [3, 4]);
+    rec.edit_marker(ids[0], MarkerEdit::Rename("  Intro ".into()))
+        .unwrap();
+    rec.edit_marker(ids[1], MarkerEdit::Delete).unwrap();
+    rec.edit_marker(ids[3], MarkerEdit::Rename("Guitar solo".into()))
+        .unwrap();
+    rec.edit_marker(ids[3], MarkerEdit::Tempo(tempo)).unwrap();
+    rec.edit_marker(ids[4], MarkerEdit::Delete).unwrap();
+    // Ignored: unknown ID, empty name.
+    rec.edit_marker(99, MarkerEdit::Delete).unwrap();
+    rec.edit_marker(ids[2], MarkerEdit::Rename("  ".into()))
+        .unwrap();
+    let mut changed = Vec::new();
+    while changed.len() < 5 {
+        match wait_event(&rec, WAIT, |e| {
+            matches!(
+                e,
+                RecorderEvent::MarkerChanged(_) | RecorderEvent::MarkerDeleted(_)
+            )
+        }) {
+            RecorderEvent::MarkerChanged(m) => changed.push((m.id, Some(m.name))),
+            RecorderEvent::MarkerDeleted(id) => changed.push((id, None)),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(
+        changed,
+        [
+            (ids[0], Some("Intro".into())),
+            (ids[1], None),
+            (ids[3], Some("Guitar solo".into())),
+            (ids[3], Some("Guitar solo".into())),
+            (ids[4], None),
+        ]
+    );
+    step(&mut rec, 4);
+    let s = rec.stop().unwrap();
+    assert!(rec.wait_backup(WAIT), "backup did not finish");
+    assert_eq!(rec.input().stats().dropped_frames(), 0);
+
+    let names: Vec<_> = s.markers.iter().map(|m| (m.id, m.name.as_str())).collect();
+    assert_eq!(
+        names,
+        [(ids[0], "Intro"), (ids[2], "M3"), (ids[3], "Guitar solo")]
+    );
+    assert_eq!(s.markers[2].tempo(), tempo);
+    assert_eq!(main.load_session().unwrap().markers, s.markers);
+    assert_eq!(broot.load_session().unwrap().markers, s.markers);
+
+    // Take 1 was closed before the edits: its cues are as recorded.
+    let t1: Vec<_> = cues(&main, &s.takes[0])
+        .into_iter()
+        .map(|(id, _, l)| (id, l))
+        .collect();
+    assert_eq!(
+        t1,
+        [
+            (ids[0], "M1".to_owned()),
+            (ids[1], "M2".to_owned()),
+            (ids[2], "M3".to_owned())
+        ]
+    );
+    // Take 2 was open: the rename and the delete are in its cues.
+    let t2 = cues(&main, &s.takes[1]);
+    assert_eq!(t2.len(), 1);
+    assert_eq!((t2[0].0, t2[0].2.as_str()), (ids[3], "Guitar solo"));
+    for t in &s.takes {
+        assert_eq!(cues(&broot, t), cues(&main, t), "backup take {}", t.id);
+    }
+}

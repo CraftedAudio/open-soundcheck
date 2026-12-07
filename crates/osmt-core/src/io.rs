@@ -57,7 +57,9 @@ impl Session {
         let show = show_from_value(show)?;
         v["show"] = serde_json::to_value(&show)?;
         v["version"] = SESSION_VERSION.into();
-        Ok(serde_json::from_value(v)?)
+        let mut s: Session = serde_json::from_value(v)?;
+        s.repair_markers();
+        Ok(s)
     }
 
     /// Serializes to pretty-printed JSON (current version).

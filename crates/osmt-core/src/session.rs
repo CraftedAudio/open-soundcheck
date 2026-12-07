@@ -59,7 +59,7 @@ pub struct Take {
 }
 
 /// A session marker (FR-10).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Marker {
     /// Marker ID, unique in the session (also the WAV cue ID).
     pub id: u32,
@@ -79,6 +79,53 @@ pub struct Marker {
     /// Setlist song ID (FR-29).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub song: Option<u32>,
+    /// Tempo of the section starting here (FR-30, v0.5). Set with
+    /// [`Session::set_marker_tempo`], which validates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    /// Time signature of that section; only stored with a `bpm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_sig: Option<[u8; 2]>,
+}
+
+// BPMs are kept finite by `set_marker_tempo` and `repair_markers`.
+impl Eq for Marker {}
+
+impl Marker {
+    /// The section tempo set on this marker, if any (FR-30).
+    pub fn tempo(&self) -> Option<MarkerTempo> {
+        self.bpm.map(|bpm| MarkerTempo {
+            bpm,
+            time_sig: self.time_sig.unwrap_or([4, 4]),
+        })
+    }
+}
+
+/// A section tempo on a marker (FR-30): BPM and time signature.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkerTempo {
+    /// Beats per minute, within [`crate::setlist::BPM_RANGE`].
+    pub bpm: f64,
+    /// Time signature (beats, note value).
+    pub time_sig: [u8; 2],
+}
+
+// Built only through `new`, which keeps the BPM finite.
+impl Eq for MarkerTempo {}
+
+impl MarkerTempo {
+    /// A tempo if `bpm` is valid; an invalid time signature becomes 4/4.
+    pub fn new(bpm: f64, time_sig: [u8; 2]) -> Option<Self> {
+        let [n, d] = time_sig;
+        crate::setlist::valid_bpm(bpm).then(|| Self {
+            bpm,
+            time_sig: if crate::setlist::valid_time_sig(n, d) {
+                time_sig
+            } else {
+                [4, 4]
+            },
+        })
+    }
 }
 
 /// Where a marker came from (session v2).
@@ -136,6 +183,8 @@ pub struct NewMarker {
     pub kind: Option<MarkerKind>,
     /// Setlist song ID.
     pub song: Option<u32>,
+    /// Section tempo (FR-30); dropped if invalid.
+    pub tempo: Option<MarkerTempo>,
 }
 
 /// A recording session.
@@ -302,6 +351,7 @@ impl Session {
             source: MarkerSource::Manual,
             kind: None,
             song: None,
+            tempo: None,
         })
     }
 
@@ -317,8 +367,67 @@ impl Session {
             source: m.source,
             kind: m.kind,
             song: m.song,
+            bpm: None,
+            time_sig: None,
         });
+        if let Some(t) = m.tempo {
+            self.set_marker_tempo(id, Some(t));
+        }
         Ok(id)
+    }
+
+    /// Sets (or with `None`, clears) a marker's section tempo (FR-30).
+    /// Returns false for an unknown marker or an invalid BPM; an invalid
+    /// time signature is stored as 4/4.
+    pub fn set_marker_tempo(&mut self, id: u32, tempo: Option<MarkerTempo>) -> bool {
+        let tempo = match tempo {
+            Some(t) => match MarkerTempo::new(t.bpm, t.time_sig) {
+                Some(t) => Some(t),
+                None => return false,
+            },
+            None => None,
+        };
+        match self.markers.iter_mut().find(|m| m.id == id) {
+            Some(m) => {
+                m.bpm = tempo.map(|t| t.bpm);
+                m.time_sig = tempo.map(|t| t.time_sig);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The marker that starts the section at timeline position `pos`: the
+    /// latest marker at or before it (the highest ID wins a tie). This is the
+    /// "current section" of tap tempo (FR-30).
+    pub fn section_at(&self, pos: u64) -> Option<&Marker> {
+        self.markers
+            .iter()
+            .filter_map(|m| Some((self.marker_timeline_position(m)?, m)))
+            .filter(|(p, _)| *p <= pos)
+            .max_by_key(|(p, m)| (*p, m.id))
+            .map(|(_, m)| m)
+    }
+
+    /// Drops invalid marker tempos (after loading): a BPM out of range is
+    /// removed with its time signature; a time signature without a BPM is
+    /// removed; an invalid one becomes 4/4.
+    pub(crate) fn repair_markers(&mut self) {
+        for m in &mut self.markers {
+            match m
+                .bpm
+                .and_then(|b| MarkerTempo::new(b, m.time_sig.unwrap_or([4, 4])))
+            {
+                Some(t) => {
+                    m.bpm = Some(t.bpm);
+                    m.time_sig = Some(t.time_sig);
+                }
+                None => {
+                    m.bpm = None;
+                    m.time_sig = None;
+                }
+            }
+        }
     }
 
     /// Renames a marker.

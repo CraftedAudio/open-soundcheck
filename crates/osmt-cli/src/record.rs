@@ -306,6 +306,10 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     m.take,
                     m.position_samples
                 ),
+                RecorderEvent::MarkerChanged(m) => {
+                    eprintln!("Marker {} is now \"{}\".", m.id, m.name)
+                }
+                RecorderEvent::MarkerDeleted(id) => eprintln!("Marker {id} deleted."),
                 RecorderEvent::AutoMarkers(state) => match state {
                     Some(AutoState::WaitingForSilence) => {
                         eprintln!("Auto-markers on: waiting for silence.");

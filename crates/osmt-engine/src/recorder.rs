@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
     naming, rfc3339_utc, Anchor, AutoEvent, AutoMarkerSettings, AutoState, BackupFolder,
-    BackupLink, ClickSettings, MarkerKind, MarkerSource, NewMarker, RecordingFolder, Session,
-    Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation, Tempo,
+    BackupLink, ClickSettings, MarkerKind, MarkerSource, MarkerTempo, NewMarker, RecordingFolder,
+    Session, Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation, Tempo,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
@@ -184,6 +184,11 @@ pub enum RecorderEvent {
     },
     /// A marker was placed (FR-10, FR-27).
     MarkerAdded(osmt_core::Marker),
+    /// A marker was renamed or its tempo changed while recording (FR-10,
+    /// FR-30): its new state.
+    MarkerChanged(osmt_core::Marker),
+    /// A marker was deleted while recording (FR-10).
+    MarkerDeleted(u32),
     /// Auto-markers were switched on or off, or the detector's state
     /// changed (FR-27). `None` when off (or no recording track is watched).
     AutoMarkers(Option<AutoState>),
@@ -263,6 +268,10 @@ enum Command {
         /// The setlist song a Go starts.
         song: Option<u32>,
     },
+    EditMarker {
+        id: u32,
+        edit: MarkerEdit,
+    },
     AutoMarkers(Option<AutoMarkerSettings>),
     NextSong(Option<u32>),
     Setlist(Option<Setlist>),
@@ -272,6 +281,17 @@ enum Command {
     },
     Pause(bool),
     Shutdown,
+}
+
+/// A change to a placed marker while recording (FR-10, FR-30).
+#[derive(Debug, Clone, PartialEq)]
+pub enum MarkerEdit {
+    /// New name (trimmed; empty is ignored).
+    Rename(String),
+    /// Remove the marker.
+    Delete,
+    /// Set or clear the section tempo.
+    Tempo(Option<MarkerTempo>),
 }
 
 /// An input stream plus its disk writer thread, and optionally the
@@ -491,6 +511,17 @@ impl Recorder {
         Ok(())
     }
 
+    /// Renames, deletes or sets the tempo of a marker already placed in the
+    /// current recording (FR-10, FR-30). The disk writer owns the session
+    /// while recording, so the edit goes through it: a marker in the take
+    /// being recorded also changes in its WAV cue lists (main and backup)
+    /// when the take closes; one in a closed take changes in `session.json`
+    /// only. The result arrives as [`RecorderEvent::MarkerChanged`] or
+    /// [`RecorderEvent::MarkerDeleted`]; an unknown ID changes nothing.
+    pub fn edit_marker(&self, id: u32, edit: MarkerEdit) -> Result<()> {
+        self.send(Command::EditMarker { id, edit })
+    }
+
     /// Switches auto-markers on (with these settings) or off for the
     /// current recording (FR-27). The detector starts over, waiting for
     /// silence. A new recording takes its settings from the show config.
@@ -616,6 +647,9 @@ impl Recorder {
             p.sample_rate(),
             media_root.map(Path::to_path_buf),
         ));
+        for t in show.tracks() {
+            p.set_trim(t.id, t.playback_gain());
+        }
         let lanes = p.lanes().to_vec();
         let _ = self.send(Command::PrintSource(p.take_print_source()));
         self.playout = Some(p);
@@ -676,6 +710,15 @@ impl Recorder {
         self.playout
             .as_ref()
             .is_some_and(|p| p.set_mute(track_id, muted))
+    }
+
+    /// Sets a play track's playback trim and polarity as a linear gain
+    /// (FR-34, see [`osmt_core::Track::playback_gain`]). Returns whether it
+    /// has a lane. Takes effect within one buffer.
+    pub fn set_play_trim(&self, track_id: u32, gain: f32) -> bool {
+        self.playout
+            .as_ref()
+            .is_some_and(|p| p.set_trim(track_id, gain))
     }
 
     /// Play-track samples output as silence because the media reader fell
@@ -1133,6 +1176,7 @@ impl Writer {
                     });
                 }
             }
+            Command::EditMarker { id, edit } => self.edit_marker(id, edit),
             Command::AutoMarkers(settings) => {
                 if let Some(rec) = &mut self.rec {
                     rec.auto = settings.filter(|s| s.enabled).and_then(|s| {
@@ -1820,6 +1864,13 @@ impl Writer {
                     None => (rec.current.alloc.number, 0),
                 }
             };
+            // A song start copies its song's tempo (FR-30).
+            let tempo = (kind == Some(MarkerKind::SongStart))
+                .then(|| {
+                    let s = rec.session.show.setlist.as_ref()?.song(song?)?;
+                    MarkerTempo::new(s.bpm?, s.time_signature())
+                })
+                .flatten();
             let Ok(id) = rec.session.add_marker_with(NewMarker {
                 take,
                 position_samples: pos,
@@ -1827,6 +1878,7 @@ impl Writer {
                 source: m.source,
                 kind,
                 song,
+                tempo,
             }) else {
                 continue;
             };
@@ -1846,6 +1898,60 @@ impl Writer {
                 let _ = self.events.send(RecorderEvent::MarkerAdded(m.clone()));
             }
         }
+    }
+
+    /// Applies a marker edit while recording (FR-10, FR-30).
+    fn edit_marker(&mut self, id: u32, edit: MarkerEdit) {
+        let Some(rec) = self.rec.as_mut() else {
+            return;
+        };
+        let Some(take) = rec
+            .session
+            .markers
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.take)
+        else {
+            return;
+        };
+        let open = take == rec.current.alloc.number;
+        let cue = match edit {
+            MarkerEdit::Rename(name) => {
+                let name = name.trim();
+                if name.is_empty() || !rec.session.rename_marker(id, name) {
+                    return;
+                }
+                Some(Some(name.to_owned()))
+            }
+            MarkerEdit::Delete => {
+                if !rec.session.delete_marker(id) {
+                    return;
+                }
+                Some(None)
+            }
+            MarkerEdit::Tempo(t) => {
+                if !rec.session.set_marker_tempo(id, t) {
+                    return;
+                }
+                None
+            }
+        };
+        if let (true, Some(label)) = (open, cue) {
+            for files in &mut rec.current.files {
+                match &label {
+                    Some(l) => files.wav.rename_marker(id, l),
+                    None => files.wav.remove_marker(id),
+                };
+            }
+            if let Some(b) = &rec.backup {
+                b.marker_edit(take, id, label);
+            }
+        }
+        let event = match rec.session.markers.iter().find(|m| m.id == id) {
+            Some(m) => RecorderEvent::MarkerChanged(m.clone()),
+            None => RecorderEvent::MarkerDeleted(id),
+        };
+        let _ = self.events.send(event);
     }
 
     /// Closes the current take at the current frame and continues in the

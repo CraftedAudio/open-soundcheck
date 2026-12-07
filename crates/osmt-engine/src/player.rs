@@ -18,7 +18,7 @@
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -109,6 +109,8 @@ pub struct Player {
     routes: Vec<Route>,
     muted: Vec<bool>,
     solo: Vec<bool>,
+    /// Linear trim and polarity per route (FR-34).
+    trims: Vec<f32>,
     range: (u64, u64),
     loop_range: Option<(u64, u64)>,
     recording_folder: PathBuf,
@@ -163,6 +165,21 @@ impl Player {
         let tracks = routes.len();
         let shared = Arc::new(PlaybackShared::new(tracks));
         shared.position.store(range.0, Ordering::Relaxed);
+        let track = |r: &Route| session.show.track(r.track_id);
+        let muted: Vec<bool> = routes
+            .iter()
+            .map(|r| track(r).is_some_and(|t| t.muted))
+            .collect();
+        let solo: Vec<bool> = routes
+            .iter()
+            .map(|r| track(r).is_some_and(|t| t.solo))
+            .collect();
+        let trims: Vec<f32> = routes
+            .iter()
+            .map(|r| track(r).map_or(1.0, osmt_core::Track::playback_gain))
+            .collect();
+        // Before the processor reads them, so the first block is not ramped.
+        store_gains(&shared.gains, &muted, &solo, &trims);
         let ring_frames = (f64::from(rate) * options.ring_seconds.max(0.01)).ceil() as usize;
         let prefill =
             ((f64::from(rate) * options.prefill_seconds.max(0.0)) as usize).min(ring_frames);
@@ -250,14 +267,9 @@ impl Player {
             cmd: cmd_tx,
             events: ev_rx,
             thread: Some(thread),
-            muted: routes
-                .iter()
-                .map(|r| session.show.track(r.track_id).is_some_and(|t| t.muted))
-                .collect(),
-            solo: routes
-                .iter()
-                .map(|r| session.show.track(r.track_id).is_some_and(|t| t.solo))
-                .collect(),
+            muted,
+            solo,
+            trims,
             routes,
             range,
             loop_range: None,
@@ -409,6 +421,16 @@ impl Player {
         Ok(())
     }
 
+    /// Sets a track's playback trim and polarity as a linear gain (FR-34,
+    /// see [`osmt_core::Track::playback_gain`]). Takes effect within one
+    /// buffer, ramped.
+    pub fn set_trim(&mut self, track_id: u32, gain: f32) -> Result<()> {
+        let i = self.route_index(track_id)?;
+        self.trims[i] = gain;
+        self.update_gains();
+        Ok(())
+    }
+
     /// Whether a track is muted / soloed.
     pub fn mute_solo(&self, track_id: u32) -> Option<(bool, bool)> {
         self.route_index(track_id)
@@ -426,11 +448,7 @@ impl Player {
     }
 
     fn update_gains(&mut self) {
-        let any_solo = self.solo.iter().any(|&s| s);
-        for (i, g) in self.shared.gains.iter().enumerate() {
-            let on = !self.muted[i] && (!any_solo || self.solo[i]);
-            g.store(if on { 1f32 } else { 0f32 }.to_bits(), Ordering::Release);
-        }
+        store_gains(&self.shared.gains, &self.muted, &self.solo, &self.trims);
     }
 
     /// Whether enough audio is buffered after the latest open, seek or loop
@@ -764,5 +782,16 @@ impl Reader {
             })
             .collect();
         self.open = Some(OpenTake { index: ti, readers });
+    }
+}
+
+/// Each route's output gain: its trim and polarity (FR-34), or 0 when muted
+/// or another track is soloed (FR-08).
+fn store_gains(gains: &[AtomicU32], muted: &[bool], solo: &[bool], trims: &[f32]) {
+    let any_solo = solo.iter().any(|&s| s);
+    for (i, g) in gains.iter().enumerate() {
+        let on = !muted[i] && (!any_solo || solo[i]);
+        let gain = if on { trims[i] } else { 0.0 };
+        g.store(gain.to_bits(), Ordering::Release);
     }
 }

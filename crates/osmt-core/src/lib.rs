@@ -46,14 +46,14 @@ pub use folder::{
 };
 pub use segment::{placements, Anchor, Placement, Segment, Unplaced};
 pub use session::{
-    rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, NewMarker, PlaybackFile,
-    Session, ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
+    rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, MarkerTempo, NewMarker,
+    PlaybackFile, Session, ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
 };
 pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{
-    default_track_name, normalize_color, preset_color, SampleFormat, ShowConfig, Track, TrackMode,
-    DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES,
-    SHOW_FORMAT, SHOW_VERSION,
+    clean_trim, default_track_name, normalize_color, preset_color, trim_gain, SampleFormat,
+    ShowConfig, Track, TrackMode, DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MAX_TRIM_DB,
+    MIN_TRACKS, MIN_TRIM_DB, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT, SHOW_VERSION,
 };
 
 /// The short name used for binaries, the config directory and file prefixes.

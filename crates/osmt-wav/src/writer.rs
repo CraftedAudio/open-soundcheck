@@ -238,6 +238,26 @@ impl<W: WavSink> WavWriter<W> {
         Ok(())
     }
 
+    /// Renames a marker added with [`add_marker`](Self::add_marker) and not
+    /// yet written; returns false if there is none with that ID.
+    pub fn rename_marker(&mut self, id: u32, label: &str) -> bool {
+        match self.markers.iter_mut().find(|m| m.id == id) {
+            Some(m) => {
+                m.label = label.to_owned();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes a marker added with [`add_marker`](Self::add_marker) and not
+    /// yet written; returns false if there is none with that ID.
+    pub fn remove_marker(&mut self, id: u32) -> bool {
+        let before = self.markers.len();
+        self.markers.retain(|m| m.id != id);
+        self.markers.len() != before
+    }
+
     /// Flushes (and syncs, if enabled) the audio, then rewrites the header
     /// sizes so the file is playable up to this point (NFR-04). Switches to
     /// RF64 if the file no longer fits RIFF's 32-bit sizes (NFR-05).

@@ -227,6 +227,13 @@ enum Msg {
         position: u64,
         label: String,
     },
+    /// A marker in the current take's cue lists is renamed (`Some`) or
+    /// removed (`None`) (FR-10).
+    MarkerEdit {
+        take: u32,
+        id: u32,
+        label: Option<String>,
+    },
     /// The current take ends.
     Close,
     /// Save `session.json`.
@@ -353,6 +360,11 @@ impl BackupWriter {
             position,
             label,
         });
+    }
+
+    /// Renames (`Some`) or removes (`None`) a cue in the current take.
+    pub(crate) fn marker_edit(&self, take: u32, id: u32, label: Option<String>) {
+        self.send(Msg::MarkerEdit { take, id, label });
     }
 
     pub(crate) fn close(&self) {
@@ -500,6 +512,17 @@ impl BackupThread {
                             position,
                             label: label.clone(),
                         });
+                    }
+                }
+                Ok(())
+            }
+            Msg::MarkerEdit { take, id, label } => {
+                if let Some(cur) = self.current.as_mut().filter(|c| c.number == take) {
+                    for w in &mut cur.wavs {
+                        match &label {
+                            Some(l) => w.rename_marker(id, l),
+                            None => w.remove_marker(id),
+                        };
                     }
                 }
                 Ok(())

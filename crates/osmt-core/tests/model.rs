@@ -834,6 +834,7 @@ fn segments_are_placed_from_runs_and_song_starts() {
         source: MarkerSource::Go,
         kind: Some(MarkerKind::SongStart),
         song: Some(song),
+        tempo: None,
     })
     .unwrap();
     let p: Vec<_> = s
@@ -999,4 +1000,141 @@ fn print_is_optional_for_play_tracks_only_and_round_trips() {
     // Back to a record track: print is cleared.
     show.set_mode(2, TrackMode::Record).unwrap();
     assert!(!show.track(2).unwrap().print);
+}
+
+#[test]
+fn trims_and_invert_are_optional_clamped_and_round_trip() {
+    // FR-34: a v0.4 show (no trims) loads and saves unchanged.
+    let v04 = r#"{
+  "format": "osmt-show",
+  "version": 2,
+  "name": "MyTour",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [
+    { "id": 1, "name": "Kick In", "channel": 1, "armed": true },
+    { "id": 2, "name": "Snare Top", "channel": 5, "armed": true }
+  ]
+}"#;
+    let mut show = ShowConfig::from_json(v04).unwrap();
+    assert_eq!(show.track(1).unwrap().trim_db, 0.0);
+    assert!(!show.track(1).unwrap().invert);
+    assert_eq!(show.track(1).unwrap().playback_gain(), 1.0);
+    let a: Value = serde_json::from_str(v04).unwrap();
+    let b: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(a, b);
+
+    // Set for a group; clamped and rounded to 0.1 dB.
+    show.set_trim(&[1, 2], -3.54).unwrap();
+    assert_eq!(show.track(1).unwrap().trim_db, -3.5);
+    show.set_trim(&[2], 40.0).unwrap();
+    assert_eq!(show.track(2).unwrap().trim_db, MAX_TRIM_DB);
+    show.set_trim(&[2], f64::NAN).unwrap();
+    assert_eq!(show.track(2).unwrap().trim_db, 0.0);
+    show.set_invert(&[2], true).unwrap();
+    assert!(matches!(
+        show.set_trim(&[1, 99], 1.0),
+        Err(CoreError::UnknownTrack(99))
+    ));
+    assert_eq!(show.track(1).unwrap().trim_db, -3.5, "nothing changed");
+    assert_eq!(show.track(2).unwrap().playback_gain(), -1.0);
+    let g = show.track(1).unwrap().playback_gain();
+    assert!((g - 10f32.powf(-3.5 / 20.0)).abs() < 1e-6);
+
+    // Saved as optional fields, as in SPEC; hand-edited values are repaired.
+    let json = show.to_json().unwrap();
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["tracks"][0]["trim_db"], json!(-3.5));
+    assert!(v["tracks"][0].get("invert").is_none());
+    assert!(v["tracks"][1].get("trim_db").is_none());
+    assert_eq!(v["tracks"][1]["invert"], json!(true));
+    assert_eq!(ShowConfig::from_json(&json).unwrap(), show);
+    let wild = json.replace("-3.5", "-99.0");
+    assert_eq!(
+        ShowConfig::from_json(&wild)
+            .unwrap()
+            .track(1)
+            .unwrap()
+            .trim_db,
+        MIN_TRIM_DB
+    );
+}
+
+#[test]
+fn marker_tempos_round_trip_are_repaired_and_start_sections() {
+    let mut s = Session::new(ShowConfig::new("T", 2).unwrap(), None);
+    let take = |id: u32, start: u64, len: u64| Take {
+        id,
+        name: None,
+        started_at: "2026-12-06T20:00:00Z".into(),
+        start_sample: start,
+        length_samples: len,
+        folder: format!("Audio/T{id:03}"),
+        spliced: id > 1,
+        files: Vec::new(),
+    };
+    s.takes = vec![take(1, 0, 1000), take(2, 1000, 1000)];
+    let opener = s
+        .add_marker_with(NewMarker {
+            take: 1,
+            position_samples: 100,
+            name: "Opener".into(),
+            source: MarkerSource::Go,
+            kind: Some(MarkerKind::SongStart),
+            song: Some(1),
+            tempo: MarkerTempo::new(128.0, [4, 4]),
+        })
+        .unwrap();
+    let bridge = s.add_marker(1, 600, "Bridge").unwrap();
+    let late = s.add_marker(2, 0, "Marker 3").unwrap();
+
+    // Sections (FR-30): the latest marker at or before the position.
+    assert_eq!(s.section_at(50), None);
+    assert_eq!(s.section_at(100).unwrap().id, opener);
+    assert_eq!(s.section_at(599).unwrap().id, opener);
+    assert_eq!(s.section_at(999).unwrap().id, bridge);
+    assert_eq!(s.section_at(5000).unwrap().id, late);
+
+    // Set, refuse out of range, clear; a bad time signature becomes 4/4.
+    assert!(s.set_marker_tempo(
+        bridge,
+        Some(MarkerTempo {
+            bpm: 124.0,
+            time_sig: [7, 3]
+        })
+    ));
+    assert_eq!(s.markers[1].tempo(), MarkerTempo::new(124.0, [4, 4]));
+    assert!(!s.set_marker_tempo(
+        bridge,
+        Some(MarkerTempo {
+            bpm: 1000.0,
+            time_sig: [4, 4]
+        })
+    ));
+    assert!(!s.set_marker_tempo(99, MarkerTempo::new(120.0, [3, 4])));
+    assert!(s.set_marker_tempo(late, MarkerTempo::new(90.0, [6, 8])));
+    assert!(s.set_marker_tempo(late, None));
+    assert_eq!(s.markers[2].tempo(), None);
+
+    // JSON as in SPEC: optional `bpm` and `time_sig`, absent when unset.
+    let json = s.to_json().unwrap();
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["markers"][0]["bpm"], json!(128.0));
+    assert_eq!(v["markers"][0]["time_sig"], json!([4, 4]));
+    assert!(v["markers"][2].get("bpm").is_none());
+    assert!(v["markers"][2].get("time_sig").is_none());
+    assert_eq!(Session::from_json(&json).unwrap(), s);
+
+    // Hand-edited: an out-of-range BPM is dropped with its signature; a
+    // signature alone is dropped; a missing signature is 4/4.
+    let mut v = v;
+    v["markers"][0]["bpm"] = json!(9000.0);
+    v["markers"][1].as_object_mut().unwrap().remove("time_sig");
+    v["markers"][2]["time_sig"] = json!([3, 4]);
+    let back = Session::from_json(&v.to_string()).unwrap();
+    assert_eq!(back.markers[0].tempo(), None);
+    assert_eq!(back.markers[0].time_sig, None);
+    assert_eq!(back.markers[1].tempo(), MarkerTempo::new(124.0, [4, 4]));
+    assert_eq!(back.markers[1].time_sig, Some([4, 4]));
+    assert_eq!(back.markers[2].time_sig, None);
 }

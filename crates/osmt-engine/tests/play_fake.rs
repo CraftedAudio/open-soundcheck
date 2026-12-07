@@ -550,6 +550,7 @@ fn play_session(dir: &TestDir) -> (RecordingFolder, Session, Vec<f32>, Vec<f32>)
         name: "Opener".into(),
         source: osmt_core::MarkerSource::Go,
         kind: Some(osmt_core::MarkerKind::SongStart),
+        tempo: None,
         song: Some(song),
     })
     .unwrap();
@@ -647,4 +648,52 @@ fn missing_play_media_is_reported_and_silent() {
     let out = p.step(80).unwrap();
     assert!(channel(&out, 3, 3).iter().all(|&v| v == 0.0));
     expect_counter(&channel(&out, 3, 1), 1, 0);
+}
+
+#[test]
+fn trims_and_polarity_scale_the_output_only() {
+    // FR-34: from the first sample, exact for 0 dB and invert; changes ramp
+    // over one block; the recorded files are not touched.
+    let dir = TestDir::new("trim");
+    let (folder, mut s) = record(&dir, 3, 40, 0);
+    let wav = std::fs::read(
+        folder
+            .root()
+            .join(&s.takes[0].folder)
+            .join(&s.takes[0].files[0].file),
+    )
+    .unwrap();
+    s.show.set_trim(&[1], -6.0).unwrap();
+    s.show.set_invert(&[2], true).unwrap();
+    let mut p = open_player(3, &folder, &s, PlayerOptions::default());
+    wait_buffered(&p);
+    p.play();
+    let out = p.step(4).unwrap();
+    let g = osmt_core::trim_gain(-6.0, false);
+    for (i, &v) in channel(&out, 3, 1).iter().enumerate() {
+        assert_eq!(v, counter_sample(1, i as u64) * g, "trimmed sample {i}");
+    }
+    for (i, &v) in channel(&out, 3, 2).iter().enumerate() {
+        assert_eq!(v, -counter_sample(2, i as u64), "inverted sample {i}");
+    }
+    expect_counter(&channel(&out, 3, 3), 3, 0);
+
+    p.set_trim(3, osmt_core::trim_gain(0.0, true)).unwrap();
+    p.set_trim(1, 1.0).unwrap();
+    p.step(1).unwrap(); // the ramp
+    let out = p.step(2).unwrap();
+    expect_counter(&channel(&out, 3, 1), 1, 5 * B as u64);
+    for (i, &v) in channel(&out, 3, 3).iter().enumerate() {
+        assert_eq!(v, -counter_sample(3, 5 * B as u64 + i as u64));
+    }
+    assert!(p.set_trim(99, 1.0).is_err());
+    drop(p);
+    let after = std::fs::read(
+        folder
+            .root()
+            .join(&s.takes[0].folder)
+            .join(&s.takes[0].files[0].file),
+    )
+    .unwrap();
+    assert_eq!(after, wav, "the recording is unchanged");
 }

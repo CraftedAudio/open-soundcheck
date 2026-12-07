@@ -419,3 +419,37 @@ fn without_a_play_output_nothing_is_printed() {
     let ids: Vec<u32> = s.takes[0].files.iter().map(|f| f.track_id).collect();
     assert_eq!(ids, [1, 2]);
 }
+
+#[test]
+fn play_track_trims_are_sent_and_printed() {
+    // FR-34: a play track's trim and polarity apply before the lane
+    // limiter, so the printed file (FR-33) holds what was sent.
+    let dir = TestDir::new("trim");
+    let a: Vec<f32> = (0..2000).map(|i| ramp(i, 1.0)).collect();
+    let mut sh = show();
+    let fa = media(&dir, "a.wav", &a);
+    for id in [3, 4] {
+        sh.add_segment(id, &fa, Anchor::Fixed { time_s: 0.0 })
+            .unwrap();
+    }
+    sh.set_invert(&[3], true).unwrap();
+    sh.set_trim(&[4], -6.0).unwrap();
+    let g = sh.track(4).unwrap().playback_gain();
+    let dev = device();
+    let mut rec = open(&dir, &dev, &sh);
+    let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
+    rec.record(folder.clone(), session(&dir, &folder, sh))
+        .unwrap();
+    let out = step(&mut rec, 40);
+    let s = rec.stop().unwrap();
+    let inverted: Vec<f32> = a.iter().map(|v| -v).collect();
+    let trimmed: Vec<f32> = a.iter().map(|v| v * g).collect();
+    assert_eq!(&channel(&out, 2)[..2000], &inverted[..]);
+    assert_eq!(&channel(&out, 3)[..2000], &trimmed[..]);
+    assert_eq!(&joined(folder.root(), &s, 3).0[..2000], &inverted[..]);
+    assert_eq!(&joined(folder.root(), &s, 4).0[..2000], &trimmed[..]);
+
+    // Changed live: back to 0 dB within one block.
+    assert!(rec.set_play_trim(4, 1.0));
+    assert!(!rec.set_play_trim(1, 1.0), "record tracks have no lane");
+}

@@ -256,6 +256,37 @@ fn markers_round_trip_and_hound_still_reads() {
 }
 
 #[test]
+fn markers_renamed_or_removed_before_finish() {
+    let dir = TestDir::new("marker-edit");
+    let path = dir.file("m.wav");
+    let signal = pcm24_signal(4_800);
+    let mut w = WavWriter::create_new(&path, spec(SampleFormat::Pcm24), &bext(), manual()).unwrap();
+    w.write_samples(&signal).unwrap();
+    for (id, label) in [(1, "Marker 1"), (2, "Marker 2"), (3, "Marker 3")] {
+        w.add_marker(Marker {
+            id,
+            position: u64::from(id) * 100,
+            label: label.into(),
+        })
+        .unwrap();
+    }
+    assert!(w.rename_marker(2, "Guitar solo"));
+    assert!(w.remove_marker(3));
+    assert!(!w.rename_marker(3, "gone"));
+    assert!(!w.remove_marker(7));
+    w.finish().unwrap();
+
+    let (info, got) = read_all(&path);
+    let labels: Vec<_> = info
+        .markers
+        .iter()
+        .map(|m| (m.id, m.label.as_str()))
+        .collect();
+    assert_eq!(labels, [(1, "Marker 1"), (2, "Guitar solo")]);
+    assert_eq!(got, signal);
+}
+
+#[test]
 fn drop_without_finish_still_finalizes() {
     let dir = TestDir::new("drop");
     let path = dir.file("d.wav");

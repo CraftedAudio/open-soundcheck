@@ -77,7 +77,7 @@ pub use peaks::{load_media_peaks, load_peaks, PeakLoader, PeakResult};
 pub use player::{Player, PlayerEvent, PlayerOptions, Route, DEFAULT_PLAYBACK_RING_SECONDS};
 pub use playout::PlayLane;
 pub use recorder::{
-    AutoSplice, FreeSpaceFn, Recorder, RecorderEvent, RecorderOptions, StopReason,
+    AutoSplice, FreeSpaceFn, MarkerEdit, Recorder, RecorderEvent, RecorderOptions, StopReason,
     DEFAULT_RING_SECONDS,
 };
 pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};

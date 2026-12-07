@@ -54,7 +54,7 @@ impl TrackMode {
 }
 
 /// One mono track (FR-03).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     /// Stable ID for the life of the config; files map to tracks by it.
     pub id: u32,
@@ -86,7 +86,17 @@ pub struct Track {
     /// file in each take (FR-33). Set with [`ShowConfig::set_print`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub print: bool,
+    /// Playback trim in dB, [`MIN_TRIM_DB`] to [`MAX_TRIM_DB`] (FR-34). Set
+    /// with [`ShowConfig::set_trim`], which clamps and rounds it.
+    #[serde(default, skip_serializing_if = "is_zero_db")]
+    pub trim_db: f64,
+    /// Playback polarity invert (FR-34).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert: bool,
 }
+
+// Trims are kept finite by `ShowConfig::set_trim` and `validate`.
+impl Eq for Track {}
 
 impl Track {
     /// Whether this is a play track (FR-31).
@@ -99,10 +109,54 @@ impl Track {
     pub fn is_available(&self, device_channels: u32) -> bool {
         self.channel <= device_channels
     }
+
+    /// Linear playback gain from the trim and polarity (FR-34): 1.0 at
+    /// 0 dB, negative when inverted.
+    pub fn playback_gain(&self) -> f32 {
+        trim_gain(self.trim_db, self.invert)
+    }
+}
+
+/// Linear gain for a trim in dB and a polarity invert (FR-34).
+pub fn trim_gain(trim_db: f64, invert: bool) -> f32 {
+    let g = if trim_db == 0.0 {
+        1.0
+    } else {
+        10f64.powf(trim_db / 20.0) as f32
+    };
+    if invert {
+        -g
+    } else {
+        g
+    }
+}
+
+/// Lowest playback trim in dB (FR-34).
+pub const MIN_TRIM_DB: f64 = -24.0;
+/// Highest playback trim in dB (FR-34).
+pub const MAX_TRIM_DB: f64 = 24.0;
+
+/// A trim clamped to the allowed range and rounded to 0.1 dB; a non-finite
+/// value becomes 0 dB.
+pub fn clean_trim(db: f64) -> f64 {
+    if !db.is_finite() {
+        return 0.0;
+    }
+    let t = (db.clamp(MIN_TRIM_DB, MAX_TRIM_DB) * 10.0).round() / 10.0;
+    // No negative zero in files.
+    if t == 0.0 {
+        0.0
+    } else {
+        t
+    }
 }
 
 fn is_false(b: &bool) -> bool {
     !*b
+}
+
+fn is_zero_db(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// A reusable show config (FR-21). Tracks are kept valid by the editing
@@ -344,6 +398,35 @@ impl ShowConfig {
         Ok(())
     }
 
+    /// Sets the playback trim of every listed track (FR-34), clamped to
+    /// [`MIN_TRIM_DB`]..=[`MAX_TRIM_DB`] and rounded to 0.1 dB. Nothing
+    /// changes if any ID is unknown.
+    pub fn set_trim(&mut self, ids: &[u32], db: f64) -> Result<()> {
+        self.check_ids(ids)?;
+        let db = clean_trim(db);
+        for t in self.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.trim_db = db;
+        }
+        Ok(())
+    }
+
+    /// Sets the playback polarity invert of every listed track (FR-34).
+    /// Nothing changes if any ID is unknown.
+    pub fn set_invert(&mut self, ids: &[u32], invert: bool) -> Result<()> {
+        self.check_ids(ids)?;
+        for t in self.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
+            t.invert = invert;
+        }
+        Ok(())
+    }
+
+    fn check_ids(&self, ids: &[u32]) -> Result<()> {
+        match ids.iter().find(|id| self.track(**id).is_none()) {
+            Some(&id) => Err(CoreError::UnknownTrack(id)),
+            None => Ok(()),
+        }
+    }
+
     /// Number of tracks available on a device with `device_channels`
     /// channels, for the "64 of 72 tracks available" display (FR-22).
     pub fn available_count(&self, device_channels: u32) -> usize {
@@ -566,6 +649,7 @@ impl ShowConfig {
             // A hand-edited, invalid color is dropped rather than refusing
             // the whole show (docs/decisions.md).
             t.color = t.color.as_deref().and_then(normalize_color);
+            t.trim_db = clean_trim(t.trim_db);
         }
         self.prune_lane_order();
         if let Some(a) = &mut self.auto_markers {
@@ -753,6 +837,8 @@ impl ShowConfig {
                 mode: TrackMode::Record,
                 locked: false,
                 print: false,
+                trim_db: 0.0,
+                invert: false,
             });
         }
     }
