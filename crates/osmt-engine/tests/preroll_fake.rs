@@ -282,23 +282,32 @@ fn a_pre_rolled_take_starts_n_samples_early_in_every_copy() {
 
 #[test]
 fn a_pre_roll_burst_never_stops_the_backup() {
-    // The backup may fall 0.06 s behind; the 0.5 s pre-roll reaches it in
-    // one burst, faster than real time.
+    // The backup may fall 0.5 s behind (0.1 s buffer plus twice the 0.2 s
+    // stall); the 1 s pre-roll reaches it in one burst, faster than real
+    // time.
     let dir = TestDir::new("burst");
     let mut sh = ShowConfig::new("test", 2).unwrap();
     sh.arm_all(None);
     let dev = device(2, RATE, FakeSignal::Counter);
     let opts = RecorderOptions {
         backup: BackupOptions {
-            buffer_seconds: 0.02,
-            stall: Duration::from_millis(20),
+            buffer_seconds: 0.1,
+            stall: Duration::from_millis(200),
+            // A drive a little slower than the burst while the pre-roll is
+            // written, so the queue really grows past the normal limit.
+            hook: Some(Arc::new(|written: u64| {
+                if written < 48_000 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Ok(())
+            })),
             ..BackupOptions::default()
         },
         ..RecorderOptions::default()
     };
     let mut rec = Recorder::open(&dev, &InputConfig::default(), opts).unwrap();
-    pre_roll(&rec, Some(0.5), &sh).unwrap();
-    step_in(&mut rec, 400);
+    pre_roll(&rec, Some(1.0), &sh).unwrap();
+    step_in(&mut rec, 800);
     let main = RecordingFolder::create(dir.0.join("main").join("Rec")).unwrap();
     let backup = main.prepare_backup(&dir.0.join("backup")).unwrap();
     let broot = backup.folder.clone();
@@ -307,7 +316,7 @@ fn a_pre_roll_burst_never_stops_the_backup() {
         .unwrap();
     step_in(&mut rec, 40);
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(rec.backup_state(), BackupState::Ok);
+    assert_ne!(rec.backup_state(), BackupState::Stopped);
     step_in(&mut rec, 10);
     let s = rec.stop().unwrap();
     assert!(rec.wait_backup(WAIT));
@@ -327,8 +336,8 @@ fn a_pre_roll_burst_never_stops_the_backup() {
     assert_eq!(b.takes, s.takes);
     for id in [1, 2] {
         let v = joined(broot.root(), &b, id);
-        assert_eq!(v.len(), 24_000 + 50 * B);
-        check_counter(&v, id, pressed - 24_000);
+        assert_eq!(v.len(), 48_000 + 50 * B);
+        check_counter(&v, id, pressed - 48_000);
     }
 }
 

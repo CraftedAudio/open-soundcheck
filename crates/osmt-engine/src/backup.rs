@@ -257,6 +257,8 @@ pub(crate) struct BackupWriter {
     /// Extra frames the backup may fall behind while a pre-roll is handed
     /// over in one burst (FR-35); 0 once it has caught up.
     burst_frames: u64,
+    /// Frames of that burst not handed over yet.
+    burst_left: u64,
     stall: Duration,
     behind_since: Option<Instant>,
     handle: Option<JoinHandle<()>>,
@@ -304,6 +306,7 @@ impl BackupWriter {
             buffer_frames,
             hard_frames,
             burst_frames: 0,
+            burst_left: 0,
             stall,
             behind_since: None,
             handle: Some(handle),
@@ -315,6 +318,7 @@ impl BackupWriter {
     /// has caught up, so the burst alone never stops it.
     pub(crate) fn allow_burst(&mut self, frames: u64) {
         self.burst_frames = frames;
+        self.burst_left = frames;
     }
 
     /// Whether the backup still takes part in the recording.
@@ -347,7 +351,10 @@ impl BackupWriter {
         buf.extend_from_slice(b);
         let queued = self.queued.fetch_add(n as u64, Ordering::AcqRel) + n as u64;
         let _ = self.tx.send(Msg::Audio(buf));
-        if queued <= self.buffer_frames {
+        // The allowance ends once the whole burst is handed over and the
+        // backup has caught up with it.
+        self.burst_left = self.burst_left.saturating_sub(n as u64);
+        if self.burst_left == 0 && queued <= self.buffer_frames {
             self.burst_frames = 0;
         }
         if queued > self.hard_frames + self.burst_frames {
