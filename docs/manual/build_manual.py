@@ -1040,6 +1040,32 @@ def content():
         "A scene recall at a song start counts as the start of that song for "
         "auto-markers.",
     ])
+    h2(s, "Markers from MIDI program changes")
+    s.append(p("Many consoles, playback rigs and foot controllers send a MIDI program change "
+               "at each song or scene. In <i>Options → MIDI…</i> tick <b>MIDI markers on</b>, "
+               "pick the <b>input port</b> (e.g. a USB MIDI interface) and the <b>MIDI "
+               "channel</b> (1 to 16, or all). While recording, each program change on that "
+               "channel does what you chose:"))
+    s += bullets([
+        "<b>Marker</b> (default): a marker named <i>Program N</i> (programs count from 1), "
+        "to rename later.",
+        "<b>Song start</b>: a song start marker named after the next setlist song. Its "
+        "tied segments start only if the song is set to start by itself, like with "
+        "auto-markers.",
+        "<b>Go</b>: the same as pressing Go (chapter 8). A second program change within "
+        "2 seconds is ignored, like a double press.",
+    ])
+    s += bullets([
+        "Only program changes are used; bank select and everything else is ignored. "
+        "When not recording, nothing happens.",
+        "The app only listens: it never sends MIDI.",
+        "The status bar shows <b>MIDI</b> in green while the port is open and <b>MIDI: "
+        "lost</b> in red when it goes away (e.g. the interface was unplugged). It opens "
+        "the port again by itself when it returns; recording is never affected.",
+        "MIDI markers are tagged <i>MIDI</i> in the markers panel. In the files they are "
+        "remote (or Go) markers, so version 0.4 still opens the recording.",
+        "The setting belongs to this computer, not to the show.",
+    ])
 
     # 11 ---------------------------------------------------------------
     chapter(s, 11, "Virtual soundcheck", "The next day",
@@ -1358,6 +1384,8 @@ osmt-cli meter --device "Dante"           live text meter bridge
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --auto-splice-min 10 --click
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --backup "E:/Backup"
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --pre-roll 10
+osmt-cli midi-inputs                      MIDI input ports
+osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --midi-in "USB MIDI" --midi-action go
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
@@ -1376,7 +1404,9 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "state, and after stop it waits for the backup to finish. <i>--pre-roll S</i> "
         "(or a pre-roll saved in the show) listens first: press Enter to record, and the "
         "take starts up to S seconds earlier; <i>--pre-roll 0</i> switches the show's "
-        "pre-roll off. Running it again on the same folder adds takes.",
+        "pre-roll off. <i>--midi-in PORT</i> places markers from program changes, with "
+        "<i>--midi-channel N</i> and <i>--midi-action</i> marker, song-start or go. "
+        "Running it again on the same folder adds takes.",
         "<b>play</b>: Enter or <i>p</i> play/pause, <i>0</i> start, <i>n</i>/<i>b</i> "
         "next/previous marker, <i>l</i> loop, <i>seek 1:23</i>, <i>mute 3</i>, "
         "<i>solo 3</i>, <i>q</i> quit. <i>--show</i> plays into another console's "
