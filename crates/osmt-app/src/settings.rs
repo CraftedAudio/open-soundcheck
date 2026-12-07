@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Per-user app settings: last device choice (FR-02), recent show
-//! configs and recording folders (FR-13), the remote (FR-17) and the
-//! backup folder (FR-32). Stored as JSON in the OS config
+//! configs and recording folders (FR-13), the remote (FR-17), the
+//! backup folder (FR-32) and MIDI input (FR-36). Stored as JSON in the OS config
 //! directory. A missing or unreadable file gives the defaults; this file
 //! never holds anything that cannot be recreated.
 
@@ -38,6 +38,23 @@ pub struct Settings {
     pub remote: RemoteSettings,
     /// Backup copy on a second drive (FR-32).
     pub backup: BackupSettings,
+    /// MIDI program-change markers (FR-36).
+    pub midi: MidiSettings,
+}
+
+/// MIDI program-change markers (FR-36, SPEC "MIDI markers"). Kept per
+/// computer, like the remote: the port is this computer's.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MidiSettings {
+    /// Listening (off by default).
+    pub enabled: bool,
+    /// Input port name.
+    pub port: Option<String>,
+    /// MIDI channel 1–16, or `None` for all.
+    pub channel: Option<u8>,
+    /// What a program change does while recording.
+    pub action: osmt_remote::MidiAction,
 }
 
 /// Redundant recording settings (FR-32, SPEC "Redundant recording").

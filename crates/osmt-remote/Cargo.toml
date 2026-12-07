@@ -21,6 +21,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# MIDI input (FR-36), read-only: the app never sends MIDI.
+midir.workspace = true
 
 [dev-dependencies]
 rosc.workspace = true

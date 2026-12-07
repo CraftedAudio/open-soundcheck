@@ -19,11 +19,13 @@
 mod automark;
 mod click;
 mod console;
+mod midi;
 mod play;
 mod preroll;
 mod remote;
 mod setlist;
 pub use console::ConsoleLink;
+pub use midi::MidiLink;
 pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;
 pub use setlist::{GoResult, GO_GUARD};
@@ -170,6 +172,7 @@ pub struct Controller {
     console: console::ConsoleCtl,
     play: play::PlayCtl,
     pre_roll: preroll::PreRollCtl,
+    midi: midi::MidiCtl,
 }
 
 impl std::fmt::Debug for Controller {
@@ -259,6 +262,7 @@ impl Controller {
             console: console::ConsoleCtl::default(),
             play: play::PlayCtl::default(),
             pre_roll: preroll::PreRollCtl::default(),
+            midi: midi::MidiCtl::default(),
         }
     }
 
@@ -968,6 +972,7 @@ impl Controller {
             kind: None,
             song: None,
             tempo: None,
+            via: None,
         })?;
         folder.save_session(s)?;
         Ok(())
@@ -1647,6 +1652,7 @@ impl Controller {
         self.check_disk(now);
         self.remote_tick(now);
         self.console_tick();
+        self.midi_tick();
         self.play_tick();
     }
 

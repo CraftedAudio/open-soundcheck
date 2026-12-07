@@ -8,6 +8,7 @@
 //! - [`OscServer`]: OSC over UDP, on its own thread.
 //! - [`WebServer`]: the phone page and its JSON API over HTTP, with a PIN.
 //! - [`phone`]: this computer's addresses, the phone link and its QR code.
+//! - [`midi`]: MIDI program-change input for markers (FR-36), read-only.
 //!
 //! The app connects this to its controller, so remote commands follow the
 //! same rules as its own buttons. No audio or GUI dependencies; nothing here
@@ -16,6 +17,7 @@
 mod command;
 mod error;
 mod lockout;
+pub mod midi;
 pub mod osc;
 pub mod phone;
 mod status;
@@ -23,6 +25,10 @@ pub mod web;
 
 pub use command::{RemoteCommand, RemoteRequest, RemoteSource};
 pub use error::{RemoteError, Result};
+pub use midi::{
+    program_marker_name, MidiAction, MidiConfig, MidiError, MidiEvent, MidiListener, MidiParser,
+    MidiSource, MidirSource, ProgramChange, SimMidi,
+};
 pub use osc::{OscConfig, OscServer, WakeFn, DEFAULT_OSC_PORT};
 pub use phone::{lan_addresses, phone_address, phone_url, QrMatrix};
 pub use status::{

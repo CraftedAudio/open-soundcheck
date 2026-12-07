@@ -76,6 +76,9 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 # The FFT resampler (fixed ratio, the one for converting files) needs the
 # default `fft_resampler` feature (realfft, num-complex: MIT OR Apache-2.0).
 rubato = "5.1.0"
+# v0.5 MIDI program-change markers (FR-36; maintainer-approved 2026-12-06):
+# MIDI input only (MIT). Linux uses ALSA, like cpal.
+midir = "0.11.2"
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 

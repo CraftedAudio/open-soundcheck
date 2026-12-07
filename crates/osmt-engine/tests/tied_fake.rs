@@ -641,3 +641,53 @@ fn an_auto_marker_start_skips_exactly_the_elapsed_samples() {
     assert_eq!(tail, &want[..], "beats on song 1's grid");
     assert_eq!(rec.input().stats().dropouts(), 0);
 }
+
+#[test]
+fn a_midi_song_start_starts_tied_segments_only_if_the_song_allows_it() {
+    // FR-36: a program change set to "Song start" is a song start marker
+    // named from the setlist; like an auto-marker, it starts the song's
+    // tied segments only if the song allows automatic starts.
+    let dir = TestDir::new("midi");
+    let a: Vec<f32> = (0..2000).map(|i| ramp(i, 1.0)).collect();
+    let mut sh = show4();
+    if let Some(l) = &mut sh.setlist {
+        l.songs[0].auto_start = true; // A starts by itself; B waits for Go
+    }
+    let fa = media(&dir, "a.wav", RATE, &a);
+    sh.add_segment(3, &fa, tied(1, 0.0)).unwrap();
+    sh.add_segment(3, &fa, tied(2, 0.0)).unwrap();
+    let dev = device(4, RATE, FakeSignal::Counter);
+    let opts = RecorderOptions {
+        ring_seconds: 10.0,
+        ..RecorderOptions::default()
+    };
+    let mut rec = Recorder::open(&dev, &InputConfig::default(), opts).unwrap();
+    rec.open_play_output(&dev, &OutputConfig::default(), &sh, Some(&dir.show_dir()))
+        .unwrap();
+    wait_cued(&mut rec);
+    let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
+    rec.record(folder.clone(), session(&dir, &folder, sh))
+        .unwrap();
+    step(&mut rec, 5);
+    let via = Some(osmt_core::MarkerVia::Midi);
+    rec.song_start_via(osmt_core::MarkerSource::Remote, via)
+        .unwrap();
+    let _ = wait_song_starts(&mut rec, 1);
+    step(&mut rec, 60);
+    assert_eq!(rec.play_tied_starts(), 1, "song A allows auto starts");
+    rec.song_start_via(osmt_core::MarkerSource::Remote, via)
+        .unwrap();
+    let _ = wait_song_starts(&mut rec, 1);
+    let out = step(&mut rec, 60);
+    assert_eq!(rec.play_tied_starts(), 1, "song B waits for Go");
+    assert!(channel(&out, 4, 2).iter().all(|&v| v == 0.0));
+    let s = rec.stop().unwrap();
+    let got: Vec<_> = s
+        .markers
+        .iter()
+        .map(|m| (m.name.as_str(), m.kind, m.source, m.via))
+        .collect();
+    let start = Some(MarkerKind::SongStart);
+    let r = osmt_core::MarkerSource::Remote;
+    assert_eq!(got, [("A", start, r, via), ("B", start, r, via)]);
+}

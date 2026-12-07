@@ -94,6 +94,32 @@ pub struct Marker {
     /// Time signature of that section; only stored with a `bpm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub time_sig: Option<[u8; 2]>,
+    /// How a remote or Go marker arrived (v0.5): `"midi"` for a MIDI
+    /// program change (FR-36). An unknown value is dropped on load.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_via"
+    )]
+    pub via: Option<MarkerVia>,
+}
+
+/// How a marker arrived, beyond its source (v0.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MarkerVia {
+    /// A MIDI program change (FR-36), stored with source "remote" or "go"
+    /// so that versions before 0.5 still load the session.
+    Midi,
+}
+
+/// `via` values this version does not know are dropped rather than
+/// refusing the session (unlike `source`, docs/decisions.md).
+fn lenient_via<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<MarkerVia>, D::Error> {
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 // BPMs are kept finite by `set_marker_tempo` and `repair_markers`.
@@ -193,6 +219,8 @@ pub struct NewMarker {
     pub song: Option<u32>,
     /// Section tempo (FR-30); dropped if invalid.
     pub tempo: Option<MarkerTempo>,
+    /// How it arrived (FR-36).
+    pub via: Option<MarkerVia>,
 }
 
 /// A recording session.
@@ -360,6 +388,7 @@ impl Session {
             kind: None,
             song: None,
             tempo: None,
+            via: None,
         })
     }
 
@@ -377,6 +406,7 @@ impl Session {
             song: m.song,
             bpm: None,
             time_sig: None,
+            via: m.via,
         });
         if let Some(t) = m.tempo {
             self.set_marker_tempo(id, Some(t));

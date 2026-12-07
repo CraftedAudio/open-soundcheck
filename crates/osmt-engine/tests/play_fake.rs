@@ -555,6 +555,7 @@ fn play_session(dir: &TestDir) -> (RecordingFolder, Session, Vec<f32>, Vec<f32>)
         kind: Some(osmt_core::MarkerKind::SongStart),
         tempo: None,
         song: Some(song),
+        via: None,
     })
     .unwrap();
     s.show_folder = Some(osmt_core::ShowFolder::new(&show_dir, folder.root()));

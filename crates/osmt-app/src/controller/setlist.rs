@@ -182,6 +182,15 @@ impl Controller {
 
     /// [`go`](Self::go) at a given time (tests).
     pub fn go_at(&mut self, now: Instant) -> AppResult<GoResult> {
+        self.go_via(now, None)
+    }
+
+    /// Go at `now`, noting how it arrived (`via`, e.g. MIDI, FR-36).
+    pub(super) fn go_via(
+        &mut self,
+        now: Instant,
+        via: Option<osmt_core::MarkerVia>,
+    ) -> AppResult<GoResult> {
         if self.rec.is_none() {
             return msg("Go works while recording.");
         }
@@ -203,7 +212,7 @@ impl Controller {
         let Some(r) = &self.recorder else {
             return msg("Go works while recording.");
         };
-        r.start_song(song.name.clone(), song.id)?;
+        r.start_song_via(song.name.clone(), song.id, via)?;
         self.set.last_go = Some(now);
         self.set.pick = None;
         // The writer moves on when it places the marker; until then the

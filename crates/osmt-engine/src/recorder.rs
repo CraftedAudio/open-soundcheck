@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
     naming, rfc3339_utc, Anchor, AutoEvent, AutoMarkerSettings, AutoState, BackupFolder,
-    BackupLink, ClickSettings, MarkerKind, MarkerSource, MarkerTempo, NewMarker, RecordingFolder,
-    Session, Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation, Tempo,
+    BackupLink, ClickSettings, MarkerKind, MarkerSource, MarkerTempo, MarkerVia, NewMarker,
+    RecordingFolder, Session, Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation, Tempo,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
 use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
@@ -270,10 +270,14 @@ enum Command {
     },
     Marker {
         at: u64,
-        name: String,
+        /// `None`: named when placed (a song start from the setlist).
+        name: Option<String>,
         source: MarkerSource,
+        /// A song start (FR-36 MIDI song start), else decided when placed.
+        kind: Option<MarkerKind>,
         /// The setlist song a Go starts.
         song: Option<u32>,
+        via: Option<MarkerVia>,
     },
     EditMarker {
         id: u32,
@@ -539,11 +543,39 @@ impl Recorder {
     /// Adds a marker from `source` at the current device frame. Any marker
     /// tells the auto-marker detector that a song is under way (FR-27).
     pub fn add_marker_from(&self, name: impl Into<String>, source: MarkerSource) -> Result<()> {
+        self.add_marker_via(name, source, None)
+    }
+
+    /// Like [`add_marker_from`](Self::add_marker_from), noting how it
+    /// arrived (e.g. a MIDI program change, FR-36).
+    pub fn add_marker_via(
+        &self,
+        name: impl Into<String>,
+        source: MarkerSource,
+        via: Option<MarkerVia>,
+    ) -> Result<()> {
         self.send(Command::Marker {
             at: self.input.stats().frames(),
-            name: name.into(),
+            name: Some(name.into()),
             source,
+            kind: None,
             song: None,
+            via,
+        })
+    }
+
+    /// A song start marker at the current device frame, from a remote
+    /// (FR-36: a MIDI program change set to *Song start*). It is named
+    /// after the next setlist song (else *Song N*) and starts that song's
+    /// tied segments only if the song allows automatic starts.
+    pub fn song_start_via(&self, source: MarkerSource, via: Option<MarkerVia>) -> Result<()> {
+        self.send(Command::Marker {
+            at: self.input.stats().frames(),
+            name: None,
+            source,
+            kind: Some(MarkerKind::SongStart),
+            song: None,
+            via,
         })
     }
 
@@ -554,12 +586,25 @@ impl Recorder {
     /// tied segments and tempo start at once, not when the writer gets
     /// there.
     pub fn start_song(&self, name: impl Into<String>, song: u32) -> Result<()> {
+        self.start_song_via(name, song, None)
+    }
+
+    /// Like [`start_song`](Self::start_song), noting how Go arrived (e.g. a
+    /// MIDI program change, FR-36).
+    pub fn start_song_via(
+        &self,
+        name: impl Into<String>,
+        song: u32,
+        via: Option<MarkerVia>,
+    ) -> Result<()> {
         let at = self.input.stats().frames();
         self.send(Command::Marker {
             at,
-            name: name.into(),
+            name: Some(name.into()),
             source: MarkerSource::Go,
+            kind: None,
             song: Some(song),
+            via,
         })?;
         self.control.song_start(song, at, MarkerSource::Go);
         Ok(())
@@ -1015,6 +1060,7 @@ struct PendingMarker {
     kind: Option<MarkerKind>,
     /// The setlist song a Go starts.
     song: Option<u32>,
+    via: Option<MarkerVia>,
 }
 
 /// A requested stop: the frame to stop at and who is waiting for the session.
@@ -1239,7 +1285,9 @@ impl Writer {
                 at,
                 name,
                 source,
+                kind,
                 song,
+                via,
             } => {
                 if let Some(rec) = &mut self.rec {
                     if let Some(auto) = &mut rec.auto {
@@ -1247,10 +1295,11 @@ impl Writer {
                     }
                     rec.markers.push(PendingMarker {
                         at,
-                        name: Some(name),
+                        name,
                         source,
-                        kind: None,
+                        kind,
                         song,
+                        via,
                     });
                 }
             }
@@ -1964,6 +2013,7 @@ impl Writer {
                     source: MarkerSource::Auto,
                     kind: Some(kind),
                     song: None,
+                    via: None,
                 });
             }
             if before != after {
@@ -2073,9 +2123,16 @@ impl Writer {
                 }
                 rec.songs.push_back((m.at, name.clone(), id));
                 // Tied segments and the click tempo (FR-30, FR-31); Go
-                // already started them at once (counted once).
+                // already started them at once (counted once). A song
+                // start from MIDI (FR-36) starts tied segments only if the
+                // song allows automatic starts, like an auto-marker.
                 if let Some(id) = id {
-                    self.control.song_start(id, m.at, m.source);
+                    let gate = if m.via.is_some() && m.source != MarkerSource::Go {
+                        MarkerSource::Auto
+                    } else {
+                        m.source
+                    };
+                    self.control.song_start(id, m.at, gate);
                 }
                 let next = rec.next_song();
                 self.control.next_song(next);
@@ -2117,6 +2174,7 @@ impl Writer {
                 kind,
                 song,
                 tempo,
+                via: m.via,
             }) else {
                 continue;
             };

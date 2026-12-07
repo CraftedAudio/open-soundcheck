@@ -18,6 +18,8 @@
 //! - `osmt-cli console-watch`: print scene recalls and drop-outs (FR-28).
 //! - `osmt-cli media-info` / `media-convert`: media for play tracks
 //!   (FR-31). `record` and `play` play the show's play tracks.
+//! - `osmt-cli midi-inputs`: list MIDI input ports; `record --midi-in`
+//!   places markers from program changes (FR-36). MIDI is only read.
 
 mod console;
 mod export;
@@ -131,6 +133,17 @@ enum Command {
         /// from up to this long before.
         #[arg(long, value_name = "S")]
         pre_roll: Option<f64>,
+        /// MIDI input port (name, see `midi-inputs`): program changes place
+        /// markers while recording (FR-36). Only read; nothing is sent.
+        #[arg(long, value_name = "PORT")]
+        midi_in: Option<String>,
+        /// MIDI channel for --midi-in, 1 to 16 (default: all).
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=16))]
+        midi_channel: Option<u8>,
+        /// What a program change does: marker (named "Program N"),
+        /// song-start (named from the setlist) or go.
+        #[arg(long, value_name = "ACTION", default_value = "marker", value_parser = record::parse_midi_action)]
+        midi_action: osmt_remote::MidiAction,
     },
     /// Play a recording folder back to a device's outputs (virtual soundcheck).
     ///
@@ -209,6 +222,8 @@ enum Command {
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
     },
+    /// List MIDI input ports, for `record --midi-in` (FR-36).
+    MidiInputs,
     /// Show an audio file's channels, sample rate and length.
     MediaInfo {
         /// Audio file (WAV, AIFF, FLAC, MP3, Ogg Vorbis, AAC/M4A).
@@ -297,6 +312,9 @@ fn main() -> Result<()> {
             click,
             backup,
             pre_roll,
+            midi_in,
+            midi_channel,
+            midi_action,
         } => record::record(record::RecordArgs {
             show,
             out,
@@ -309,6 +327,9 @@ fn main() -> Result<()> {
             click,
             backup,
             pre_roll,
+            midi_in,
+            midi_channel,
+            midi_action,
         }),
         Command::Play {
             folder,
@@ -367,6 +388,7 @@ fn main() -> Result<()> {
             seconds.map(Duration::from_secs_f64),
         ),
         Command::MediaInfo { file } => media::media_info(&file),
+        Command::MidiInputs => record::midi_inputs(),
         Command::MediaConvert {
             file,
             show,

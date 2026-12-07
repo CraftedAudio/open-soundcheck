@@ -46,8 +46,8 @@ pub use folder::{
 };
 pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{
-    rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, MarkerTempo, NewMarker,
-    PlaybackFile, Session, ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
+    rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, MarkerTempo, MarkerVia,
+    NewMarker, PlaybackFile, Session, ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
 };
 pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{

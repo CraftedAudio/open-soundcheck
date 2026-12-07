@@ -836,6 +836,7 @@ fn segments_are_placed_from_runs_and_song_starts() {
         kind: Some(MarkerKind::SongStart),
         song: Some(song),
         tempo: None,
+        via: None,
     })
     .unwrap();
     let p: Vec<_> = s
@@ -1102,6 +1103,7 @@ fn marker_tempos_round_trip_are_repaired_and_start_sections() {
             kind: Some(MarkerKind::SongStart),
             song: Some(1),
             tempo: MarkerTempo::new(128.0, [4, 4]),
+            via: None,
         })
         .unwrap();
     let bridge = s.add_marker(1, 600, "Bridge").unwrap();
@@ -1208,4 +1210,48 @@ fn pre_roll_is_optional_clamped_and_round_trips() {
     s.takes[0].pre_roll_samples = 0;
     let v: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
     assert!(v["takes"][0].get("pre_roll_samples").is_none());
+}
+
+#[test]
+fn midi_markers_keep_a_known_source_and_an_optional_via() {
+    // FR-36: "source": "remote" (or "go") plus "via": "midi"; an unknown
+    // via is dropped instead of refusing the session.
+    let mut s = Session::new(ShowConfig::new("T", 2).unwrap(), None);
+    s.add_take(Take {
+        id: 1,
+        name: None,
+        started_at: String::new(),
+        start_sample: 0,
+        length_samples: 48_000,
+        folder: naming::take_folder_name(1),
+        spliced: false,
+        pre_roll_samples: 0,
+        files: Vec::new(),
+    });
+    for (name, source, via) in [
+        ("Program 5", MarkerSource::Remote, Some(MarkerVia::Midi)),
+        ("Phone", MarkerSource::Remote, None),
+    ] {
+        s.add_marker_with(NewMarker {
+            take: 1,
+            position_samples: 10,
+            name: name.into(),
+            source,
+            kind: None,
+            song: None,
+            tempo: None,
+            via,
+        })
+        .unwrap();
+    }
+    let json = s.to_json().unwrap();
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["markers"][0]["source"], json!("remote"));
+    assert_eq!(v["markers"][0]["via"], json!("midi"));
+    assert!(v["markers"][1].get("via").is_none());
+    assert_eq!(Session::from_json(&json).unwrap(), s);
+    let future = json.replace("\"midi\"", "\"osc-bridge\"");
+    let loaded = Session::from_json(&future).unwrap();
+    assert_eq!(loaded.markers[0].via, None);
+    assert_eq!(loaded.markers[0].name, "Program 5");
 }

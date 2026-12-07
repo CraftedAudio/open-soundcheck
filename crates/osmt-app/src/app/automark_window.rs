@@ -25,12 +25,17 @@ pub fn marker_color(m: &Marker) -> Color32 {
     }
 }
 
-/// A short tag for the markers list: "auto", "end", "remote"…; empty for a
-/// plain manual marker.
+/// A short tag for the markers list: "auto", "end", "remote", "MIDI"…;
+/// empty for a plain manual marker. A MIDI marker (FR-36) shows as "MIDI"
+/// rather than "remote", and as "go · MIDI" for a Go.
 pub fn marker_tag(m: &Marker) -> String {
     let mut tags = Vec::new();
-    if m.source != MarkerSource::Manual {
+    let midi = m.via == Some(osmt_core::MarkerVia::Midi);
+    if m.source != MarkerSource::Manual && !(midi && m.source == MarkerSource::Remote) {
         tags.push(m.source.label());
+    }
+    if midi {
+        tags.push("MIDI");
     }
     if m.kind == Some(MarkerKind::SongEnd) {
         tags.push("end");

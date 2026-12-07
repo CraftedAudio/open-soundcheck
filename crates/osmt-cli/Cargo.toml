@@ -18,6 +18,8 @@ path = "src/main.rs"
 osmt-engine = { workspace = true, features = ["fake-device"] }
 osmt-core.workspace = true
 osmt-console.workspace = true
+# MIDI program-change markers (FR-36), read-only.
+osmt-remote.workspace = true
 crossbeam-channel.workspace = true
 anyhow.workspace = true
 assert_no_alloc.workspace = true

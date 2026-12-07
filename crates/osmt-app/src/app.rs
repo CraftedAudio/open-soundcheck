@@ -16,12 +16,14 @@
 //! marker section.
 //!
 //! Options → Remote control (FR-17) is in [`remote_window`], Options →
-//! Backup (FR-32) in [`backup_window`]. Play-track
+//! Backup (FR-32) in [`backup_window`], Options → MIDI (FR-36) in
+//! [`midi_window`]. Play-track
 //! lanes and the Add audio file dialog (FR-31) are in [`play_lanes`].
 
 pub mod automark_window;
 pub mod backup_window;
 pub mod console_window;
+pub mod midi_window;
 pub mod play_lanes;
 pub mod remote_window;
 pub mod setlist_window;
@@ -138,6 +140,8 @@ pub struct OsmtApp {
     remote_wake_set: bool,
     /// Options → Backup (FR-32).
     pub backup: backup_window::BackupWindow,
+    /// Options → MIDI (FR-36).
+    pub midi: midi_window::MidiWindow,
     /// Whether the Auto-markers window is open (FR-27).
     pub auto_markers_open: bool,
     /// Options → Console and Tracks → Import names (FR-28).
@@ -181,6 +185,7 @@ impl OsmtApp {
             remote: remote_window::RemoteWindow::default(),
             remote_wake_set: false,
             backup: backup_window::BackupWindow::default(),
+            midi: midi_window::MidiWindow::default(),
             auto_markers_open: false,
             console: console_window::ConsoleWindows::default(),
             setlist: setlist_window::SetlistWindow::default(),
@@ -224,6 +229,7 @@ impl OsmtApp {
         self.paste_window(&ctx);
         self.remote_window(&ctx, now);
         self.backup_window(&ctx);
+        self.midi_window(&ctx);
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.setlist_window(&ctx);
@@ -567,6 +573,14 @@ impl OsmtApp {
             .clicked()
         {
             self.backup.open = true;
+            ui.close();
+        }
+        if ui
+            .button("MIDI…")
+            .on_hover_text("Markers, song starts or Go from MIDI program changes (FR-36)")
+            .clicked()
+        {
+            self.midi.open = true;
             ui.close();
         }
     }
@@ -1069,6 +1083,7 @@ Click to switch on or off; right-click for the length.",
             }
             self.remote_indicator(ui);
             self.console_indicator(ui);
+            self.midi_indicator(ui);
             match self.ctl.folder() {
                 Some(f) => ui.label(format!("Recording folder: {}", f.root().display())),
                 None => ui.colored_label(

@@ -22,18 +22,29 @@
 //! `--pre-roll <s>` (or `pre_roll_s` in the show) keeps the last seconds
 //! of input while listening; Enter starts recording, and the first take
 //! begins that much earlier (FR-35).
+//!
+//! `--midi-in <port>` listens to a MIDI input: each program change (on
+//! `--midi-channel`, default all) places a marker *Program N*, a song start
+//! or Go (`--midi-action`), while recording only (FR-36). MIDI is only
+//! read; nothing is ever sent.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use crossbeam_channel::{unbounded, Receiver};
+use crossbeam_channel::{never, select, unbounded, Receiver};
 use osmt_core::click::initial_tempo;
 use osmt_core::setlist::bpm_text;
-use osmt_core::{AutoState, DeviceInfo, RecordingFolder, Session, ShowConfig, ShowFolder};
+use osmt_core::{
+    AutoState, DeviceInfo, MarkerSource, MarkerVia, RecordingFolder, Session, ShowConfig,
+    ShowFolder,
+};
 use osmt_engine::{
     open_device, AutoSplice, BackupState, InputConfig, OutputConfig, Recorder, RecorderEvent,
     RecorderOptions, StopReason,
+};
+use osmt_remote::{
+    program_marker_name, MidiAction, MidiConfig, MidiEvent, MidiListener, MidiSource, MidirSource,
 };
 
 /// Arguments of `osmt-cli record`.
@@ -49,6 +60,60 @@ pub struct RecordArgs {
     pub click: bool,
     pub backup: Option<PathBuf>,
     pub pre_roll: Option<f64>,
+    pub midi_in: Option<String>,
+    pub midi_channel: Option<u8>,
+    pub midi_action: MidiAction,
+}
+
+/// A second Go within this time is ignored (the double-Go rule, FR-31).
+const GO_GUARD: Duration = Duration::from_secs(2);
+
+/// `--midi-action`: marker, song-start or go.
+pub fn parse_midi_action(s: &str) -> std::result::Result<MidiAction, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "marker" => Ok(MidiAction::Marker),
+        "song-start" | "song_start" | "song" => Ok(MidiAction::SongStart),
+        "go" => Ok(MidiAction::Go),
+        other => Err(format!(
+            "\"{other}\" is not an action: use marker, song-start or go"
+        )),
+    }
+}
+
+/// `osmt-cli midi-inputs`: the MIDI input ports.
+pub fn midi_inputs() -> Result<()> {
+    let ports = MidirSource.ports().map_err(|e| anyhow::anyhow!(e))?;
+    if ports.is_empty() {
+        println!("No MIDI input found.");
+    }
+    for p in ports {
+        println!("{p}");
+    }
+    Ok(())
+}
+
+/// Go, unless a Go was less than [`GO_GUARD`] before `now`.
+fn go(
+    rec: &Recorder,
+    setlist: Option<&osmt_core::Setlist>,
+    next_song: Option<u32>,
+    last_go: &mut Option<Instant>,
+    now: Instant,
+    via: Option<MarkerVia>,
+) -> Result<()> {
+    if last_go.is_some_and(|t| now.saturating_duration_since(t) < GO_GUARD) {
+        eprintln!("Go ignored: pressed again within 2 s.");
+        return Ok(());
+    }
+    match next_song.and_then(|id| setlist?.song(id)) {
+        Some(s) => {
+            rec.start_song_via(s.name.clone(), s.id, via)?;
+            *last_go = Some(now);
+            eprintln!("Go: \"{}\".", s.name);
+        }
+        None => eprintln!("Go: there is no next song in the setlist."),
+    }
+    Ok(())
 }
 
 enum Input {
@@ -83,6 +148,18 @@ fn read_stdin() -> Receiver<Input> {
         }
     });
     rx
+}
+
+/// Prints a MIDI connection change; returns whether `e` was one.
+fn midi_status(e: &MidiEvent) -> bool {
+    match e {
+        MidiEvent::Connected(p) => eprintln!("MIDI: listening to \"{p}\"."),
+        MidiEvent::Lost(p, why) => {
+            eprintln!("WARNING: MIDI input \"{p}\": {why}; it reconnects when it returns.");
+        }
+        MidiEvent::Program { .. } => return false,
+    }
+    true
 }
 
 fn hms(seconds: f64) -> String {
@@ -230,6 +307,31 @@ pub fn record(args: RecordArgs) -> Result<()> {
     };
     let backup_root = backup.as_ref().map(|b| b.folder.root().to_path_buf());
 
+    // MIDI program changes (FR-36), read-only. Events before recording
+    // starts are dropped.
+    let (midi_tx, midi_rx) = unbounded();
+    let _midi = match &args.midi_in {
+        Some(port) => {
+            let wake: osmt_remote::WakeFn = std::sync::Arc::new(|| {});
+            let cfg = MidiConfig::new(port.clone(), args.midi_channel);
+            let l = MidiListener::start(std::sync::Arc::new(MidirSource), cfg, midi_tx, wake)
+                .context("starting the MIDI input")?;
+            eprintln!(
+                "MIDI: {} on channel {} from \"{port}\".",
+                args.midi_action.label(),
+                args.midi_channel
+                    .map_or_else(|| "all".to_owned(), |c| c.to_string())
+            );
+            Some(l)
+        }
+        None => None,
+    };
+    let midi_rx = if args.midi_in.is_some() {
+        midi_rx
+    } else {
+        never()
+    };
+
     // Pre-roll (FR-35): the flag (0 = off), else the show's setting.
     let input = read_stdin();
     let pre_roll = match args.pre_roll {
@@ -281,6 +383,11 @@ pub fn record(args: RecordArgs) -> Result<()> {
     }
     let mut backup_left = None;
     let mut next_song: Option<u32> = None;
+    let mut last_go: Option<Instant> = None;
+    // Program changes that arrived before recording started do nothing.
+    for e in midi_rx.try_iter() {
+        midi_status(&e);
+    }
 
     let start = Instant::now();
     let mut last_status = Instant::now();
@@ -294,7 +401,42 @@ pub fn record(args: RecordArgs) -> Result<()> {
         {
             break rec.stop()?;
         }
-        match input.recv_timeout(Duration::from_millis(100)) {
+        // Keyboard and MIDI, whichever comes first.
+        let line = select! {
+            recv(input) -> m => m.map_err(|_| ()),
+            recv(midi_rx) -> e => {
+                if let Ok(e) = e {
+                    if !midi_status(&e) {
+                        if let MidiEvent::Program { change, at } = e {
+                            let via = Some(MarkerVia::Midi);
+                            let n = u32::from(change.program) + 1;
+                            match args.midi_action {
+                                MidiAction::Marker => {
+                                    let name = program_marker_name(change.program);
+                                    eprintln!("MIDI program {n}: marker \"{name}\".");
+                                    rec.add_marker_via(name, MarkerSource::Remote, via)?;
+                                }
+                                MidiAction::SongStart => {
+                                    eprintln!("MIDI program {n}: song start.");
+                                    rec.song_start_via(MarkerSource::Remote, via)?;
+                                }
+                                MidiAction::Go => go(
+                                    &rec,
+                                    setlist.as_ref(),
+                                    next_song,
+                                    &mut last_go,
+                                    at,
+                                    via,
+                                )?,
+                            }
+                        }
+                    }
+                }
+                Err(())
+            },
+            default(Duration::from_millis(100)) => Err(()),
+        };
+        match line {
             Ok(Input::Splice) => rec.splice()?,
             Ok(Input::Marker(name)) => {
                 markers += 1;
@@ -305,13 +447,14 @@ pub fn record(args: RecordArgs) -> Result<()> {
                 };
                 rec.add_marker(name)?;
             }
-            Ok(Input::Go) => {
-                let song = next_song.and_then(|id| setlist.as_ref()?.song(id));
-                match song {
-                    Some(s) => rec.start_song(s.name.clone(), s.id)?,
-                    None => eprintln!("Go: there is no next song in the setlist."),
-                }
-            }
+            Ok(Input::Go) => go(
+                &rec,
+                setlist.as_ref(),
+                next_song,
+                &mut last_go,
+                Instant::now(),
+                None,
+            )?,
             Ok(Input::Click) => {
                 if rec.play_lanes().is_empty() {
                     eprintln!("Click: the show has no play track on this device.");
