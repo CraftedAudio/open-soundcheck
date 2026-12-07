@@ -31,13 +31,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use osmt_core::{
-    naming, rfc3339_utc, AutoState, DeviceInfo, ExportSection, MarkerKind, MarkerSource, NewMarker,
-    RecordingFolder, Session, ShowConfig, Take, Track,
+    naming, rfc3339_utc, setlist::bpm_text, AutoState, DeviceInfo, ExportSection, MarkerKind,
+    MarkerSource, MarkerTempo, NewMarker, RecordingFolder, Session, ShowConfig, Take, Track,
 };
 use osmt_engine::{
-    AutoSplice, BackupState, Device, EngineError, ExportEvent, Exporter, InputConfig, MeterReader,
-    MeterValue, OutputConfig, PeakLoader, Player, PlayerEvent, PlayerOptions, Recorder,
-    RecorderEvent, RecorderOptions, StopReason,
+    AutoSplice, BackupState, Device, EngineError, ExportEvent, Exporter, InputConfig, MarkerEdit,
+    MeterReader, MeterValue, OutputConfig, PeakLoader, Player, PlayerEvent, PlayerOptions,
+    Recorder, RecorderEvent, RecorderOptions, StopReason,
 };
 
 use crate::settings::Settings;
@@ -573,6 +573,40 @@ impl Controller {
         }
     }
 
+    /// Sets the playback trim (dB, clamped to ±24 and rounded to 0.1) of
+    /// every listed track (FR-34). Takes effect at once, also while playing
+    /// or recording (play tracks); recorded files never change.
+    pub fn set_trim(&mut self, ids: &[u32], db: f64) -> AppResult<()> {
+        self.show.set_trim(ids, db)?;
+        self.show_dirty = true;
+        self.apply_trims(ids);
+        Ok(())
+    }
+
+    /// Sets the playback polarity invert of every listed track (FR-34).
+    pub fn set_invert(&mut self, ids: &[u32], invert: bool) -> AppResult<()> {
+        self.show.set_invert(ids, invert)?;
+        self.show_dirty = true;
+        self.apply_trims(ids);
+        Ok(())
+    }
+
+    /// Sends the listed tracks' trim and polarity to the player and the
+    /// play-track output.
+    fn apply_trims(&mut self, ids: &[u32]) {
+        for &id in ids {
+            let Some(gain) = self.show.track(id).map(Track::playback_gain) else {
+                continue;
+            };
+            if let Some(p) = &mut self.player {
+                let _ = p.set_trim(id, gain);
+            }
+            if let Some(r) = &self.recorder {
+                r.set_play_trim(id, gain);
+            }
+        }
+    }
+
     /// Arms or disarms a track (not while recording; unavailable tracks
     /// cannot be armed, FR-22).
     pub fn set_armed(&mut self, id: u32, armed: bool) -> AppResult<()> {
@@ -918,6 +952,7 @@ impl Controller {
             source,
             kind: None,
             song: None,
+            tempo: None,
         })?;
         folder.save_session(s)?;
         Ok(())
@@ -928,8 +963,17 @@ impl Controller {
         self.edit_session(|s| s.rename_take(id, name).map_err(AppError::from))
     }
 
-    /// Renames a marker (FR-10); `session.json` only.
+    /// Renames a marker (FR-10). While recording the disk writer makes the
+    /// change (also in the open take's WAV cues); stopped, `session.json`
+    /// only, since finished WAVs are never reopened.
     pub fn rename_marker(&mut self, id: u32, name: &str) -> AppResult<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return msg("A marker needs a name.");
+        }
+        if self.rec.is_some() {
+            return self.edit_recording_marker(id, MarkerEdit::Rename(name.to_owned()));
+        }
         self.edit_session(|s| {
             if s.rename_marker(id, name) {
                 Ok(())
@@ -939,8 +983,11 @@ impl Controller {
         })
     }
 
-    /// Deletes a marker (FR-10); `session.json` only.
+    /// Deletes a marker (FR-10); as [`rename_marker`](Self::rename_marker).
     pub fn delete_marker(&mut self, id: u32) -> AppResult<()> {
+        if self.rec.is_some() {
+            return self.edit_recording_marker(id, MarkerEdit::Delete);
+        }
         self.edit_session(|s| {
             if s.delete_marker(id) {
                 Ok(())
@@ -948,6 +995,55 @@ impl Controller {
                 msg("No such marker.")
             }
         })
+    }
+
+    /// Moves the playhead to a marker (the phone's marker list).
+    pub fn go_to_marker(&mut self, id: u32) -> AppResult<()> {
+        let pos = self.session.as_ref().and_then(|s| {
+            let m = s.markers.iter().find(|m| m.id == id)?;
+            s.marker_timeline_position(m)
+        });
+        match pos {
+            Some(p) => {
+                self.seek(p);
+                Ok(())
+            }
+            None => msg("No such marker."),
+        }
+    }
+
+    /// Sets or clears a marker's section tempo (FR-30); `session.json` only
+    /// (through the disk writer while recording).
+    pub fn set_marker_tempo(&mut self, id: u32, tempo: Option<MarkerTempo>) -> AppResult<()> {
+        if let Some(t) = tempo {
+            if MarkerTempo::new(t.bpm, t.time_sig).is_none() {
+                return msg(format!("{} BPM is out of range.", bpm_text(t.bpm)));
+            }
+        }
+        if self.rec.is_some() {
+            return self.edit_recording_marker(id, MarkerEdit::Tempo(tempo));
+        }
+        self.edit_session(|s| {
+            if s.set_marker_tempo(id, tempo) {
+                Ok(())
+            } else {
+                msg("No such marker.")
+            }
+        })
+    }
+
+    fn edit_recording_marker(&mut self, id: u32, edit: MarkerEdit) -> AppResult<()> {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.markers.iter().any(|m| m.id == id))
+        {
+            return msg("No such marker.");
+        }
+        match &self.recorder {
+            Some(r) => Ok(r.edit_marker(id, edit)?),
+            None => msg("No recording is open."),
+        }
     }
 
     fn edit_session(&mut self, f: impl FnOnce(&mut Session) -> AppResult<()>) -> AppResult<()> {
@@ -1507,6 +1603,7 @@ impl Controller {
     /// disk estimate.
     pub fn tick(&mut self, now: Instant) {
         self.drain_recorder();
+        self.settle_tap(now);
         self.drain_player();
         self.drain_peaks();
         self.drain_export();
@@ -1636,6 +1733,20 @@ impl Controller {
                     self.on_marker_added(m.kind);
                     if let Some(s) = &mut self.session {
                         s.markers.push(m);
+                    }
+                }
+                RecorderEvent::MarkerChanged(m) => {
+                    if let Some(old) = self
+                        .session
+                        .as_mut()
+                        .and_then(|s| s.markers.iter_mut().find(|o| o.id == m.id))
+                    {
+                        *old = m;
+                    }
+                }
+                RecorderEvent::MarkerDeleted(id) => {
+                    if let Some(s) = &mut self.session {
+                        s.markers.retain(|m| m.id != id);
                     }
                 }
                 RecorderEvent::AutoMarkers(state) => self.auto_state = state,

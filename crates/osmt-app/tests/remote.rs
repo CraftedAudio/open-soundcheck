@@ -378,8 +378,8 @@ fn the_phone_drives_playback_and_reads_the_status() {
     assert_eq!(
         s["markers"],
         json!([
-            {"name": "Verse", "time": (20 * B) as f64 / rate},
-            {"name": "Chorus", "time": (40 * B) as f64 / rate},
+            {"id": 1, "name": "Verse", "time": (20 * B) as f64 / rate, "bpm": null, "time_sig": null},
+            {"id": 2, "name": "Chorus", "time": (40 * B) as f64 / rate, "bpm": null, "time_sig": null},
         ])
     );
 

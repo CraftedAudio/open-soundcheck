@@ -6,8 +6,8 @@
 
 use std::time::{Duration, Instant};
 
-use osmt_core::setlist::{bpm_text, round_bpm, valid_bpm, SetlistCursor};
-use osmt_core::{pacing, MarkerKind, Pacing, Setlist, Song, TapTempo};
+use osmt_core::setlist::{bpm_text, round_bpm, valid_bpm, SetlistCursor, TAP_RESET};
+use osmt_core::{pacing, Marker, MarkerKind, MarkerTempo, Pacing, Setlist, Song, TapTempo};
 
 use super::{msg, AppResult, Controller};
 
@@ -29,6 +29,11 @@ pub(super) struct SetlistCtl {
     epoch: Instant,
     /// The last tapped BPM (here or on the phone).
     tapped: Option<f64>,
+    /// When the current tap run last had a tap (or a BPM from the phone);
+    /// `None` once the run has ended.
+    run_at: Option<Instant>,
+    /// The current run's result, until the run ends (FR-30 section tempo).
+    run_bpm: Option<f64>,
 }
 
 impl Default for SetlistCtl {
@@ -40,6 +45,8 @@ impl Default for SetlistCtl {
             tap: TapTempo::default(),
             epoch: Instant::now(),
             tapped: None,
+            run_at: None,
+            run_bpm: None,
         }
     }
 }
@@ -240,12 +247,96 @@ impl Controller {
 
     /// [`tap`](Self::tap) at a given time (tests).
     pub fn tap_at(&mut self, now: Instant) -> Option<f64> {
+        self.settle_tap(now);
         let at = now.saturating_duration_since(self.set.epoch);
         let bpm = self.set.tap.tap(at);
+        self.set.run_at = Some(now);
         if bpm.is_some() {
             self.set.tapped = bpm;
+            self.set.run_bpm = bpm;
         }
         bpm
+    }
+
+    /// Whether a tap run is in progress: a tap (or a BPM from the phone)
+    /// less than 2 s ago. Set section waits until it ends (FR-30).
+    pub fn tap_running(&self, now: Instant) -> bool {
+        self.set
+            .run_at
+            .is_some_and(|t| now.saturating_duration_since(t) < TAP_RESET)
+    }
+
+    /// Ends a tap run 2 s after its last tap: if it gave a BPM and the
+    /// current section's marker has no tempo, the BPM (rounded) is written
+    /// to it (FR-30). Called every frame by `tick`.
+    pub(super) fn settle_tap(&mut self, now: Instant) {
+        if self.set.run_at.is_none() || self.tap_running(now) {
+            return;
+        }
+        self.set.run_at = None;
+        let Some(bpm) = self.set.run_bpm.take() else {
+            return;
+        };
+        let Some(m) = self.section_marker().filter(|m| m.bpm.is_none()) else {
+            return;
+        };
+        let (id, name) = (m.id, m.name.clone());
+        let Some(tempo) = MarkerTempo::new(round_bpm(bpm), self.section_time_sig(m)) else {
+            return;
+        };
+        match self.set_marker_tempo(id, Some(tempo)) {
+            Ok(()) => self.info(format!(
+                "Section \"{name}\" set to {} BPM (tapped).",
+                bpm_text(tempo.bpm)
+            )),
+            Err(e) => self.error(format!("Setting the section tempo: {e}")),
+        }
+    }
+
+    /// The marker that starts the current section: the latest marker at or
+    /// before the record position (recording) or the playhead (FR-30).
+    pub fn section_marker(&self) -> Option<&Marker> {
+        self.session.as_ref()?.section_at(self.position())
+    }
+
+    /// The time signature for a tempo set on `m`: its own, else its
+    /// song's, else the click's (beats per bar over 4), else 4/4.
+    fn section_time_sig(&self, m: &Marker) -> [u8; 2] {
+        if let Some(t) = m.tempo() {
+            return t.time_sig;
+        }
+        if let Some(s) = m.song.and_then(|id| self.setlist()?.song(id)) {
+            return s.time_signature();
+        }
+        self.click_tempo()
+            .and_then(|t| u8::try_from(t.beats_per_bar).ok())
+            .filter(|&b| osmt_core::setlist::valid_time_sig(b, 4))
+            .map_or([4, 4], |b| [b, 4])
+    }
+
+    /// Set section (FR-30): writes the tapped BPM (rounded) to the current
+    /// section's marker, replacing its tempo. Returns the marker's name.
+    pub fn set_section_from_tap(&mut self) -> AppResult<String> {
+        let Some(bpm) = self.set.tapped else {
+            return msg("Tap at least 4 times first.");
+        };
+        self.set_section_bpm(bpm)
+    }
+
+    /// Sets the current section's tempo to `bpm` (rounded; OSC
+    /// `/osmt/tempo/section`, FR-30). Returns the marker's name.
+    pub fn set_section_bpm(&mut self, bpm: f64) -> AppResult<String> {
+        let bpm = round_bpm(bpm);
+        let Some(m) = self.section_marker() else {
+            return msg("Add a marker first: the section starts at a marker.");
+        };
+        let (id, name) = (m.id, m.name.clone());
+        let Some(tempo) = MarkerTempo::new(bpm, self.section_time_sig(m)) else {
+            return msg(format!("{} BPM is out of range.", bpm_text(bpm)));
+        };
+        self.set_marker_tempo(id, Some(tempo))?;
+        self.info(format!("Section \"{name}\" set to {} BPM.", bpm_text(bpm)));
+        Ok(name)
     }
 
     /// Taps so far in the current run (0 after a reset).
@@ -255,11 +346,21 @@ impl Controller {
 
     /// A BPM tapped and timed on the phone (FR-30).
     pub fn set_tapped_bpm(&mut self, bpm: f64) -> AppResult<()> {
+        self.set_tapped_bpm_at(bpm, Instant::now())
+    }
+
+    /// [`set_tapped_bpm`](Self::set_tapped_bpm) at a given time (tests).
+    /// Each BPM from the phone continues the run; it ends 2 s after the
+    /// last one.
+    pub fn set_tapped_bpm_at(&mut self, bpm: f64, now: Instant) -> AppResult<()> {
         if !valid_bpm(bpm) {
             return msg(format!("{bpm} BPM is out of range."));
         }
+        self.settle_tap(now);
         self.set.tap.reset();
         self.set.tapped = Some(bpm);
+        self.set.run_at = Some(now);
+        self.set.run_bpm = Some(bpm);
         Ok(())
     }
 

@@ -5,6 +5,7 @@
 //! the Setlist window (View → Setlist) with the click settings.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use eframe::egui::{self, Button, Color32, DragValue, RichText, ScrollArea, Ui};
 use osmt_core::click::LEVEL_DB_RANGE;
@@ -41,15 +42,15 @@ fn mmss(s: f64) -> String {
     format_duration(s.max(0.0).floor().min(f64::from(MAX_SECONDS)) as u32)
 }
 
-/// The tapped BPM against the song's, e.g. `124 BPM (song 128, −4)`, all
-/// whole numbers.
-pub fn tap_text(tapped: f64, song_bpm: Option<f64>) -> String {
-    match song_bpm {
-        Some(b) => {
+/// The tapped BPM against a reference, e.g. `124 BPM (section 128, −4)`
+/// or `124 BPM (song 128, −4)`, all whole numbers.
+pub fn tap_text(tapped: f64, against: Option<(&str, f64)>) -> String {
+    match against {
+        Some((what, b)) => {
             let d = round_bpm(tapped) - round_bpm(b);
             let sign = if d < 0.0 { '−' } else { '+' };
             format!(
-                "{} BPM (song {}, {sign}{})",
+                "{} BPM ({what} {}, {sign}{})",
                 bpm_text(tapped),
                 bpm_text(b),
                 bpm_text(d.abs())
@@ -191,9 +192,30 @@ impl OsmtApp {
             self.ctl.tap();
         }
         let song_bpm = self.ctl.tap_song().and_then(|s| s.bpm);
+        let section = self.ctl.section_marker().map(|m| (m.name.clone(), m.bpm));
+        // The section's tempo when it has one (FR-30), else the song's.
+        let against = match &section {
+            Some((_, Some(b))) => Some(("section", *b)),
+            _ => song_bpm.map(|b| ("song", b)),
+        };
+        let running = self.ctl.tap_running(Instant::now());
         match self.ctl.tapped_bpm() {
             Some(b) => {
-                ui.label(RichText::new(tap_text(b, song_bpm)).monospace());
+                ui.label(RichText::new(tap_text(b, against)).monospace());
+                let (enabled, hover) = match &section {
+                    _ if running => (false, "Wait until tapping ends (2 s)".to_owned()),
+                    Some((name, _)) => (true, format!("Set \"{name}\" to {} BPM", bpm_text(b))),
+                    None => (false, "Add a marker first".to_owned()),
+                };
+                if ui
+                    .add_enabled(enabled, Button::new("Set section").small())
+                    .on_hover_text(&hover)
+                    .on_disabled_hover_text(&hover)
+                    .clicked()
+                {
+                    let r = self.ctl.set_section_from_tap().map(|_| ());
+                    self.report(r);
+                }
                 if self.ctl.click_problem().is_none()
                     && ui
                         .small_button("Use for click")
@@ -589,10 +611,22 @@ mod tests {
 
     #[test]
     fn tap_text_shows_the_difference() {
-        assert_eq!(tap_text(124.0, Some(128.0)), "124 BPM (song 128, −4)");
-        assert_eq!(tap_text(130.25, Some(128.0)), "130 BPM (song 128, +2)");
-        assert_eq!(tap_text(129.6, Some(128.4)), "130 BPM (song 128, +2)");
-        assert_eq!(tap_text(127.8, Some(128.0)), "128 BPM (song 128, +0)");
+        assert_eq!(
+            tap_text(124.0, Some(("section", 128.0))),
+            "124 BPM (section 128, −4)"
+        );
+        assert_eq!(
+            tap_text(130.25, Some(("song", 128.0))),
+            "130 BPM (song 128, +2)"
+        );
+        assert_eq!(
+            tap_text(129.6, Some(("song", 128.4))),
+            "130 BPM (song 128, +2)"
+        );
+        assert_eq!(
+            tap_text(127.8, Some(("song", 128.0))),
+            "128 BPM (song 128, +0)"
+        );
         assert_eq!(tap_text(90.0, None), "90 BPM");
         assert_eq!(mmss(245.9), "4:05");
     }

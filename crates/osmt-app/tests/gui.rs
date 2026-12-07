@@ -213,6 +213,23 @@ fn use_case_2_virtual_soundcheck() {
     assert!(channel(&out, 8, 6).iter().all(|&v| v == 0.0));
     ctl.set_muted(id[0], false);
 
+    // Trim and polarity (FR-34): the Kick comes back 6 dB down, inverted,
+    // within one block; the show remembers it.
+    ctl.set_trim(&[id[0]], -6.0).unwrap();
+    ctl.set_invert(&[id[0]], true).unwrap();
+    ctl.step_output(1).unwrap();
+    let out = ctl.step_output(2).unwrap();
+    let g = osmt_core::trim_gain(-6.0, true);
+    let kick: Vec<f32> = channel(&out, 8, 6);
+    let want: Vec<f32> = (8 * B as u64..10 * B as u64)
+        .map(|p| counter_sample(1, p) * g)
+        .collect();
+    assert_eq!(kick, want, "trimmed and inverted");
+    assert_eq!(ctl.show().track(id[0]).unwrap().trim_db, -6.0);
+    assert!(ctl.set_trim(&[999], 0.0).is_err());
+    ctl.set_trim(&[id[0]], 0.0).unwrap();
+    ctl.set_invert(&[id[0]], false).unwrap();
+
     // Next marker, then loop the section between markers (one song).
     ctl.next_marker();
     settle(&mut ctl);

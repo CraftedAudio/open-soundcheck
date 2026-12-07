@@ -287,6 +287,13 @@ impl Controller {
             C::TappedBpm(bpm) => self.set_tapped_bpm(bpm),
             C::Click(on) => self.set_click_on(on),
             C::ClickTempo(bpm) => self.set_click_bpm(bpm),
+            C::SectionTempo(bpm) => self.set_section_bpm(bpm).map(|_| ()),
+            C::RenameMarker { id, name } => match clean_marker_name(Some(&name)) {
+                Some(n) => self.rename_marker(id, &n),
+                None => msg("A marker needs a name."),
+            },
+            C::DeleteMarker(id) => self.delete_marker(id),
+            C::GoToMarker(id) => not_recording().and_then(|()| self.go_to_marker(id)),
         };
         match result {
             Ok(()) if quiet => {}
@@ -331,23 +338,30 @@ impl Controller {
             }
             .map(|t| t.id)
         });
+        let status = |s: &osmt_core::Session, m: &osmt_core::Marker| {
+            let at = s.marker_timeline_position(m)?;
+            Some(MarkerStatus {
+                id: m.id,
+                name: m.name.clone(),
+                time: at as f64 / rate,
+                bpm: m.bpm,
+                time_sig: m.time_sig,
+            })
+        };
         let mut markers: Vec<MarkerStatus> = self
             .session
             .as_ref()
-            .map(|s| {
-                s.markers
-                    .iter()
-                    .filter_map(|m| {
-                        let at = s.marker_timeline_position(m)?;
-                        Some(MarkerStatus {
-                            name: m.name.clone(),
-                            time: at as f64 / rate,
-                        })
-                    })
-                    .collect()
-            })
+            .map(|s| s.markers.iter().filter_map(|m| status(s, m)).collect())
             .unwrap_or_default();
-        markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+        markers.sort_by(|a, b| a.time.total_cmp(&b.time).then(a.id.cmp(&b.id)));
+        let section = self
+            .session
+            .as_ref()
+            .and_then(|s| status(s, s.section_at(pos)?));
+        let last_marker = self
+            .session
+            .as_ref()
+            .and_then(|s| status(s, s.markers.iter().max_by_key(|m| m.id)?));
         RemoteStatus {
             mode,
             position: pos as f64 / rate,
@@ -367,6 +381,8 @@ impl Controller {
             setlist: self.setlist_status(),
             show: self.show.name.clone(),
             markers,
+            section,
+            last_marker,
             message: self.remote.note.as_ref().map(|(m, _)| m.clone()),
         }
     }
@@ -451,6 +467,13 @@ fn command_label(c: &RemoteCommand) -> String {
         C::Click(true) => "Click on".into(),
         C::Click(false) => "Click off".into(),
         C::ClickTempo(bpm) => format!("Click tempo {} BPM", bpm_text(*bpm)),
+        C::SectionTempo(bpm) => format!("Section tempo {} BPM", bpm_text(*bpm)),
+        C::RenameMarker { name, .. } => format!(
+            "Rename marker to \"{}\"",
+            clean_marker_name(Some(name)).unwrap_or_default()
+        ),
+        C::DeleteMarker(_) => "Delete marker".into(),
+        C::GoToMarker(_) => "Go to marker".into(),
     }
 }
 

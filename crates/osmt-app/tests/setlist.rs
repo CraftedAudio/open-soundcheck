@@ -419,3 +419,152 @@ fn the_setlist_window_and_bar_draw() {
     frame(&ctx, &mut app);
     assert!(app.setlist.open);
 }
+
+fn marker<'a>(ctl: &'a Controller, name: &str) -> Option<&'a osmt_core::Marker> {
+    ctl.session()?.markers.iter().find(|m| m.name == name)
+}
+
+#[test]
+fn section_tempos_come_from_songs_and_taps_and_tapping_never_adds_markers() {
+    // FR-30 section tempo, FR-10 marker edits while recording.
+    let dir = TestDir::new("section");
+    let mut ctl = controller(&dir.0, false);
+    ctl.record().unwrap();
+    let e = ctl.set_section_bpm(120.0).unwrap_err();
+    assert!(e.to_string().contains("Add a marker first"), "{e}");
+
+    // A song start copies its song's tempo.
+    ctl.go().unwrap();
+    tick_until(&mut ctl, "Opener", |c| marker_count(c) == 1);
+    let opener = marker(&ctl, "Opener").unwrap();
+    assert_eq!(opener.tempo(), osmt_core::MarkerTempo::new(128.0, [4, 4]));
+    let opener = opener.id;
+    ctl.add_marker_named(Some("Bridge")).unwrap();
+    tick_until(&mut ctl, "Bridge", |c| marker(c, "Bridge").is_some());
+    assert_eq!(ctl.section_marker().unwrap().name, "Bridge");
+
+    // A tap run (120 BPM) fills the empty section when it ends, not before.
+    let t = Instant::now();
+    for i in 0..4 {
+        ctl.tap_at(t + Duration::from_millis(500 * i));
+    }
+    assert!(ctl.tap_running(t + Duration::from_millis(1600)));
+    ctl.tick(t + Duration::from_millis(1600));
+    assert_eq!(marker(&ctl, "Bridge").unwrap().bpm, None, "still tapping");
+    ctl.tick(t + Duration::from_millis(3600));
+    tick_until(&mut ctl, "section filled", |c| {
+        marker(c, "Bridge").is_some_and(|m| m.bpm == Some(120.0))
+    });
+    assert!(logged(&ctl, "Section \"Bridge\" set to 120 BPM (tapped)"));
+
+    // Tapping again (100 BPM) never overwrites it or adds a marker...
+    let t2 = t + Duration::from_secs(10);
+    for i in 0..4 {
+        ctl.tap_at(t2 + Duration::from_millis(600 * i));
+    }
+    ctl.tick(t2 + Duration::from_secs(5));
+    for _ in 0..20 {
+        ctl.step_input(1).unwrap();
+        ctl.tick(t2 + Duration::from_secs(5));
+    }
+    assert_eq!(marker(&ctl, "Bridge").unwrap().bpm, Some(120.0));
+    assert_eq!(marker_count(&ctl), 2);
+    // ...until Set section.
+    assert_eq!(ctl.set_section_from_tap().unwrap(), "Bridge");
+    tick_until(&mut ctl, "section set", |c| {
+        marker(c, "Bridge").is_some_and(|m| m.bpm == Some(100.0))
+    });
+
+    // Rename and delete while recording; bad edits are refused.
+    ctl.rename_marker(marker(&ctl, "Bridge").unwrap().id, " Guitar solo ")
+        .unwrap();
+    tick_until(&mut ctl, "rename", |c| marker(c, "Guitar solo").is_some());
+    ctl.delete_marker(opener).unwrap();
+    tick_until(&mut ctl, "delete", |c| marker_count(c) == 1);
+    assert!(ctl.rename_marker(opener, "Gone").is_err());
+    assert!(ctl
+        .rename_marker(marker(&ctl, "Guitar solo").unwrap().id, "  ")
+        .is_err());
+    ctl.stop_recording().unwrap();
+
+    let saved = osmt_core::Session::load(dir.0.join("rec/session.json")).unwrap();
+    let m: Vec<_> = saved
+        .markers
+        .iter()
+        .map(|m| (m.name.as_str(), m.bpm))
+        .collect();
+    assert_eq!(m, [("Guitar solo", Some(100.0))]);
+    // Stopped: tempos edit session.json directly.
+    let id = saved.markers[0].id;
+    ctl.set_marker_tempo(id, osmt_core::MarkerTempo::new(90.0, [6, 8]))
+        .unwrap();
+    let saved = osmt_core::Session::load(dir.0.join("rec/session.json")).unwrap();
+    assert_eq!(saved.markers[0].time_sig, Some([6, 8]));
+    ctl.set_marker_tempo(id, None).unwrap();
+    assert!(ctl.set_marker_tempo(99, None).is_err());
+}
+
+#[test]
+fn the_phone_sets_the_section_and_renames_and_deletes_markers() {
+    let dir = TestDir::new("phone-markers");
+    let mut ctl = controller(&dir.0, true);
+    let web = match ctl.remote_state() {
+        RemoteState::On { web, .. } => web,
+        s => panic!("remote not on: {s:?}"),
+    };
+    phone(web, json!({"command": "record"}));
+    tick_until(&mut ctl, "recording", |c| c.mode() == Mode::Recording);
+    phone(web, json!({"command": "marker"}));
+    tick_until(&mut ctl, "marker", |c| marker_count(c) == 1);
+    phone(web, json!({"command": "marker"}));
+    tick_until(&mut ctl, "markers", |c| marker_count(c) == 2);
+    let ids: Vec<u32> = ctl
+        .session()
+        .unwrap()
+        .markers
+        .iter()
+        .map(|m| m.id)
+        .collect();
+
+    // The status names the section and the last marker.
+    let status = |ctl: &mut Controller, done: &dyn Fn(&Value) -> bool| -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            ctl.step_input(1).unwrap();
+            ctl.tick(Instant::now());
+            let (_, b) = http(web, "GET", "/api/status", "");
+            let v: Value = serde_json::from_slice(&b).unwrap();
+            if done(&v) {
+                return v;
+            }
+            assert!(Instant::now() < deadline, "status: {v}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let v = status(&mut ctl, &|v| v["last_marker"]["id"] == json!(ids[1]));
+    assert_eq!(v["section"]["id"], json!(ids[1]));
+
+    // Rename the last marker from the Show page; set the section's tempo.
+    phone(
+        web,
+        json!({"command": "rename_marker", "id": ids[1], "name": "Encore"}),
+    );
+    phone(web, json!({"command": "section_tempo", "bpm": 92.4}));
+    let v = status(&mut ctl, &|v| {
+        v["last_marker"]["name"] == json!("Encore") && v["section"]["bpm"] == json!(92.0)
+    });
+    assert_eq!(v["section"]["time_sig"], json!([4, 4]));
+    // Delete from the Playback page's list; going to a marker waits for stop.
+    phone(web, json!({"command": "delete_marker", "id": ids[0]}));
+    tick_until(&mut ctl, "deleted", |c| marker_count(c) == 1);
+    phone(web, json!({"command": "goto_marker", "id": ids[1]}));
+    tick_until(&mut ctl, "refused", |c| logged(c, "Go to marker refused"));
+    phone(web, json!({"command": "stop_recording", "confirm": true}));
+    tick_until(&mut ctl, "stopped", |c| c.mode() != Mode::Recording);
+    let pos = {
+        let s = ctl.session().unwrap();
+        s.marker_timeline_position(&s.markers[0]).unwrap()
+    };
+    phone(web, json!({"command": "goto_marker", "id": ids[1]}));
+    tick_until(&mut ctl, "moved", |c| c.position() == pos);
+}

@@ -36,8 +36,10 @@ use eframe::egui::{
     UiBuilder,
 };
 use osmt_core::{
-    naming, SampleFormat, Track, TrackMode, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MIN_TRACKS,
-    PRESET_COLORS,
+    naming,
+    setlist::{bpm_text, BPM_RANGE},
+    MarkerTempo, SampleFormat, Track, TrackMode, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MAX_TRIM_DB,
+    MIN_TRACKS, MIN_TRIM_DB, PRESET_COLORS,
 };
 use osmt_engine::{DeviceInfo, HostInfo, MeterValue, MIN_DB};
 
@@ -117,6 +119,8 @@ pub struct OsmtApp {
     name_edits: HashMap<u32, String>,
     take_edits: HashMap<u32, String>,
     marker_edits: HashMap<u32, String>,
+    /// Marker tempo being edited in its popup: (marker, BPM, time signature).
+    tempo_edit: Option<(u32, f64, [u8; 2])>,
     custom_color: [u8; 3],
     devices: DeviceCache,
     dialog: Option<Dialog>,
@@ -163,6 +167,7 @@ impl OsmtApp {
             name_edits: HashMap::new(),
             take_edits: HashMap::new(),
             marker_edits: HashMap::new(),
+            tempo_edit: None,
             custom_color: [0x3E, 0x63, 0xDD],
             devices: DeviceCache::default(),
             dialog,
@@ -1543,6 +1548,7 @@ impl OsmtApp {
             if solo.on_hover_text("Solo (playback)").clicked() {
                 self.ctl.set_solo(t.id, !t.solo);
             }
+            self.trim_controls(ui, t, &color_targets);
         });
 
         // Meter strip along the bottom of the header.
@@ -1594,6 +1600,54 @@ impl OsmtApp {
             let before = if lower { lc.next } else { Some(t.id) };
             let r = self.ctl.edit_show(|s| s.move_lanes(&group, before));
             self.report(r.map_err(Into::into));
+        }
+    }
+
+    /// Playback trim and polarity invert for `t` (FR-34), applied to
+    /// `targets` (the selection when `t` is in it). A trim that is not 0 dB
+    /// and an active invert stand out.
+    fn trim_controls(&mut self, ui: &mut Ui, t: &Track, targets: &[u32]) {
+        let mut db = t.trim_db;
+        let r = ui
+            .add(
+                egui::DragValue::new(&mut db)
+                    .range(MIN_TRIM_DB..=MAX_TRIM_DB)
+                    .speed(0.1)
+                    .fixed_decimals(1)
+                    .suffix(" dB"),
+            )
+            .on_hover_text(if targets.len() > 1 {
+                format!(
+                    "Playback trim for the {} selected tracks (FR-34); double-click to type, right-click for 0 dB",
+                    targets.len()
+                )
+            } else {
+                "Playback trim (FR-34); double-click to type, right-click for 0 dB".to_owned()
+            });
+        if t.trim_db != 0.0 {
+            ui.painter().rect_stroke(
+                r.rect.expand(1.0),
+                3.0,
+                Stroke::new(1.0, Color32::from_rgb(230, 170, 40)),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let reset = r.secondary_clicked();
+        if r.changed() || reset {
+            let db = if reset { 0.0 } else { db };
+            let res = self.ctl.set_trim(targets, db);
+            self.report(res);
+        }
+        let inv = ui
+            .add(Button::new("Ø").selected(t.invert).fill(if t.invert {
+                Color32::from_rgb(150, 70, 200)
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            }))
+            .on_hover_text("Polarity invert (playback, FR-34)");
+        if inv.clicked() {
+            let res = self.ctl.set_invert(targets, !t.invert);
+            self.report(res);
         }
     }
 
@@ -1966,24 +2020,28 @@ impl OsmtApp {
                     {
                         self.ctl.seek(pos);
                     }
-                    ui.add_enabled_ui(!recording, |ui| {
-                        let buf = self
-                            .marker_edits
-                            .entry(m.id)
-                            .or_insert_with(|| m.name.clone());
-                        let r = ui.add(egui::TextEdit::singleline(buf).desired_width(120.0));
-                        if r.lost_focus() && *buf != m.name {
-                            let name = buf.clone();
-                            let res = self.ctl.rename_marker(m.id, &name);
-                            self.report(res);
-                        } else if !r.has_focus() && *buf != m.name {
-                            // Renamed elsewhere: follow it.
+                    // Also while recording (FR-10): the writer makes the change.
+                    let buf = self
+                        .marker_edits
+                        .entry(m.id)
+                        .or_insert_with(|| m.name.clone());
+                    let r = ui.add(egui::TextEdit::singleline(buf).desired_width(120.0));
+                    if r.lost_focus() && *buf != m.name {
+                        let name = buf.clone();
+                        let res = self.ctl.rename_marker(m.id, &name);
+                        if res.is_err() {
                             *buf = m.name.clone();
                         }
-                        if ui.button("✖").on_hover_text("Delete marker").clicked() {
-                            delete = Some(m.id);
-                        }
-                    });
+                        self.report(res);
+                    } else if !r.has_focus() && *buf != m.name {
+                        // Renamed elsewhere (or by the writer a moment
+                        // later, while recording): follow it.
+                        *buf = m.name.clone();
+                    }
+                    self.marker_tempo_button(ui, m);
+                    if ui.button("✖").on_hover_text("Delete marker").clicked() {
+                        delete = Some(m.id);
+                    }
                     let tag = automark_window::marker_tag(m);
                     if !tag.is_empty() {
                         ui.label(
@@ -2000,6 +2058,69 @@ impl OsmtApp {
                 self.report(r);
             }
         });
+    }
+
+    /// The tempo of the section starting at marker `m` (FR-30): a button
+    /// showing it, with a popup to set, change or clear it.
+    fn marker_tempo_button(&mut self, ui: &mut Ui, m: &osmt_core::Marker) {
+        let label = match m.tempo() {
+            Some(t) => format!("♩ {} {}/{}", bpm_text(t.bpm), t.time_sig[0], t.time_sig[1]),
+            None => "♩".to_owned(),
+        };
+        let button = ui.button(label).on_hover_text(
+            "Section tempo from this marker (FR-30): used for the DAW export's tempo map",
+        );
+        if button.clicked() {
+            let t = m.tempo().unwrap_or(MarkerTempo {
+                bpm: 120.0,
+                time_sig: [4, 4],
+            });
+            self.tempo_edit = Some((m.id, t.bpm, t.time_sig));
+        }
+        let mut action: Option<Option<MarkerTempo>> = None;
+        let edit = &mut self.tempo_edit;
+        Popup::from_toggle_button_response(&button)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let Some((_, bpm, sig)) = edit.as_mut().filter(|e| e.0 == m.id) else {
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(bpm)
+                            .range(BPM_RANGE.0..=BPM_RANGE.1)
+                            .speed(0.5)
+                            .max_decimals(0)
+                            .suffix(" BPM"),
+                    );
+                    ui.add(egui::DragValue::new(&mut sig[0]).range(1..=32));
+                    ui.label("/");
+                    egui::ComboBox::from_id_salt(("tempo-note", m.id))
+                        .width(40.0)
+                        .selected_text(sig[1].to_string())
+                        .show_ui(ui, |ui| {
+                            for n in [1u8, 2, 4, 8, 16, 32] {
+                                ui.selectable_value(&mut sig[1], n, n.to_string());
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Set").clicked() {
+                        if let Some(t) = MarkerTempo::new(bpm.round(), *sig) {
+                            action = Some(Some(t));
+                        }
+                        ui.close();
+                    }
+                    if m.bpm.is_some() && ui.button("Clear").clicked() {
+                        action = Some(None);
+                        ui.close();
+                    }
+                });
+            });
+        if let Some(t) = action {
+            let r = self.ctl.set_marker_tempo(m.id, t);
+            self.report(r);
+        }
     }
 
     // ---------------------------------------------------------- show editor
@@ -2111,12 +2232,13 @@ impl OsmtApp {
             .show(ui, |ui| {
                 egui::Grid::new("show-grid")
                     .striped(true)
-                    .num_columns(6)
+                    .num_columns(7)
                     .show(ui, |ui| {
                         ui.strong("#");
                         ui.strong("Name");
                         ui.strong("Mode");
                         ui.strong("Channel");
+                        ui.strong("Trim");
                         ui.strong("Color");
                         ui.strong("");
                         ui.end_row();
@@ -2167,6 +2289,12 @@ impl OsmtApp {
                             {
                                 let _ = self.ctl.edit_show(|s| s.set_channel(t.id, ch));
                             }
+                            let targets = if sel {
+                                self.selection.ids()
+                            } else {
+                                vec![t.id]
+                            };
+                            ui.horizontal(|ui| self.trim_controls(ui, t, &targets));
                             let swatch = ui.add(
                                 Button::new("  ")
                                     .fill(
@@ -2177,11 +2305,6 @@ impl OsmtApp {
                                     )
                                     .min_size(vec2(22.0, 16.0)),
                             );
-                            let targets = if sel {
-                                self.selection.ids()
-                            } else {
-                                vec![t.id]
-                            };
                             self.color_popup(&swatch, &targets);
                             let mut notes = Vec::new();
                             if let Some(others) = dups.get(&t.channel) {
@@ -2518,7 +2641,7 @@ fn playhead_color(ctl: &Controller) -> Color32 {
 /// Every non-ASCII character the UI draws; all must be in the bundled
 /// fonts (checked by a test), or egui shows a placeholder box. (The
 /// window title is drawn by the OS and may use others.)
-pub const UI_SYMBOLS: &str = "©…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁";
+pub const UI_SYMBOLS: &str = "©…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁♩Ø";
 
 /// `"#RRGGBB"` → color.
 pub fn parse_color(s: &str) -> Option<Color32> {
