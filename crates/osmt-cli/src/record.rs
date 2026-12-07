@@ -18,6 +18,10 @@
 //! `--backup <folder>` also writes a complete copy of the recording into
 //! `<folder>/<recording folder name>` (FR-32); if the backup falls behind,
 //! fails or fills up, it stops and the recording carries on.
+//!
+//! `--pre-roll <s>` (or `pre_roll_s` in the show) keeps the last seconds
+//! of input while listening; Enter starts recording, and the first take
+//! begins that much earlier (FR-35).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -44,6 +48,7 @@ pub struct RecordArgs {
     pub auto_splice_gb: Option<f64>,
     pub click: bool,
     pub backup: Option<PathBuf>,
+    pub pre_roll: Option<f64>,
 }
 
 enum Input {
@@ -224,7 +229,49 @@ pub fn record(args: RecordArgs) -> Result<()> {
         None => None,
     };
     let backup_root = backup.as_ref().map(|b| b.folder.root().to_path_buf());
+
+    // Pre-roll (FR-35): the flag (0 = off), else the show's setting.
+    let input = read_stdin();
+    let pre_roll = match args.pre_roll {
+        Some(s) if s <= 0.0 => None,
+        Some(s) => osmt_core::clean_pre_roll(Some(s)),
+        None => session.show.pre_roll_s,
+    };
+    session.show.set_pre_roll(pre_roll);
+    if let Some(s) = pre_roll {
+        let kept = session.show.pre_roll_channels(channels);
+        match rec.set_pre_roll(Some(s), &kept)? {
+            Some(info) => {
+                eprintln!(
+                    "Pre-roll {:.1} s ({:.1} MB of memory{}).",
+                    info.seconds,
+                    info.bytes as f64 / 1e6,
+                    if info.shortened {
+                        ", shortened to stay under 1 GiB"
+                    } else {
+                        ""
+                    }
+                );
+                eprintln!("Listening. Press Enter to record (or type stop to quit).");
+                loop {
+                    match input.recv() {
+                        Ok(Input::Stop) | Err(_) => {
+                            eprintln!("Stopped before recording.");
+                            return Ok(());
+                        }
+                        Ok(Input::Help(t)) if t.is_empty() => break,
+                        Ok(_) => eprintln!("Not recording yet: press Enter to record."),
+                    }
+                }
+            }
+            None => eprintln!("Pre-roll: no available record track, nothing is kept."),
+        }
+    }
     let take = rec.record_with_backup(folder.clone(), session, backup)?;
+    let pre_s = rec.last_pre_roll_samples() as f64 / f64::from(rec.input().sample_rate());
+    if pre_s > 0.0 {
+        eprintln!("Pre-roll: the take starts {pre_s:.1} s before Enter.");
+    }
     eprintln!(
         "Recording {armed} tracks into {}, take {take:03}. Type: {HELP}.",
         folder.root().display()
@@ -235,7 +282,6 @@ pub fn record(args: RecordArgs) -> Result<()> {
     let mut backup_left = None;
     let mut next_song: Option<u32> = None;
 
-    let input = read_stdin();
     let start = Instant::now();
     let mut last_status = Instant::now();
     let mut current_take = take;
@@ -382,7 +428,8 @@ pub fn record(args: RecordArgs) -> Result<()> {
             };
             eprintln!(
                 "REC take {current_take:03}  {}  dropouts {}  disk {}{backup}{play}",
-                hms(start.elapsed().as_secs_f64()),
+                // The recording time counts from the take's start (FR-35).
+                hms(start.elapsed().as_secs_f64() + pre_s),
                 rec.input().stats().dropouts(),
                 seconds_left.map_or_else(|| "?".into(), |s| format!("{} left", hms(s)))
             );

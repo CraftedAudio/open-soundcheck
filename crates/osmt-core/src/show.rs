@@ -162,7 +162,7 @@ fn is_zero_db(v: &f64) -> bool {
 /// A reusable show config (FR-21). Tracks are kept valid by the editing
 /// methods: 1 to 256 tracks, unique non-zero IDs, channels from 1, and a
 /// non-empty name on every track.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShowConfig {
     format: String,
     version: u32,
@@ -199,7 +199,15 @@ pub struct ShowConfig {
     /// Shifts play tracks in playback only, in ms (FR-31, v2).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub play_offset_ms: i32,
+    /// Pre-roll length in seconds (FR-35, v0.5), [`MIN_PRE_ROLL_S`] to
+    /// [`MAX_PRE_ROLL_S`]; `None` means pre-roll is off. Set it with
+    /// [`set_pre_roll`](Self::set_pre_roll).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_roll_s: Option<f64>,
 }
+
+// The pre-roll is kept finite by `set_pre_roll` and `validate`; tracks are Eq.
+impl Eq for ShowConfig {}
 
 fn is_zero(v: &i32) -> bool {
     *v == 0
@@ -207,6 +215,20 @@ fn is_zero(v: &i32) -> bool {
 
 /// Largest play offset, in ms either way.
 pub const MAX_PLAY_OFFSET_MS: i32 = 2000;
+
+/// Shortest pre-roll in seconds (FR-35).
+pub const MIN_PRE_ROLL_S: f64 = 1.0;
+/// Longest pre-roll in seconds (FR-35).
+pub const MAX_PRE_ROLL_S: f64 = 60.0;
+/// Pre-roll length when it is switched on (FR-35).
+pub const DEFAULT_PRE_ROLL_S: f64 = 10.0;
+
+/// A pre-roll length as stored (FR-35): `None` stays off; a length is
+/// clamped to 1–60 s and rounded to 0.1 s; a non-finite one switches it off.
+pub fn clean_pre_roll(seconds: Option<f64>) -> Option<f64> {
+    let s = seconds.filter(|s| s.is_finite())?;
+    Some((s.clamp(MIN_PRE_ROLL_S, MAX_PRE_ROLL_S) * 10.0).round() / 10.0)
+}
 
 /// Default name for the track at 1-based `position` in a show with `count`
 /// tracks: `Track-01`, or `Track-001` when the show has more than 99 tracks.
@@ -238,6 +260,7 @@ impl ShowConfig {
             click: None,
             segments: Vec::new(),
             play_offset_ms: 0,
+            pre_roll_s: None,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -679,6 +702,7 @@ impl ShowConfig {
         self.play_offset_ms = self
             .play_offset_ms
             .clamp(-MAX_PLAY_OFFSET_MS, MAX_PLAY_OFFSET_MS);
+        self.pre_roll_s = clean_pre_roll(self.pre_roll_s);
         for t in &mut self.tracks {
             if t.is_play() {
                 t.armed = false;
@@ -687,6 +711,27 @@ impl ShowConfig {
             }
         }
         Ok(())
+    }
+
+    /// Switches pre-roll off (`None`) or sets its length in seconds (FR-35),
+    /// clamped to 1–60 s.
+    pub fn set_pre_roll(&mut self, seconds: Option<f64>) {
+        self.pre_roll_s = clean_pre_roll(seconds);
+    }
+
+    /// Device input channels (0-based, sorted, no duplicates) of the
+    /// available record tracks, armed or not: what the pre-roll keeps
+    /// (FR-35), so arming just before Record still gets the pre-roll.
+    pub fn pre_roll_channels(&self, device_channels: u32) -> Vec<u16> {
+        let mut v: Vec<u16> = self
+            .tracks
+            .iter()
+            .filter(|t| !t.is_play() && t.is_available(device_channels))
+            .filter_map(|t| u16::try_from(t.channel - 1).ok())
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        v
     }
 
     /// The auto-marker settings, or the defaults (off) if none are saved.

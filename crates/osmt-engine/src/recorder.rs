@@ -45,6 +45,7 @@ use crate::playout::{
     Cue, PlayControl, PlayLane, Playout, PlayoutOptions, PrintSource, TiedSpec, DEFAULT_HEAD_BYTES,
     DEFAULT_HEAD_SECONDS,
 };
+use crate::preroll::{pre_roll_plan, PreRollBuf, PreRollInfo};
 
 /// Default capture ring length in seconds (NFR-03 requires at least 2 s).
 pub const DEFAULT_RING_SECONDS: f64 = 3.0;
@@ -163,6 +164,9 @@ pub enum RecorderEvent {
         start_sample: u64,
         /// Whether it began with a splice.
         spliced: bool,
+        /// Samples recorded before Record was pressed (FR-35): the
+        /// pre-roll, on the first take of a recording only.
+        pre_roll_samples: u64,
     },
     /// A take's files were closed.
     TakeFinished {
@@ -254,8 +258,11 @@ enum Command {
         /// the print ring.
         print: Vec<u32>,
         at: u64,
-        reply: Sender<Result<u32>>,
+        /// Take number and pre-roll samples.
+        reply: Sender<Result<(u32, u64)>>,
     },
+    /// Pre-roll on (channels kept, frames) or off (FR-35).
+    PreRoll(Option<(Vec<usize>, usize)>),
     /// The print ring of a newly opened play output (or none).
     PrintSource(Option<PrintSource>),
     Splice {
@@ -315,6 +322,8 @@ pub struct Recorder {
     /// Printed frames written as silence because the printed audio did not
     /// arrive in time (FR-33; should stay 0).
     print_missing: Arc<AtomicU64>,
+    /// Pre-roll samples of the latest recording's first take (FR-35).
+    last_pre_roll: u64,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -377,6 +386,7 @@ impl Recorder {
             backup_state,
             draining,
             print_missing,
+            last_pre_roll: 0,
         })
     }
 
@@ -397,7 +407,10 @@ impl Recorder {
 
     /// Starts recording all of `session.show`'s recordable tracks (armed and
     /// available, FR-22) into `folder`, from the current device frame.
-    /// Returns the first take number once its files exist.
+    /// Returns the first take number once its files exist. With pre-roll
+    /// on ([`set_pre_roll`](Self::set_pre_roll)), the take starts up to the
+    /// pre-roll length earlier; see
+    /// [`last_pre_roll_samples`](Self::last_pre_roll_samples).
     ///
     /// With the play output open, the show's fixed segments play from the
     /// same frame (FR-31), from the media folder `session.show_folder`, and
@@ -460,13 +473,54 @@ impl Recorder {
                 rx.recv_timeout(REPLY_TIMEOUT)
                     .map_err(|_| EngineError::WriterGone)?
             });
-        if r.is_err() {
-            if let Some(p) = &mut self.playout {
-                p.stop(at);
-                p.recue();
+        match r {
+            Ok((take, pre_roll)) => {
+                self.last_pre_roll = pre_roll;
+                Ok(take)
+            }
+            Err(e) => {
+                if let Some(p) = &mut self.playout {
+                    p.stop(at);
+                    p.recue();
+                }
+                Err(e)
             }
         }
-        r
+    }
+
+    /// Pre-roll (FR-35): while not recording, the writer keeps the last
+    /// `seconds` of the device input `channels` (0-based; those past the
+    /// device's channel count are ignored), and the first take of the next
+    /// recording starts that much before Record (or at the oldest sample
+    /// kept). `None`, or no channel, switches it off and frees the memory.
+    /// Returns what it comes to, shortened to stay under 1 GiB.
+    ///
+    /// Changing the channels clears what was kept; changing only the length
+    /// keeps the newest audio. While a pre-roll is still being written into
+    /// a take, the change waits until it is written.
+    pub fn set_pre_roll(
+        &self,
+        seconds: Option<f64>,
+        channels: &[u16],
+    ) -> Result<Option<PreRollInfo>> {
+        let device = usize::from(self.input.channels());
+        let mut cols: Vec<usize> = channels
+            .iter()
+            .map(|&c| usize::from(c))
+            .filter(|&c| c < device)
+            .collect();
+        cols.sort_unstable();
+        cols.dedup();
+        let plan = seconds.and_then(|s| pre_roll_plan(s, cols.len(), self.input.sample_rate()));
+        let setting = plan.map(|p| (cols, p.frames as usize));
+        self.send(Command::PreRoll(setting))?;
+        Ok(plan)
+    }
+
+    /// Samples of the latest recording's first take recorded before Record
+    /// was pressed (FR-35): its pre-roll, 0 without one.
+    pub fn last_pre_roll_samples(&self) -> u64 {
+        self.last_pre_roll
     }
 
     /// Splices at the current device frame (FR-23): a new take starts on
@@ -847,7 +901,8 @@ fn live_cue(show: &ShowConfig, lanes: &[PlayLane], rate: u32, media_root: Option
         .map(|l| l.track_id)
         .filter(|&id| show.track(id).is_some_and(|t| t.is_play()))
         .collect();
-    let placements = osmt_core::placements(show.segments(), &ids, &[0], &[], rate);
+    let placements =
+        osmt_core::placements(show.segments(), &ids, &[osmt_core::Run::at(0)], &[], rate);
     let mut tied: Vec<(usize, u32, TiedSpec)> = show
         .segments()
         .iter()
@@ -909,10 +964,13 @@ impl RecTrack {
 struct PrintIn {
     /// Printed lanes (samples per frame).
     lanes: usize,
-    /// Samples for frames `from..next`, `lanes` per frame.
+    /// Samples for frames `max(from, silent_until)..next`, `lanes` per
+    /// frame; frames before `silent_until` are silence.
     buf: VecDeque<f32>,
     from: u64,
     next: u64,
+    /// Record press: the pre-roll before it is silent (FR-35).
+    silent_until: u64,
     /// When `next` last moved.
     moved: Instant,
 }
@@ -923,8 +981,11 @@ impl PrintIn {
         if self.from >= f {
             return;
         }
-        let have = (self.next - self.from).min(f - self.from);
-        self.buf.drain(..have as usize * self.lanes);
+        let first = self.from.max(self.silent_until);
+        if f > first {
+            let have = self.next.min(f) - first;
+            self.buf.drain(..have as usize * self.lanes);
+        }
         self.from = f;
         self.next = self.next.max(f);
     }
@@ -1048,6 +1109,15 @@ struct Writer {
     print_missing: Arc<AtomicU64>,
     /// Frames widened with printed lanes.
     wide_buf: Vec<f32>,
+    /// Device frame of the next frame written to files: `next_frame`,
+    /// or behind it while a pre-roll is being written (FR-35).
+    pos: u64,
+    /// The pre-roll memory (FR-35), if on.
+    pre: Option<PreRollBuf>,
+    /// A pre-roll change waiting until the kept audio is written.
+    pre_pending: Option<Option<(Vec<usize>, usize)>>,
+    /// Kept audio as full device frames, for writing.
+    pre_out: Vec<f32>,
 }
 
 impl Writer {
@@ -1088,6 +1158,10 @@ impl Writer {
             print_src: None,
             print_missing,
             wide_buf: Vec::new(),
+            pos: 0,
+            pre: None,
+            pre_pending: None,
+            pre_out: Vec::new(),
         }
     }
 
@@ -1150,6 +1224,10 @@ impl Writer {
             } => {
                 let r = self.start(folder, *session, backup, &print, at);
                 let _ = reply.send(r);
+            }
+            Command::PreRoll(setting) => {
+                self.pre_pending = Some(setting);
+                self.apply_pre_roll();
             }
             Command::PrintSource(src) => self.print_src = src,
             Command::Splice { at } => {
@@ -1229,7 +1307,7 @@ impl Writer {
         backup: Option<BackupFolder>,
         print: &[u32],
         at: u64,
-    ) -> Result<u32> {
+    ) -> Result<(u32, u64)> {
         if self.rec.is_some() {
             return Err(EngineError::AlreadyRecording);
         }
@@ -1288,13 +1366,34 @@ impl Writer {
             base_sample,
             min_take,
         )?;
-        let take = new_take(&current, base_sample, false);
+        // Pre-roll (FR-35): start up to its length before the press, at
+        // the oldest frame kept (frames not read yet are in the ring).
+        let pressed = at.max(self.next_frame);
+        let mut start_frame = pressed;
+        if let Some(p) = &mut self.pre {
+            let oldest = if p.frames() > 0 {
+                p.front()
+            } else {
+                self.next_frame
+            };
+            start_frame = pressed
+                .saturating_sub(p.max_frames() as u64)
+                .max(oldest)
+                .min(pressed);
+            p.drop_before(start_frame);
+        }
+        let pre_roll = pressed - start_frame;
+        let mut take = new_take(&current, base_sample, false);
+        take.pre_roll_samples = pre_roll;
         let number = take.id;
         session.add_take(take);
         folder.save_session(&session)?;
-        let backup = backup.and_then(|b| {
+        let mut backup = backup.and_then(|b| {
             self.start_backup(b, &folder, &tracks, spec, &current, base_sample, &session)
         });
+        if let Some(b) = &mut backup {
+            b.allow_burst(pre_roll);
+        }
         if backup.is_none() {
             self.backup_state.set_off();
         }
@@ -1315,7 +1414,6 @@ impl Writer {
         .filter(|&n| n > 0)
         .min();
 
-        let start_frame = at.max(self.next_frame);
         let now = Instant::now();
         let auto_settings = session.show.auto_marker_settings();
         let auto = auto_settings
@@ -1351,11 +1449,14 @@ impl Writer {
             min_take,
             backup,
             record_count,
+            // Nothing is sent to the play tracks before the press: the
+            // pre-roll of printed tracks is silence (FR-35, FR-33).
             print: (print_lanes > 0).then(|| PrintIn {
                 lanes: print_lanes,
                 buf: VecDeque::new(),
                 from: start_frame,
-                next: start_frame,
+                next: pressed,
+                silent_until: pressed,
                 moved: now,
             }),
         };
@@ -1366,10 +1467,11 @@ impl Writer {
             take: number,
             start_sample: base_sample,
             spliced: false,
+            pre_roll_samples: pre_roll,
         });
         self.emit(RecorderEvent::AutoMarkers(auto_state));
         self.next_song(next_song);
-        Ok(number)
+        Ok((number, pre_roll))
     }
 
     /// Starts the backup copy of a recording (FR-32) with its first take.
@@ -1460,6 +1562,11 @@ impl Writer {
         while let Ok(d) = self.cap.drops.pop() {
             self.drops.push_back(d);
         }
+        self.apply_pre_roll();
+        if self.pre_roll_active() {
+            return self.pump_pre_roll(ring_frames);
+        }
+        self.pos = self.next_frame;
         let mut progressed = false;
         loop {
             self.apply_boundaries();
@@ -1494,6 +1601,7 @@ impl Writer {
                 self.zeros = zeros;
                 self.gap_left -= n as u64;
                 self.next_frame += n as u64;
+                self.pos = self.next_frame;
                 progressed = true;
                 continue;
             }
@@ -1527,8 +1635,136 @@ impl Writer {
             self.write_frames(&buf, n, pad);
             self.chunk_buf = buf;
             self.next_frame += n as u64;
+            self.pos = self.next_frame;
             progressed = true;
             break;
+        }
+        progressed
+    }
+
+    // -------------------------------------------------------------- pre-roll
+
+    /// Whether audio goes through the pre-roll memory (FR-35): always while
+    /// not recording, and while recording until the kept audio is written.
+    fn pre_roll_active(&self) -> bool {
+        match (&self.pre, &self.rec) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(p), Some(_)) => p.frames() > 0,
+        }
+    }
+
+    /// Applies a waiting pre-roll change once no kept audio still has to
+    /// be written. New channels start empty; a new length keeps the newest
+    /// audio. Off frees the memory.
+    fn apply_pre_roll(&mut self) {
+        if self.pre_pending.is_none() {
+            return;
+        }
+        let writing = self.rec.is_some() && self.pre.as_ref().is_some_and(|p| p.frames() > 0);
+        if writing {
+            return;
+        }
+        let Some(setting) = self.pre_pending.take() else {
+            return;
+        };
+        match setting {
+            None => self.pre = None,
+            Some((cols, frames)) => match &mut self.pre {
+                Some(p) if p.cols() == cols.as_slice() => p.set_max_frames(frames, MAX_CHUNK),
+                _ => {
+                    self.pre = None;
+                    self.pre = Some(PreRollBuf::new(cols, frames, MAX_CHUNK));
+                }
+            },
+        }
+    }
+
+    /// One step with the pre-roll memory (FR-35): while recording, writes
+    /// a chunk of the kept audio to the files; then reads a chunk of the
+    /// capture ring into the memory, so the ring never fills while the
+    /// pre-roll goes to disk (NFR-03). Not recording, only the newest
+    /// pre-roll length is kept.
+    fn pump_pre_roll(&mut self, ring_frames: usize) -> bool {
+        let mut progressed = false;
+        if self.rec.is_some() {
+            if let Some(p) = &self.pre {
+                self.pos = p.front();
+            }
+            self.apply_boundaries();
+            let started = self.rec.as_ref().is_some_and(|r| r.started);
+            let kept = self.pre.as_ref().map_or(0, PreRollBuf::frames);
+            if started && kept > 0 {
+                let boundary = self.frames_to_boundary().unwrap_or(u64::MAX);
+                let (print_limit, pad) = self.print_limit(ring_frames);
+                let n = (kept as u64)
+                    .min(boundary)
+                    .min(print_limit)
+                    .min(MAX_CHUNK as u64) as usize;
+                if n > 0 {
+                    let mut out = std::mem::take(&mut self.pre_out);
+                    if let Some(p) = &mut self.pre {
+                        p.take_frames(n, self.channels, &mut out);
+                    }
+                    self.write_frames(&out, n, pad);
+                    self.pre_out = out;
+                    self.pos += n as u64;
+                    progressed = true;
+                }
+            }
+        }
+        // Read on behind the kept audio.
+        let recording = self.rec.is_some();
+        let Some(room) = self.pre.as_ref().map(PreRollBuf::room) else {
+            return progressed;
+        };
+        if self.gap_left == 0 {
+            if let Some(d) = self.drops.front().copied() {
+                if d.at <= self.next_frame {
+                    self.drops.pop_front();
+                    self.gap_left = d.frames;
+                    self.emit(RecorderEvent::Dropout { frames: d.frames });
+                }
+            }
+        }
+        let room = if recording { room } else { MAX_CHUNK };
+        if self.gap_left > 0 {
+            let n = self.gap_left.min(room as u64).min(MAX_CHUNK as u64) as usize;
+            if n > 0 {
+                if let Some(p) = &mut self.pre {
+                    p.push_silence(self.next_frame, n);
+                }
+                self.gap_left -= n as u64;
+                self.next_frame += n as u64;
+                progressed = true;
+            }
+        } else {
+            let until_drop = self
+                .drops
+                .front()
+                .map_or(u64::MAX, |d| d.at.saturating_sub(self.next_frame));
+            let n = (ring_frames as u64)
+                .min(until_drop)
+                .min(room as u64)
+                .min(MAX_CHUNK as u64) as usize;
+            if n > 0 {
+                if let Ok(chunk) = self.cap.audio.read_chunk(n * self.channels) {
+                    let (a, b) = chunk.as_slices();
+                    if let Some(p) = &mut self.pre {
+                        let split = a.len() / self.channels;
+                        p.push(self.next_frame, a, self.channels, split);
+                        p.push(self.next_frame + split as u64, b, self.channels, n - split);
+                    }
+                    chunk.commit_all();
+                    self.next_frame += n as u64;
+                    progressed = true;
+                }
+            }
+        }
+        if !recording {
+            if let Some(p) = &mut self.pre {
+                p.trim();
+            }
         }
         progressed
     }
@@ -1537,7 +1773,7 @@ impl Writer {
     /// splice, auto-splice, stop). `None` if nothing is scheduled.
     fn frames_to_boundary(&self) -> Option<u64> {
         let rec = self.rec.as_ref()?;
-        let f = self.next_frame;
+        let f = self.pos;
         let mut at: Vec<u64> = Vec::with_capacity(4);
         if !rec.started {
             at.push(rec.start_frame);
@@ -1556,7 +1792,7 @@ impl Writer {
     /// written as silence (it is overdue). `u64::MAX` when nothing prints.
     fn print_limit(&mut self, ring_frames: usize) -> (u64, bool) {
         self.drain_print();
-        let f = self.next_frame;
+        let f = self.pos;
         let Some(pi) = self
             .rec
             .as_mut()
@@ -1640,9 +1876,11 @@ impl Writer {
         let mut wide = std::mem::take(&mut self.wide_buf);
         wide.clear();
         let mut missing = 0u64;
-        for frame in input.chunks_exact(ch).take(n) {
+        for (k, frame) in input.chunks_exact(ch).take(n).enumerate() {
             wide.extend_from_slice(frame);
-            if pi.buf.len() >= lanes {
+            if pi.from + (k as u64) < pi.silent_until {
+                wide.extend(std::iter::repeat_n(0.0, lanes));
+            } else if pi.buf.len() >= lanes {
                 wide.extend(pi.buf.drain(..lanes));
             } else {
                 // Only when overdue (`pad`): print_limit never lets the
@@ -1674,7 +1912,7 @@ impl Writer {
         let ch = stride;
         let mut failed = None;
         if let Some(auto) = &mut rec.auto {
-            auto.begin_block(self.next_frame);
+            auto.begin_block(self.pos);
         }
         for (i, (track, files)) in rec
             .tracks
@@ -1737,7 +1975,7 @@ impl Writer {
     // ----------------------------------------------------------- boundaries
 
     fn apply_boundaries(&mut self) {
-        let f = self.next_frame;
+        let f = self.pos;
         let Some(rec) = self.rec.as_mut() else {
             return;
         };
@@ -1778,7 +2016,7 @@ impl Writer {
     /// closed take (an auto-marker placed back in time, FR-27) goes into the
     /// session only, since a finished WAV is never reopened.
     fn place_markers(&mut self, stop_due: bool) {
-        let f = self.next_frame;
+        let f = self.pos;
         let Some(rec) = self.rec.as_mut() else {
             return;
         };
@@ -1957,7 +2195,7 @@ impl Writer {
     /// Closes the current take at the current frame and continues in the
     /// pre-opened next take (FR-23).
     fn splice(&mut self) {
-        let f = self.next_frame;
+        let f = self.pos;
         let Some(mut rec) = self.rec.take() else {
             return;
         };
@@ -2017,6 +2255,7 @@ impl Writer {
             take: number,
             start_sample,
             spliced: true,
+            pre_roll_samples: 0,
         });
     }
 
@@ -2081,7 +2320,7 @@ impl Writer {
             return;
         };
         // Stopping the recording stops all play tracks (FR-31).
-        self.play_until.fetch_min(self.next_frame, Ordering::AcqRel);
+        self.play_until.fetch_min(self.pos, Ordering::AcqRel);
         let placeholder = OpenTake {
             alloc: rec.current.alloc.clone(),
             files: Vec::new(),

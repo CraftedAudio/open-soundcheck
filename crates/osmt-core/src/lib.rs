@@ -44,16 +44,17 @@ pub use folder::{
     BackupFolder, RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR,
     PEAKS_DIR, RECOVERY_DIR, SESSION_FILE,
 };
-pub use segment::{placements, Anchor, Placement, Segment, Unplaced};
+pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{
     rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, MarkerTempo, NewMarker,
     PlaybackFile, Session, ShowFolder, Take, TakeFile, SESSION_FORMAT, SESSION_VERSION,
 };
 pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{
-    clean_trim, default_track_name, normalize_color, preset_color, trim_gain, SampleFormat,
-    ShowConfig, Track, TrackMode, DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MAX_TRIM_DB,
-    MIN_TRACKS, MIN_TRIM_DB, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT, SHOW_VERSION,
+    clean_pre_roll, clean_trim, default_track_name, normalize_color, preset_color, trim_gain,
+    SampleFormat, ShowConfig, Track, TrackMode, DEFAULT_PRE_ROLL_S, DEFAULT_SAMPLE_RATE,
+    MAX_PLAY_OFFSET_MS, MAX_PRE_ROLL_S, MAX_TRACKS, MAX_TRIM_DB, MIN_PRE_ROLL_S, MIN_TRACKS,
+    MIN_TRIM_DB, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT, SHOW_VERSION,
 };
 
 /// The short name used for binaries, the config directory and file prefixes.

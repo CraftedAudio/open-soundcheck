@@ -140,24 +140,45 @@ pub struct Placement {
     pub end: Option<u64>,
 }
 
+/// One recording run on a timeline (FR-31, FR-35): from one Record to
+/// its stop, splices included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Run {
+    /// Timeline sample where its first take starts.
+    pub start: u64,
+    /// Timeline sample where Record was pressed: after the pre-roll, if
+    /// any (FR-35), else `start`. Play tracks sound from here.
+    pub pressed: u64,
+}
+
+impl Run {
+    /// A run without pre-roll, starting at `start`.
+    pub fn at(start: u64) -> Self {
+        Run {
+            start,
+            pressed: start,
+        }
+    }
+}
+
 /// Where segments play on a recording's timeline (FR-31): fixed segments
-/// at `time_s` from each run start (`runs`: timeline samples where Record
-/// was pressed, in order), tied segments at each start of their song
-/// (`song_starts`: `(song id, timeline sample)`) plus `offset_s`. Each
-/// placement ends at the end of its run. Segments that are unplaced, or
-/// whose track is not in `play_tracks`, are left out.
+/// at `time_s` from each run's Record press (`runs`, in timeline order),
+/// tied segments at each start of their song (`song_starts`: `(song id,
+/// timeline sample)`) plus `offset_s`. Nothing sounds before its run's
+/// press, and each placement ends where the next run starts. Segments that
+/// are unplaced, or whose track is not in `play_tracks`, are left out.
 pub fn placements(
     segments: &[Segment],
     play_tracks: &[u32],
-    runs: &[u64],
+    runs: &[Run],
     song_starts: &[(u32, u64)],
     sample_rate: u32,
 ) -> Vec<Placement> {
     let rate = f64::from(sample_rate);
     let run_of = |t: u64| -> (u64, Option<u64>) {
-        let i = runs.partition_point(|&r| r <= t);
-        let start = if i == 0 { 0 } else { runs[i - 1] };
-        (start, runs.get(i).copied())
+        let i = runs.partition_point(|r| r.start <= t);
+        let start = if i == 0 { 0 } else { runs[i - 1].pressed };
+        (start, runs.get(i).map(|r| r.start))
     };
     let mut out = Vec::new();
     for s in segments {
@@ -186,8 +207,8 @@ pub fn placements(
         };
         match s.anchor {
             Anchor::Fixed { time_s } => {
-                for &r in runs {
-                    place(r, time_s);
+                for r in runs {
+                    place(r.pressed, time_s);
                 }
             }
             Anchor::Tied { song, offset_s } => {
@@ -303,17 +324,49 @@ mod tests {
     fn fixed_segments_play_from_each_run_and_stop_at_its_end() {
         let segs = [seg(1, 10, Anchor::Fixed { time_s: 2.0 })];
         // Runs at 0 and 5 s: 2 s into each, the first ends at 5 s.
-        let p = placements(&segs, &[10], &[0, 5000], &[], R);
+        let p = placements(&segs, &[10], &runs(&[0, 5000]), &[], R);
         assert_eq!(
             p.iter().map(|p| (p.at, p.skip, p.end)).collect::<Vec<_>>(),
             [(2000, 0, Some(5000)), (7000, 0, None)]
         );
         // A run shorter than the time: not placed in it.
-        let p = placements(&segs, &[10], &[0, 1000], &[], R);
+        let p = placements(&segs, &[10], &runs(&[0, 1000]), &[], R);
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].at, 3000);
         // Not a play track (or unavailable): nothing.
-        assert!(placements(&segs, &[11], &[0], &[], R).is_empty());
+        assert!(placements(&segs, &[11], &runs(&[0]), &[], R).is_empty());
+    }
+
+    fn runs(starts: &[u64]) -> Vec<Run> {
+        starts.iter().map(|&s| Run::at(s)).collect()
+    }
+
+    #[test]
+    fn fixed_segments_count_from_the_record_press_after_a_pre_roll() {
+        // FR-35: the second run has 1 s of pre-roll before Record.
+        let segs = [
+            seg(1, 10, Anchor::Fixed { time_s: 2.0 }),
+            seg(2, 10, Anchor::Fixed { time_s: -0.5 }),
+        ];
+        let runs = [
+            Run::at(0),
+            Run {
+                start: 5000,
+                pressed: 6000,
+            },
+        ];
+        let p = placements(&segs, &[10], &runs, &[], R);
+        let got: Vec<_> = p.iter().map(|p| (p.segment, p.at, p.skip, p.end)).collect();
+        assert_eq!(
+            got,
+            [
+                (2, 0, 500, Some(5000)),
+                (1, 2000, 0, Some(5000)),
+                // Nothing sounds in the pre-roll, before the press.
+                (2, 6000, 500, None),
+                (1, 8000, 0, None),
+            ]
+        );
     }
 
     #[test]
@@ -345,7 +398,7 @@ mod tests {
             ),
         ];
         let starts = [(3, 4000), (1, 9000), (3, 12_000)];
-        let p = placements(&segs, &[10], &[0, 11_000], &starts, R);
+        let p = placements(&segs, &[10], &runs(&[0, 11_000]), &starts, R);
         let got: Vec<_> = p.iter().map(|p| (p.segment, p.at, p.skip, p.end)).collect();
         assert_eq!(
             got,

@@ -818,6 +818,7 @@ fn segments_are_placed_from_runs_and_song_starts() {
         length_samples: len,
         folder: naming::take_folder_name(id),
         spliced,
+        pre_roll_samples: 0,
         files: Vec::new(),
     };
     // Record (take 1), splice (take 2), stop; Record again (take 3).
@@ -826,7 +827,7 @@ fn segments_are_placed_from_runs_and_song_starts() {
         take(2, 3000, 2000, true),
         take(3, 5000, 4000, false),
     ];
-    assert_eq!(s.run_starts(), [0, 5000]);
+    assert_eq!(s.run_starts(), [Run::at(0), Run::at(5000)]);
     s.add_marker_with(NewMarker {
         take: 2,
         position_samples: 500,
@@ -852,6 +853,23 @@ fn segments_are_placed_from_runs_and_song_starts() {
     );
     // The play track above the device's outputs: nothing plays (FR-22).
     assert!(s.placements(1).is_empty());
+    // FR-35: take 3 was pre-rolled by 1000 samples; its fixed segment
+    // counts from the Record press.
+    s.takes[2].pre_roll_samples = 1000;
+    assert_eq!(
+        s.run_starts()[1],
+        Run {
+            start: 5000,
+            pressed: 6000
+        }
+    );
+    let walk: Vec<u64> = s
+        .placements(8)
+        .into_iter()
+        .filter(|p| p.file == "M/walk.wav")
+        .map(|p| p.at)
+        .collect();
+    assert_eq!(walk, [1000, 7000]);
 }
 
 #[test]
@@ -1071,6 +1089,7 @@ fn marker_tempos_round_trip_are_repaired_and_start_sections() {
         length_samples: len,
         folder: format!("Audio/T{id:03}"),
         spliced: id > 1,
+        pre_roll_samples: 0,
         files: Vec::new(),
     };
     s.takes = vec![take(1, 0, 1000), take(2, 1000, 1000)];
@@ -1137,4 +1156,56 @@ fn marker_tempos_round_trip_are_repaired_and_start_sections() {
     assert_eq!(back.markers[1].tempo(), MarkerTempo::new(124.0, [4, 4]));
     assert_eq!(back.markers[1].time_sig, Some([4, 4]));
     assert_eq!(back.markers[2].time_sig, None);
+}
+
+#[test]
+fn pre_roll_is_optional_clamped_and_round_trips() {
+    // FR-35: off by default and not written; 1 to 60 s when on.
+    let mut show = ShowConfig::new("T", 4).unwrap();
+    assert_eq!(show.pre_roll_s, None);
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert!(v.get("pre_roll_s").is_none());
+    show.set_pre_roll(Some(DEFAULT_PRE_ROLL_S));
+    assert_eq!(show.pre_roll_s, Some(10.0));
+    show.set_pre_roll(Some(0.2));
+    assert_eq!(show.pre_roll_s, Some(MIN_PRE_ROLL_S));
+    show.set_pre_roll(Some(500.0));
+    assert_eq!(show.pre_roll_s, Some(MAX_PRE_ROLL_S));
+    show.set_pre_roll(Some(f64::INFINITY));
+    assert_eq!(show.pre_roll_s, None);
+    show.set_pre_roll(Some(12.34));
+    let json = show.to_json().unwrap();
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["pre_roll_s"], json!(12.3));
+    assert_eq!(ShowConfig::from_json(&json).unwrap(), show);
+    let wild = json.replace("12.3", "99.5");
+    assert_eq!(ShowConfig::from_json(&wild).unwrap().pre_roll_s, Some(60.0));
+
+    // What the pre-roll keeps: available record tracks, armed or not.
+    show.set_channel(2, 7).unwrap();
+    show.set_channel(3, 1).unwrap();
+    show.set_mode(4, TrackMode::Play).unwrap();
+    assert_eq!(show.pre_roll_channels(8), [0, 6]);
+    assert_eq!(show.pre_roll_channels(4), [0]);
+
+    // A take's pre_roll_samples is optional too.
+    let mut s = Session::new(show, None);
+    s.add_take(Take {
+        id: 1,
+        name: None,
+        started_at: String::new(),
+        start_sample: 0,
+        length_samples: 96_000,
+        folder: naming::take_folder_name(1),
+        spliced: false,
+        pre_roll_samples: 48_000,
+        files: Vec::new(),
+    });
+    let json = s.to_json().unwrap();
+    let v: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["takes"][0]["pre_roll_samples"], json!(48_000));
+    assert_eq!(Session::from_json(&json).unwrap(), s);
+    s.takes[0].pre_roll_samples = 0;
+    let v: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+    assert!(v["takes"][0].get("pre_roll_samples").is_none());
 }

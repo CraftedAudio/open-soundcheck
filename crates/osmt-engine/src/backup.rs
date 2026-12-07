@@ -254,6 +254,9 @@ pub(crate) struct BackupWriter {
     channels: usize,
     buffer_frames: u64,
     hard_frames: u64,
+    /// Extra frames the backup may fall behind while a pre-roll is handed
+    /// over in one burst (FR-35); 0 once it has caught up.
+    burst_frames: u64,
     stall: Duration,
     behind_since: Option<Instant>,
     handle: Option<JoinHandle<()>>,
@@ -300,10 +303,18 @@ impl BackupWriter {
             channels,
             buffer_frames,
             hard_frames,
+            burst_frames: 0,
             stall,
             behind_since: None,
             handle: Some(handle),
         })
+    }
+
+    /// A pre-roll of `frames` is about to be handed over faster than real
+    /// time (FR-35): the backup may fall that much further behind until it
+    /// has caught up, so the burst alone never stops it.
+    pub(crate) fn allow_burst(&mut self, frames: u64) {
+        self.burst_frames = frames;
     }
 
     /// Whether the backup still takes part in the recording.
@@ -336,9 +347,12 @@ impl BackupWriter {
         buf.extend_from_slice(b);
         let queued = self.queued.fetch_add(n as u64, Ordering::AcqRel) + n as u64;
         let _ = self.tx.send(Msg::Audio(buf));
-        if queued > self.hard_frames {
+        if queued <= self.buffer_frames {
+            self.burst_frames = 0;
+        }
+        if queued > self.hard_frames + self.burst_frames {
             self.halt("the backup drive is too slow");
-        } else if queued > self.buffer_frames {
+        } else if queued > self.buffer_frames + self.burst_frames {
             let since = *self.behind_since.get_or_insert_with(Instant::now);
             if self.state.get() == BackupState::Ok {
                 self.state.set_unless_stopped(BackupState::Behind);

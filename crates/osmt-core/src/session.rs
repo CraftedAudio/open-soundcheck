@@ -54,8 +54,16 @@ pub struct Take {
     pub folder: String,
     /// Whether this take began with a splice (gapless continuation).
     pub spliced: bool,
+    /// Samples of the take recorded before Record was pressed (FR-35,
+    /// v0.5): the pre-roll, on the first take of a recording only.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub pre_roll_samples: u64,
     /// One file per recorded track.
     pub files: Vec<TakeFile>,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }
 
 /// A session marker (FR-10).
@@ -455,16 +463,20 @@ impl Session {
             .map(|t| t.start_sample + marker.position_samples)
     }
 
-    /// Timeline samples where Record was pressed (each take not started by
-    /// a splice), in order: where fixed segments count from (FR-31).
-    pub fn run_starts(&self) -> Vec<u64> {
-        let mut v: Vec<u64> = self
+    /// Each recording run (takes not started by a splice), in order: where
+    /// its first take starts and where Record was pressed, after the
+    /// pre-roll (FR-35). Fixed segments count from the press (FR-31).
+    pub fn run_starts(&self) -> Vec<crate::Run> {
+        let mut v: Vec<crate::Run> = self
             .takes
             .iter()
             .filter(|t| !t.spliced)
-            .map(|t| t.start_sample)
+            .map(|t| crate::Run {
+                start: t.start_sample,
+                pressed: t.start_sample + t.pre_roll_samples,
+            })
             .collect();
-        v.sort_unstable();
+        v.sort_unstable_by_key(|r| r.start);
         v
     }
 
@@ -648,6 +660,7 @@ mod tests {
             length_samples: 0,
             folder: format!("Audio/T{id:03}"),
             spliced: false,
+            pre_roll_samples: 0,
             files: files
                 .iter()
                 .map(|&(track_id, f)| TakeFile {

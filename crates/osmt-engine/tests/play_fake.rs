@@ -514,7 +514,10 @@ fn play_session(dir: &TestDir) -> (RecordingFolder, Session, Vec<f32>, Vec<f32>)
     rec.record(folder.clone(), s).unwrap();
     rec.input_mut().step(40).unwrap();
     let mut s = rec.stop().unwrap();
-    assert_eq!(s.run_starts(), [0, 2560]);
+    assert_eq!(
+        s.run_starts(),
+        [osmt_core::Run::at(0), osmt_core::Run::at(2560)]
+    );
 
     let show_dir = dir.0.join("Show");
     std::fs::create_dir_all(show_dir.join("Show Media")).unwrap();

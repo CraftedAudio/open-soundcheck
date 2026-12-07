@@ -370,7 +370,7 @@ impl Controller {
         let rate = session.show.sample_rate;
         let mut runs = session.run_starts();
         if runs.is_empty() {
-            runs.push(0);
+            runs.push(osmt_core::Run::at(0));
         }
         let starts = session.song_starts();
         let placed = osmt_core::placements(self.show.segments(), &[track_id], &runs, &starts, rate);
@@ -386,7 +386,8 @@ impl Controller {
             })
             .collect();
         // Tied segments still waiting for their song in the latest run.
-        let last_run = runs.last().copied().unwrap_or(0);
+        // Play tracks sound from the Record press, after any pre-roll.
+        let last_run = runs.last().map_or(0, |r| r.pressed);
         let started: Vec<u32> = starts
             .iter()
             .filter(|&&(_, at)| at >= last_run)
@@ -444,14 +445,15 @@ impl Controller {
         Some(base_at + (secs * rate).round() as u64)
     }
 
-    /// Start of the recording run holding timeline sample `pos` (fixed
-    /// segments count from it); 0 without a recording.
+    /// Where Record was pressed in the recording run holding timeline
+    /// sample `pos` (fixed segments count from it, after any pre-roll,
+    /// FR-35); 0 without a recording.
     pub fn run_start_at(&self, pos: u64) -> u64 {
         self.session
             .as_ref()
             .map(Session::run_starts)
-            .and_then(|runs| runs.into_iter().rfind(|&r| r <= pos))
-            .unwrap_or(0)
+            .and_then(|runs| runs.into_iter().rfind(|r| r.start <= pos))
+            .map_or(0, |r| r.pressed)
     }
 
     /// Fixed segments that overlap on a play track (their audio is summed).

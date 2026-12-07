@@ -80,6 +80,7 @@ impl TakeAllocation {
             length_samples: 0,
             folder: self.folder,
             spliced,
+            pre_roll_samples: 0,
             files: self.files,
         }
     }

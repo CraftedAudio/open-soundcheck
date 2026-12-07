@@ -20,6 +20,7 @@ mod automark;
 mod click;
 mod console;
 mod play;
+mod preroll;
 mod remote;
 mod setlist;
 pub use console::ConsoleLink;
@@ -168,6 +169,7 @@ pub struct Controller {
     set: setlist::SetlistCtl,
     console: console::ConsoleCtl,
     play: play::PlayCtl,
+    pre_roll: preroll::PreRollCtl,
 }
 
 impl std::fmt::Debug for Controller {
@@ -256,6 +258,7 @@ impl Controller {
             set: setlist::SetlistCtl::default(),
             console: console::ConsoleCtl::default(),
             play: play::PlayCtl::default(),
+            pre_roll: preroll::PreRollCtl::default(),
         }
     }
 
@@ -517,6 +520,9 @@ impl Controller {
         // A new recorder: the click settings go to it (and it starts off).
         self.play.click_sent = None;
         self.sync_click();
+        // And the pre-roll (FR-35), which starts empty.
+        self.pre_roll.reset();
+        self.sync_pre_roll();
         Ok(())
     }
 
@@ -864,6 +870,15 @@ impl Controller {
             None => None,
         };
         let take = rec.record_with_backup(folder, session.clone(), backup)?;
+        // With pre-roll (FR-35) the take began before the press: positions
+        // and the recording time count from the take's start.
+        let pre_roll = rec.last_pre_roll_samples();
+        let rate = f64::from(rec.input().sample_rate().max(1));
+        let start_frame = start_frame.saturating_sub(pre_roll);
+        let now = Instant::now();
+        let started = now
+            .checked_sub(Duration::from_secs_f64(pre_roll as f64 / rate))
+            .unwrap_or(now);
         if let Some(w) = backup_warning {
             self.warn(w);
         }
@@ -874,7 +889,7 @@ impl Controller {
         self.rec = Some(RecState {
             start_frame,
             start_pos,
-            started: Instant::now(),
+            started,
         });
         self.on_record_started();
         self.info(format!("Recording take {}.", naming::take_label(take)));
@@ -1603,6 +1618,7 @@ impl Controller {
     /// disk estimate.
     pub fn tick(&mut self, now: Instant) {
         self.drain_recorder();
+        self.sync_pre_roll();
         self.settle_tap(now);
         self.drain_player();
         self.drain_peaks();
@@ -1670,6 +1686,7 @@ impl Controller {
                     take,
                     start_sample,
                     spliced,
+                    pre_roll_samples,
                 } => {
                     if let Some(s) = &mut self.session {
                         if let Some(prev) = s.takes.last_mut() {
@@ -1686,6 +1703,7 @@ impl Controller {
                                 length_samples: 0,
                                 folder: naming::take_folder_name(take),
                                 spliced,
+                                pre_roll_samples,
                                 files: Vec::new(),
                             });
                         }

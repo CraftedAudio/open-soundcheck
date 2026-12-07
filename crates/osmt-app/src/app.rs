@@ -789,6 +789,79 @@ impl OsmtApp {
 
     // ----------------------------------------------------------- transport
 
+    /// Pre-roll on/off next to Record (FR-35); right-click for its length
+    /// and the memory it uses.
+    fn pre_roll_toggle(&mut self, ui: &mut Ui, recording: bool) {
+        let setting = self.ctl.show().pre_roll_s;
+        let info = self.ctl.pre_roll();
+        let label = match (setting, info) {
+            (Some(_), Some(i)) => format!("Pre-roll {}", seconds_text(i.seconds)),
+            (Some(s), None) => format!("Pre-roll {}", seconds_text(s)),
+            (None, _) => "Pre-roll off".to_owned(),
+        };
+        let mut hover = String::from(
+            "Pre-roll (FR-35): Record keeps the audio from before the press,              e.g. when it is pressed after the downbeat.",
+        );
+        match (setting, info) {
+            (Some(_), Some(i)) => hover.push_str(&format!(
+                "
+Uses {:.0} MB of memory{}.",
+                i.bytes as f64 / 1e6,
+                if i.shortened {
+                    ", shortened to stay under 1 GiB"
+                } else {
+                    ""
+                }
+            )),
+            (Some(_), None) => hover.push_str(
+                "
+No available record track: nothing is kept.",
+            ),
+            (None, _) => {}
+        }
+        hover.push_str(
+            "
+Click to switch on or off; right-click for the length.",
+        );
+        let r = ui
+            .add_enabled(
+                !recording,
+                egui::Button::selectable(setting.is_some(), label),
+            )
+            .on_hover_text(hover)
+            .on_disabled_hover_text("Pre-roll is set before recording.");
+        if r.clicked() {
+            let next = match setting {
+                Some(_) => None,
+                None => Some(osmt_core::DEFAULT_PRE_ROLL_S),
+            };
+            self.ctl.set_pre_roll(next);
+        }
+        r.context_menu(|ui| {
+            let mut on = setting.is_some();
+            let mut secs = setting.unwrap_or(osmt_core::DEFAULT_PRE_ROLL_S);
+            let mut changed = ui.checkbox(&mut on, "Pre-roll").changed();
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add_enabled(
+                        on,
+                        egui::DragValue::new(&mut secs)
+                            .range(osmt_core::MIN_PRE_ROLL_S..=osmt_core::MAX_PRE_ROLL_S)
+                            .speed(0.2)
+                            .fixed_decimals(1)
+                            .suffix(" s"),
+                    )
+                    .changed();
+            });
+            if let Some(i) = info {
+                ui.label(format!("Memory: {:.0} MB", i.bytes as f64 / 1e6));
+            }
+            if changed {
+                self.ctl.set_pre_roll(on.then_some(secs));
+            }
+        });
+    }
+
     fn transport(&mut self, ui: &mut Ui, now: Instant) {
         let mode = self.ctl.mode();
         let recording = mode == Mode::Recording;
@@ -808,6 +881,7 @@ impl OsmtApp {
                 self.report(r);
                 self.stop_guard.reset();
             }
+            self.pre_roll_toggle(ui, recording);
 
             if recording {
                 // Record-safe stop (FR-06).
@@ -2642,6 +2716,15 @@ fn playhead_color(ctl: &Controller) -> Color32 {
 /// fonts (checked by a test), or egui shows a placeholder box. (The
 /// window title is drawn by the OS and may use others.)
 pub const UI_SYMBOLS: &str = "©…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁♩Ø";
+
+/// Seconds as `10 s` or `2.5 s`.
+fn seconds_text(s: f64) -> String {
+    if (s - s.round()).abs() < 0.05 {
+        format!("{:.0} s", s)
+    } else {
+        format!("{s:.1} s")
+    }
+}
 
 /// `"#RRGGBB"` → color.
 pub fn parse_color(s: &str) -> Option<Color32> {

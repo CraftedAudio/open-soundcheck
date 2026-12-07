@@ -189,6 +189,7 @@ mod tests {
             length_samples: len,
             folder: format!("Audio/T{id:03}"),
             spliced: id > 1,
+            pre_roll_samples: 0,
             files: tracks
                 .iter()
                 .map(|&t| TakeFile {

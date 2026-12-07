@@ -89,6 +89,10 @@ enum Command {
     /// While recording, type `s` + Enter to splice, `m [name]` + Enter for a
     /// marker, `g` for Go (the next setlist song), `c` to switch the click
     /// on or off, `stop` + Enter to stop.
+    ///
+    /// With pre-roll (`--pre-roll`, or `pre_roll_s` in the show), it listens
+    /// first and records when you press Enter, from up to that many seconds
+    /// before.
     Record {
         /// Show config (.osmt): tracks, names, channels, sample rate and format.
         #[arg(long)]
@@ -122,6 +126,11 @@ enum Command {
         /// up, it stops and the recording carries on.
         #[arg(long)]
         backup: Option<PathBuf>,
+        /// Pre-roll in seconds, 1 to 60 (FR-35); 0 switches off the show's
+        /// pre-roll. Listens first; Enter starts recording with the audio
+        /// from up to this long before.
+        #[arg(long, value_name = "S")]
+        pre_roll: Option<f64>,
     },
     /// Play a recording folder back to a device's outputs (virtual soundcheck).
     ///
@@ -287,6 +296,7 @@ fn main() -> Result<()> {
             auto_splice_gb,
             click,
             backup,
+            pre_roll,
         } => record::record(record::RecordArgs {
             show,
             out,
@@ -298,6 +308,7 @@ fn main() -> Result<()> {
             auto_splice_gb,
             click,
             backup,
+            pre_roll,
         }),
         Command::Play {
             folder,
