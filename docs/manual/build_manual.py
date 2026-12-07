@@ -706,6 +706,9 @@ def content():
         "right-click it to set the length, 1 to 60 seconds. It is saved in the show.",
         "If the device has been running for less time than that, the take starts at "
         "the oldest audio kept.",
+        "After <b>Stop</b> it fills again at once, so in rehearsal you can stop during "
+        "the breaks to save disk space: the next Record gets the audio since the stop, "
+        "up to the full pre-roll (never audio that is already in a take).",
         "Only the first take of a recording has a pre-roll; a splice never does. The "
         "position and the REC time count from the take's start, so just after the "
         "press they already show the pre-roll.",

@@ -118,6 +118,25 @@ fn the_take_starts_before_record_and_positions_count_from_it() {
     // The app's copy of the session agrees.
     assert_eq!(ctl.session().unwrap().takes[0].pre_roll_samples, 100 * B);
 
+    // Rehearsal: stopped for a while, then Record again. The memory fills
+    // again from the stop: a short break gives everything since the stop,
+    // never audio already recorded.
+    step(&mut ctl, 30);
+    ctl.record().unwrap();
+    assert_eq!(ctl.position(), 110 * B + 30 * B);
+    step(&mut ctl, 5);
+    ctl.stop_recording().unwrap();
+    // A long break gives the full pre-roll (1 s = 750 blocks).
+    step(&mut ctl, 900);
+    ctl.record().unwrap();
+    step(&mut ctl, 5);
+    ctl.stop_recording().unwrap();
+    let s = read_session(&dir.0.join("rec"));
+    let pre: Vec<u64> = s.takes.iter().map(|t| t.pre_roll_samples).collect();
+    assert_eq!(pre, [100 * B, 30 * B, 48_000]);
+    assert_eq!(s.takes[1].length_samples, 35 * B);
+    assert_eq!(s.takes[2].length_samples, 48_000 + 5 * B);
+
     // Saved in the show; off again frees it.
     let path = dir.0.join("show.osmt");
     ctl.save_show(Some(&path)).unwrap();
