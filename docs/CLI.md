@@ -50,7 +50,10 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --sections     
 cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --range 12:30-17:05 --name "Song 3"
 cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --daw reaper                     # DAW project, whole recording
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --daw dawproject --no-mix        # flat: unity, centred, no envelopes
 ```
+
+A DAW project includes the mix (FR-38): each track's level, pan, mute and polarity from the base mix. In Reaper, with **Section mixes** on in the show (FR-40), a level, pan or mute that changes between sections becomes an envelope stepping at each marker that has a section mix; DAWproject gets the base mix only. Play tracks' send levels are never written. `--no-mix` leaves the mix out.
 
 Grab the console's mix (FR-41; read-only, X32/M32, Wing or Yamaha):
 

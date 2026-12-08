@@ -27,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use osmt_core::{
-    export_bext_description, export_file_name, naming::file_stems, write_daw_project, DawFormat,
+    export_bext_description, export_file_name, naming::file_stems, write_daw_project, DawOptions,
     DawProject, ExportSection, RecordingFolder, Session, Take,
 };
 use osmt_wav::{Bext, Marker, SampleFormat, WavReader, WavSpec, WavWriter, WriterOptions};
@@ -76,15 +76,15 @@ pub enum ExportEvent {
 
 /// Exports every section, one after the other. `progress(done, total)` is
 /// called as samples are written; `on_section` after each finished
-/// section. With `daw`, each section also gets a DAW project of that
-/// format for its stems (FR-37). Checks the free disk space for the whole
+/// section. With `daw`, each section also gets a DAW project with those
+/// options for its stems (FR-37). Checks the free disk space for the whole
 /// job first. Stops with [`EngineError::ExportCancelled`] when `cancel` is
 /// set.
 pub fn export_sections(
     folder: &RecordingFolder,
     session: &Session,
     sections: &[ExportSection],
-    daw: Option<DawFormat>,
+    daw: Option<DawOptions>,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
     mut on_section: impl FnMut(ExportResult),
@@ -154,7 +154,7 @@ fn export_one(
     name: Option<&str>,
     (start, end): (u64, u64),
     tracks: &[u32],
-    daw: Option<DawFormat>,
+    daw: Option<DawOptions>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<ExportResult> {
@@ -188,9 +188,9 @@ fn export_one(
                 progress,
             )?;
         }
-        if let Some(format) = daw {
-            let p = DawProject::for_stems(session, &out.name, (start, end), &written);
-            project = Some(write_daw_project(&out.dir, &out.name, format, &p)?);
+        if let Some(o) = daw {
+            let p = DawProject::for_stems(session, &out.name, (start, end), &written, o.mix);
+            project = Some(write_daw_project(&out.dir, &out.name, o.format, &p)?);
         }
         Ok(())
     })();
@@ -221,25 +221,26 @@ fn export_one(
 /// Writes a DAW project for the whole recording (FR-37) into `Exports/`,
 /// named after the recording folder (`2026-12-05_Seattle.RPP`; a name in
 /// use gets ` 2`, ` 3`…). Every take of every track with audio is placed
-/// at its `start_sample` and referenced as `../Audio/T###/<file>.wav`.
-/// Only the new project file is written.
+/// at its `start_sample` and referenced as `../Audio/T###/<file>.wav`,
+/// with the mix if `options.mix` (FR-38, FR-40). Only the new project file
+/// is written.
 pub fn export_daw_project(
     folder: &RecordingFolder,
     session: &Session,
-    format: DawFormat,
+    options: DawOptions,
 ) -> Result<PathBuf> {
     let name = folder
         .root()
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let project = DawProject::for_recording(session, &name);
+    let project = DawProject::for_recording(session, &name, options.mix);
     if project.tracks.is_empty() {
         return Err(EngineError::NothingToExport);
     }
     let dir = folder.exports_dir();
     std::fs::create_dir_all(&dir).map_err(|e| EngineError::Io(dir.clone(), e))?;
-    let path = write_daw_project(&dir, &name, format, &project)?;
+    let path = write_daw_project(&dir, &name, options.format, &project)?;
     tracing::info!("wrote DAW project {}", path.display());
     Ok(path)
 }
@@ -377,7 +378,7 @@ impl Exporter {
         folder: RecordingFolder,
         session: &Session,
         sections: Vec<ExportSection>,
-        daw: Option<DawFormat>,
+        daw: Option<DawOptions>,
     ) -> Result<Self> {
         let session = session.clone();
         Self::start(move |flag, tx| run(&folder, &session, &sections, daw, flag, tx))
@@ -388,11 +389,11 @@ impl Exporter {
     pub fn spawn_project(
         folder: RecordingFolder,
         session: &Session,
-        format: DawFormat,
+        options: DawOptions,
     ) -> Result<Self> {
         let session = session.clone();
         Self::start(move |_, tx| {
-            let r = export_daw_project(&folder, &session, format).map(|p| {
+            let r = export_daw_project(&folder, &session, options).map(|p| {
                 let _ = tx.send(ExportEvent::Project(p));
             });
             if let Err(e) = &r {
@@ -433,7 +434,7 @@ fn run(
     folder: &RecordingFolder,
     session: &Session,
     sections: &[ExportSection],
-    daw: Option<DawFormat>,
+    daw: Option<DawOptions>,
     cancel: &AtomicBool,
     tx: &Sender<ExportEvent>,
 ) {

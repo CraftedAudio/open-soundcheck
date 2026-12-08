@@ -402,6 +402,7 @@ impl OsmtApp {
                             ui.selectable_value(&mut d.format, f, f.label());
                         }
                     });
+                include_mix(ui, &mut d.include_mix);
             });
         });
         self.ctl.set_daw_settings(d);
@@ -2695,12 +2696,13 @@ Click to switch on or off; right-click for the length.",
                 Dialog::ExportDaw => {
                     ui.heading("Export for DAW");
                     ui.label(
-                        "Writes a project into Exports/ with every take of every track in place, in lane order, with names, colors, send levels, markers and the tempo map. The audio is referenced where it is, not copied, so keep the recording folder together.",
+                        "Writes a project into Exports/ with every take of every track in place, in lane order, with names, colors, the mix, markers and the tempo map. The audio is referenced where it is, not copied, so keep the recording folder together.",
                     );
                     let mut d = self.ctl.daw_settings();
                     for f in osmt_core::DawFormat::ALL {
                         ui.radio_value(&mut d.format, f, f.label());
                     }
+                    include_mix(ui, &mut d.include_mix);
                     self.ctl.set_daw_settings(d);
                     ui.weak(
                         "DAWproject opens in Bitwig Studio, Studio One, Cubase and Nuendo, among others. Pro Tools and Logic: import the WAVs; they line up by their BWF time stamp.",
@@ -2966,6 +2968,15 @@ fn draw_meter(
         } else {
             Color32::from_gray(50)
         },
+    );
+}
+
+/// The **Include the mix** checkbox of the DAW exports (FR-37).
+fn include_mix(ui: &mut egui::Ui, on: &mut bool) {
+    ui.checkbox(on, "Include the mix").on_hover_text(
+        "Each track's level, pan, mute and polarity from the base mix; in Reaper, \
+         section mixes as volume, pan and mute envelopes. Unticked: every track at \
+         0 dB, centred, unmuted, with no envelopes.",
     );
 }
 

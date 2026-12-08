@@ -390,7 +390,12 @@ fn a_reaper_project_places_every_take_at_its_exact_sample() {
     std::fs::write(folder.exports_dir().join("2026-12-05_Seattle.RPP"), "mine").unwrap();
     let audio_before = snapshot(&folder.audio_dir());
 
-    let path = export_daw_project(&folder, &s, osmt_core::DawFormat::Reaper).unwrap();
+    let path = export_daw_project(
+        &folder,
+        &s,
+        osmt_core::DawOptions::new(osmt_core::DawFormat::Reaper),
+    )
+    .unwrap();
     assert_eq!(path, folder.exports_dir().join("2026-12-05_Seattle 2.RPP"));
     assert_eq!(
         std::fs::read_to_string(folder.exports_dir().join("2026-12-05_Seattle.RPP")).unwrap(),
@@ -431,7 +436,7 @@ fn a_selection_across_a_splice_gets_a_dawproject_with_its_stems_at_zero() {
         &folder,
         &s,
         &[section("Song 1", 5000, 9000)],
-        Some(osmt_core::DawFormat::DawProject),
+        Some(osmt_core::DawOptions::new(osmt_core::DawFormat::DawProject)),
         &AtomicBool::new(false),
         |_, _| {},
         |r| out.push(r),
@@ -478,7 +483,12 @@ fn a_selection_across_a_splice_gets_a_dawproject_with_its_stems_at_zero() {
 fn the_exporter_writes_a_whole_recording_project_in_the_background() {
     let dir = TestDir::new("daw-thread");
     let (folder, s) = record(&dir, 2, SampleFormat::Pcm24, 20, 20);
-    let ex = Exporter::spawn_project(folder.clone(), &s, osmt_core::DawFormat::DawProject).unwrap();
+    let ex = Exporter::spawn_project(
+        folder.clone(),
+        &s,
+        osmt_core::DawOptions::new(osmt_core::DawFormat::DawProject),
+    )
+    .unwrap();
     let mut got = None;
     loop {
         match ex.events().recv_timeout(Duration::from_secs(30)).unwrap() {
@@ -496,7 +506,11 @@ fn the_exporter_writes_a_whole_recording_project_in_the_background() {
     let empty = RecordingFolder::create(dir.0.join("empty")).unwrap();
     let none = Session::new(ShowConfig::new("x", 2).unwrap(), None);
     assert!(matches!(
-        export_daw_project(&empty, &none, osmt_core::DawFormat::Reaper),
+        export_daw_project(
+            &empty,
+            &none,
+            osmt_core::DawOptions::new(osmt_core::DawFormat::Reaper)
+        ),
         Err(EngineError::NothingToExport)
     ));
     assert!(names(&empty.exports_dir()).is_empty());

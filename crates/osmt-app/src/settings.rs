@@ -76,13 +76,35 @@ impl Default for StereoSettings {
 }
 
 /// DAW project export choices (FR-37), remembered for the next export.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DawSettings {
     /// Project format.
     pub format: osmt_core::DawFormat,
     /// Selection and section exports also write a project for their stems.
     pub with_stems: bool,
+    /// Include the mix (FR-37, v0.6): on by default.
+    pub include_mix: bool,
+}
+
+impl Default for DawSettings {
+    fn default() -> Self {
+        DawSettings {
+            format: osmt_core::DawFormat::default(),
+            with_stems: false,
+            include_mix: true,
+        }
+    }
+}
+
+impl DawSettings {
+    /// What a DAW export writes with these choices.
+    pub fn options(&self) -> osmt_core::DawOptions {
+        osmt_core::DawOptions {
+            format: self.format,
+            mix: self.include_mix,
+        }
+    }
 }
 
 /// MIDI program-change markers (FR-36, SPEC "MIDI markers"). Kept per

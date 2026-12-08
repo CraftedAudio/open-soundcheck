@@ -9,10 +9,11 @@
 //! - [`DawProject::for_stems`]: the stems of a selection export (FR-16) at
 //!   0, referenced next to the project in the export folder.
 //! - One track per track with audio, in lane order (FR-26), with its name,
-//!   color (FR-25), send level (FR-34) and mix polarity (FR-38) where the
-//!   format has them (the full mix comes in Milestone 34);
-//!   markers; regions from song start to song end (Reaper); a tempo map
-//!   from the markers' tempos (FR-30).
+//!   color (FR-25) and, when the mix is included, its base mix (FR-38) as
+//!   volume, pan, mute and polarity; in Reaper, section mixes (FR-40, when
+//!   on) become volume, pan and mute envelopes that step at each marker
+//!   with a snapshot. Markers; regions from song start to song end
+//!   (Reaper); a tempo map from the markers' tempos (FR-30).
 //! - Audio is only referenced, never copied; the project file is created
 //!   new and never overwrites anything ([`write_daw_project`]).
 //!
@@ -29,6 +30,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{io_err, CoreError, Result};
+use crate::mix::TrackMix;
 use crate::naming::sanitize;
 use crate::session::{Marker, MarkerKind, Session};
 
@@ -78,6 +80,24 @@ impl DawFormat {
     }
 }
 
+/// What a DAW export writes (FR-37): the format, and whether the mix is
+/// included (**Include the mix**, on by default). Without the mix every
+/// track is at 0 dB, centred, unmuted and not inverted, with no envelopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DawOptions {
+    /// Project format.
+    pub format: DawFormat,
+    /// Include the mix (FR-38, FR-40).
+    pub mix: bool,
+}
+
+impl DawOptions {
+    /// `format` with the mix included (the default).
+    pub fn new(format: DawFormat) -> Self {
+        DawOptions { format, mix: true }
+    }
+}
+
 /// A project to write, positions in samples.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DawProject {
@@ -102,10 +122,15 @@ pub struct DawTrack {
     pub name: String,
     /// `[r, g, b]`, if the track has a color.
     pub color: Option<[u8; 3]>,
-    /// Track volume in dB: a play track's send level (FR-34), else 0.
-    pub trim_db: f64,
-    /// Polarity invert.
-    pub invert: bool,
+    /// The base mix (FR-38): volume, pan, mute and polarity; the default
+    /// (unity, centre) when the mix is left out. A play track's send level
+    /// (FR-34) is never part of it.
+    pub mix: TrackMix,
+    /// Section mixes (FR-40), for Reaper envelopes: the mix at each marker
+    /// with a snapshot in the range, by position, with a point at 0 when a
+    /// section's mix is in effect at the start. Empty without section
+    /// mixes or without the mix.
+    pub sections: Vec<(u64, TrackMix)>,
     /// Its audio files on the timeline, by position.
     pub items: Vec<DawItem>,
 }
@@ -157,9 +182,11 @@ pub struct DawTempo {
 impl DawProject {
     /// The whole recording: every take's file of every track with audio,
     /// at the take's `start_sample`, for a project in `Exports/` (paths
-    /// `../Audio/T###/<file>`). Uses the track names, colors and trims of
-    /// `session.show`.
-    pub fn for_recording(session: &Session, title: &str) -> Self {
+    /// `../Audio/T###/<file>`). Uses the track names, colors and mix of
+    /// `session.show`; the mix only if `mix` (Include the mix).
+    pub fn for_recording(session: &Session, title: &str, mix: bool) -> Self {
+        let end = session.timeline_length();
+        let sections = mix_points(session, mix, 0, end);
         let mut takes: Vec<_> = session.takes.iter().collect();
         takes.sort_by_key(|t| t.start_sample);
         let tracks = session
@@ -180,10 +207,9 @@ impl DawProject {
                     })
                     .filter(|i| i.length > 0)
                     .collect();
-                (!items.is_empty()).then(|| track_of(track, items))
+                (!items.is_empty()).then(|| track_of(track, items, mix, &sections))
             })
             .collect();
-        let end = session.timeline_length();
         DawProject {
             title: title.to_owned(),
             sample_rate: session.show.sample_rate,
@@ -197,13 +223,16 @@ impl DawProject {
     /// The stems of a selection export of `[start, end)` (FR-16): `stems`
     /// maps track IDs to stem file names in the export folder, where the
     /// project is written. Each stem is at 0; markers, regions and tempos
-    /// in the range are moved by `-start`.
+    /// in the range are moved by `-start`, and so are section mixes (the
+    /// one in effect at `start` from 0). The mix only if `mix`.
     pub fn for_stems(
         session: &Session,
         title: &str,
         (start, end): (u64, u64),
         stems: &[(u32, String)],
+        mix: bool,
     ) -> Self {
+        let sections = mix_points(session, mix, start, end);
         let tracks = session
             .show
             .lanes()
@@ -216,7 +245,7 @@ impl DawProject {
                     path: file.clone(),
                     name: file.clone(),
                 };
-                Some(track_of(track, vec![item]))
+                Some(track_of(track, vec![item], mix, &sections))
             })
             .collect();
         DawProject {
@@ -281,11 +310,25 @@ impl DawProject {
                 let c = 0x0100_0000u32 | u32::from(r) | (u32::from(g) << 8) | (u32::from(b) << 16);
                 let _ = writeln!(o, "    PEAKCOL {c}");
             }
-            let _ = writeln!(o, "    VOLPAN {} 0 -1 -1 1", db_to_gain(t.trim_db));
-            if t.invert {
+            let env = RppEnvelopes::of(t);
+            let _ = writeln!(
+                o,
+                "    VOLPAN {} {} -1 -1 1",
+                if env.volume {
+                    1.0
+                } else {
+                    mix_gain(&env.start)
+                },
+                if env.pan { 0.0 } else { env.start.pan }
+            );
+            if env.start.mute && !env.mute {
+                let _ = writeln!(o, "    MUTESOLO 1 0 0");
+            }
+            if env.start.invert {
                 let _ = writeln!(o, "    IPHASE 1");
             }
             let _ = writeln!(o, "    NCHAN 2");
+            env.write(&mut o, rate);
             for i in &t.items {
                 let _ = writeln!(o, "    <ITEM");
                 let _ = writeln!(o, "      POSITION {}", secs(i.position, rate));
@@ -302,8 +345,9 @@ impl DawProject {
         o
     }
 
-    /// The DAWproject `project.xml`. DAWproject 1.0 has no regions and no
-    /// polarity switch: an inverted track says so in its comment.
+    /// The DAWproject `project.xml`, with the base mix only (no section
+    /// mixes). DAWproject 1.0 has no regions and no polarity switch: an
+    /// inverted track says so in its comment.
     pub fn to_dawproject_xml(&self) -> String {
         let rate = self.sample_rate;
         let first = self.tempo.first().copied().unwrap_or(DawTempo {
@@ -338,7 +382,7 @@ impl DawProject {
                 .color
                 .map(|[r, g, b]| format!(" color=\"#{r:02x}{g:02x}{b:02x}\""))
                 .unwrap_or_default();
-            let comment = if t.invert {
+            let comment = if t.mix.invert {
                 " comment=\"Polarity inverted in Open Soundcheck MT\""
             } else {
                 ""
@@ -352,12 +396,13 @@ impl DawProject {
                 o,
                 "      <Channel id=\"channel{n}\" role=\"regular\" audioChannels=\"1\" destination=\"master\" solo=\"false\">"
             );
-            let _ = writeln!(o, "        <Mute id=\"mute{n}\" value=\"false\"/>");
+            let _ = writeln!(o, "        <Mute id=\"mute{n}\" value=\"{}\"/>", t.mix.mute);
             let _ = writeln!(
                 o,
-                "        <Pan id=\"pan{n}\" unit=\"normalized\" min=\"0\" max=\"1\" value=\"0.5\"/>"
+                "        <Pan id=\"pan{n}\" unit=\"normalized\" min=\"0\" max=\"1\" value=\"{}\"/>",
+                (t.mix.pan + 1.0) / 2.0
             );
-            let gain = db_to_gain(t.trim_db);
+            let gain = mix_gain(&t.mix);
             let _ = writeln!(
                 o,
                 "        <Volume id=\"volume{n}\" unit=\"linear\" min=\"0\" max=\"{}\" value=\"{gain}\"/>",
@@ -546,13 +591,126 @@ pub fn write_daw_project(
     }
 }
 
-fn track_of(track: &crate::Track, items: Vec<DawItem>) -> DawTrack {
+fn track_of(
+    track: &crate::Track,
+    items: Vec<DawItem>,
+    mix: bool,
+    sections: &[(u64, &crate::MixSnapshot)],
+) -> DawTrack {
     DawTrack {
         name: track.name.clone(),
         color: track.color.as_deref().and_then(parse_color),
-        trim_db: track.send_db,
-        invert: track.mix.invert,
+        mix: if mix { track.mix } else { TrackMix::default() },
+        sections: sections
+            .iter()
+            .map(|(p, s)| (*p, s.mix_for(track)))
+            .collect(),
         items,
+    }
+}
+
+/// Section-mix snapshots for `[start, end)` moved by `-start` (FR-40): the
+/// one in effect at `start` at 0, then each later one. Empty without the
+/// mix or with section mixes off.
+fn mix_points(
+    session: &Session,
+    mix: bool,
+    start: u64,
+    end: u64,
+) -> Vec<(u64, &crate::MixSnapshot)> {
+    if !mix || !session.show.section_mixes {
+        return Vec::new();
+    }
+    let all = session.mix_sections();
+    let mut out = Vec::new();
+    if let Some((_, s)) = all.iter().rev().find(|(p, _)| *p <= start) {
+        out.push((0, *s));
+    }
+    out.extend(
+        all.iter()
+            .filter(|(p, _)| *p > start && *p < end)
+            .map(|(p, s)| (p - start, *s)),
+    );
+    out
+}
+
+/// One value of a track's mix, for an envelope.
+type MixValue = dyn Fn(&TrackMix) -> f64;
+
+/// Reaper mute envelope values (SPEC "DAW export"; checked in Reaper).
+const RPP_UNMUTED: f64 = 1.0;
+const RPP_MUTED: f64 = 0.0;
+
+/// Which of a track's volume, pan and mute change between its sections
+/// (and get a Reaper envelope), and its mix at the project's start.
+struct RppEnvelopes {
+    start: TrackMix,
+    points: Vec<(u64, TrackMix)>,
+    volume: bool,
+    pan: bool,
+    mute: bool,
+}
+
+impl RppEnvelopes {
+    fn of(t: &DawTrack) -> Self {
+        let mut points = Vec::with_capacity(t.sections.len() + 1);
+        if t.sections.first().is_none_or(|(p, _)| *p > 0) {
+            points.push((0, t.mix));
+        }
+        points.extend(t.sections.iter().copied());
+        let start = points[0].1;
+        let varies = |f: &dyn Fn(&TrackMix) -> f64| points.iter().any(|(_, m)| f(m) != f(&start));
+        RppEnvelopes {
+            start,
+            volume: varies(&mix_gain),
+            pan: varies(&|m| m.pan),
+            mute: varies(&|m| f64::from(u8::from(m.mute))),
+            points,
+        }
+    }
+
+    /// The envelopes: square points at 0 and at each section, the fader,
+    /// pan or mute they replace left neutral.
+    fn write(&self, o: &mut String, rate: u32) {
+        let envs: [(bool, &str, &MixValue); 3] = [
+            (self.volume, "VOLENV2", &mix_gain),
+            // Reaper's pan envelope runs from +1 (left) to −1 (right).
+            (self.pan, "PANENV2", &|m| -m.pan),
+            (self.mute, "MUTEENV", &|m| {
+                if m.mute {
+                    RPP_MUTED
+                } else {
+                    RPP_UNMUTED
+                }
+            }),
+        ];
+        for (on, tag, value) in envs {
+            if !on {
+                continue;
+            }
+            let _ = writeln!(o, "    <{tag}");
+            let _ = writeln!(o, "      ACT 1 -1");
+            let _ = writeln!(o, "      VIS 1 1 1");
+            let _ = writeln!(o, "      LANEHEIGHT 0 0");
+            let _ = writeln!(o, "      ARM 0");
+            let _ = writeln!(o, "      DEFSHAPE 1 -1 -1");
+            for (p, m) in &self.points {
+                let v = value(m);
+                // No negative zero in the file.
+                let v = if v == 0.0 { 0.0 } else { v };
+                let _ = writeln!(o, "      PT {} {v} 1", secs(*p, rate));
+            }
+            let _ = writeln!(o, "    >");
+        }
+    }
+}
+
+/// A mix's linear volume: 0 when off, exactly 1 at 0 dB.
+fn mix_gain(m: &TrackMix) -> f64 {
+    if m.is_off() {
+        0.0
+    } else {
+        db_to_gain(m.level_db)
     }
 }
 

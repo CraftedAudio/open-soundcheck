@@ -1542,7 +1542,7 @@ impl Controller {
         };
         let n = sections.len();
         let d = self.settings.daw;
-        let daw = d.with_stems.then_some(d.format);
+        let daw = d.with_stems.then(|| d.options());
         self.exporter = Some(Exporter::spawn(folder, &session, sections, daw)?);
         self.export_progress = (0, 0);
         self.info(if n == 1 {
@@ -1571,7 +1571,8 @@ impl Controller {
     }
 
     /// Writes a DAW project for the whole recording in `Exports/`, in the
-    /// chosen format, on the export thread (FR-37). Audio is referenced,
+    /// chosen format, with the mix if Include the mix is ticked, on the
+    /// export thread (FR-37). Audio is referenced,
     /// never copied; no file is overwritten.
     pub fn export_daw_project(&mut self) -> AppResult<()> {
         if self.rec.is_some() {
@@ -1583,10 +1584,10 @@ impl Controller {
         let (Some(folder), Some(session)) = (self.folder.clone(), self.export_session()) else {
             return msg("Open a recording folder first.");
         };
-        let format = self.settings.daw.format;
-        self.exporter = Some(Exporter::spawn_project(folder, &session, format)?);
+        let options = self.settings.daw.options();
+        self.exporter = Some(Exporter::spawn_project(folder, &session, options)?);
         self.export_progress = (0, 0);
-        self.info(format!("Writing a {} project…", format.label()));
+        self.info(format!("Writing a {} project…", options.format.label()));
         Ok(())
     }
 

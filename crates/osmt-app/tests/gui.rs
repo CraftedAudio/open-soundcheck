@@ -624,9 +624,14 @@ fn selection_loop_and_export_through_the_controller() {
 
     // FR-37: a DAW project with the stems, in the chosen format (kept in
     // the settings), and one for the whole recording.
+    assert!(
+        ctl.daw_settings().include_mix,
+        "Include the mix: on by default"
+    );
     ctl.set_daw_settings(DawSettings {
         format: DawFormat::DawProject,
         with_stems: true,
+        include_mix: true,
     });
     ctl.export_selection("Song 2").unwrap();
     assert!(ctl.wait_export(Duration::from_secs(30)));
@@ -652,6 +657,21 @@ fn selection_loop_and_export_through_the_controller() {
         .messages()
         .iter()
         .any(|m| m.text.starts_with("DAW project written:")));
+
+    // FR-37, v0.6: the base mix, unless Include the mix is unticked.
+    ctl.set_mix_level(&[1], -6.0).unwrap();
+    let mut d = ctl.daw_settings();
+    for (include, want, file) in [(true, true, "rec 3.RPP"), (false, false, "rec 4.RPP")] {
+        d.include_mix = include;
+        ctl.set_daw_settings(d);
+        ctl.export_daw_project().unwrap();
+        assert!(ctl.wait_export(Duration::from_secs(30)));
+        let rpp = std::fs::read_to_string(rec.join("Exports").join(file)).unwrap();
+        assert_eq!(rpp.contains("VOLPAN 0.501187233627272"), want, "{rpp}");
+    }
+    assert!(!ctl.daw_settings().include_mix, "the last choice is kept");
+    d.include_mix = true;
+    ctl.set_daw_settings(d);
 
     // The export dialogs and the selection draw.
     let mut app = OsmtApp::new(ctl);

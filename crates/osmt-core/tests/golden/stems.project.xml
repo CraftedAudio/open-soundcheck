@@ -9,20 +9,20 @@
     <Track id="track1" name="Vocal &quot;Lead&quot;" contentType="audio" loaded="true" comment="Polarity inverted in Open Soundcheck MT">
       <Channel id="channel1" role="regular" audioChannels="1" destination="master" solo="false">
         <Mute id="mute1" value="false"/>
-        <Pan id="pan1" unit="normalized" min="0" max="1" value="0.5"/>
+        <Pan id="pan1" unit="normalized" min="0" max="1" value="0.625"/>
         <Volume id="volume1" unit="linear" min="0" max="2" value="1"/>
       </Channel>
     </Track>
     <Track id="track2" name="Kick In" contentType="audio" loaded="true">
       <Channel id="channel2" role="regular" audioChannels="1" destination="master" solo="false">
         <Mute id="mute2" value="false"/>
-        <Pan id="pan2" unit="normalized" min="0" max="1" value="0.5"/>
-        <Volume id="volume2" unit="linear" min="0" max="2" value="1"/>
+        <Pan id="pan2" unit="normalized" min="0" max="1" value="0.35"/>
+        <Volume id="volume2" unit="linear" min="0" max="2" value="0.5956621435290105"/>
       </Channel>
     </Track>
     <Track id="track3" name="Snare" contentType="audio" loaded="true" color="#ff8000">
       <Channel id="channel3" role="regular" audioChannels="1" destination="master" solo="false">
-        <Mute id="mute3" value="false"/>
+        <Mute id="mute3" value="true"/>
         <Pan id="pan3" unit="normalized" min="0" max="1" value="0.5"/>
         <Volume id="volume3" unit="linear" min="0" max="2" value="1"/>
       </Channel>

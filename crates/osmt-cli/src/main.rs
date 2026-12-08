@@ -222,6 +222,10 @@ enum Command {
         /// Write a DAW project (FR-37): reaper (.RPP) or dawproject.
         #[arg(long, value_parser = export::parse_daw)]
         daw: Option<osmt_core::DawFormat>,
+        /// Leave the mix out of the DAW project: every track at 0 dB,
+        /// centred, unmuted and not inverted, with no section-mix envelopes.
+        #[arg(long, requires = "daw")]
+        no_mix: bool,
     },
     /// Read input channel names and colors from a console (read-only: only
     /// queries are sent).
@@ -412,6 +416,7 @@ fn main() -> Result<()> {
             name,
             show,
             daw,
+            no_mix,
         } => export::export(export::ExportArgs {
             folder,
             show,
@@ -420,6 +425,7 @@ fn main() -> Result<()> {
             sections,
             name,
             daw,
+            no_mix,
         }),
         Command::ConsoleNames {
             kind,

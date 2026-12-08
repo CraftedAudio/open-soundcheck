@@ -1,0 +1,156 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Project version="1.0">
+  <Application name="Open Soundcheck MT" version="VERSION"/>
+  <Transport>
+    <Tempo id="tempo" name="Tempo" unit="bpm" min="20" max="999" value="128"/>
+    <TimeSignature id="timesig" numerator="4" denominator="4"/>
+  </Transport>
+  <Structure>
+    <Track id="track1" name="Vocal &quot;Lead&quot;" contentType="audio" loaded="true">
+      <Channel id="channel1" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute1" value="false"/>
+        <Pan id="pan1" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume1" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+    <Track id="track2" name="Kick In" contentType="audio" loaded="true">
+      <Channel id="channel2" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute2" value="false"/>
+        <Pan id="pan2" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume2" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+    <Track id="track3" name="Snare" contentType="audio" loaded="true" color="#ff8000">
+      <Channel id="channel3" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute3" value="false"/>
+        <Pan id="pan3" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume3" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+    <Track id="track4" name="Click" contentType="audio" loaded="true">
+      <Channel id="channel4" role="regular" audioChannels="1" destination="master" solo="false">
+        <Mute id="mute4" value="false"/>
+        <Pan id="pan4" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="volume4" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+    <Track id="mastertrack" name="Master" contentType="audio" loaded="true">
+      <Channel id="master" role="master" audioChannels="2" solo="false">
+        <Mute id="mastermute" value="false"/>
+        <Pan id="masterpan" unit="normalized" min="0" max="1" value="0.5"/>
+        <Volume id="mastervolume" unit="linear" min="0" max="2" value="1"/>
+      </Channel>
+    </Track>
+  </Structure>
+  <Arrangement id="arrangement">
+    <Lanes id="lanes" timeUnit="seconds">
+      <Lanes id="lanes1" track="track1">
+        <Clips id="clips1">
+          <Clip time="2" duration="1" playStart="0" contentTimeUnit="seconds" name="Vocal -Lead-_002.wav">
+            <Warps id="warps1_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio1_1" channels="1" sampleRate="48000" duration="1">
+                <File path="../Audio/T002/Vocal -Lead-_002.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="1" contentTime="1"/>
+            </Warps>
+          </Clip>
+          <Clip time="3" duration="0.5" playStart="0" contentTimeUnit="seconds" name="Vocal -Lead-_003.wav">
+            <Warps id="warps1_2" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio1_2" channels="1" sampleRate="48000" duration="0.5">
+                <File path="../Audio/T003/Vocal -Lead-_003.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="0.5" contentTime="0.5"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+      <Lanes id="lanes2" track="track2">
+        <Clips id="clips2">
+          <Clip time="0" duration="2" playStart="0" contentTimeUnit="seconds" name="Kick In_001.wav">
+            <Warps id="warps2_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio2_1" channels="1" sampleRate="48000" duration="2">
+                <File path="../Audio/T001/Kick In_001.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="2" contentTime="2"/>
+            </Warps>
+          </Clip>
+          <Clip time="2" duration="1" playStart="0" contentTimeUnit="seconds" name="Kick In_002.wav">
+            <Warps id="warps2_2" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio2_2" channels="1" sampleRate="48000" duration="1">
+                <File path="../Audio/T002/Kick In_002.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="1" contentTime="1"/>
+            </Warps>
+          </Clip>
+          <Clip time="3" duration="0.5" playStart="0" contentTimeUnit="seconds" name="Kick In_003.wav">
+            <Warps id="warps2_3" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio2_3" channels="1" sampleRate="48000" duration="0.5">
+                <File path="../Audio/T003/Kick In_003.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="0.5" contentTime="0.5"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+      <Lanes id="lanes3" track="track3">
+        <Clips id="clips3">
+          <Clip time="0" duration="2" playStart="0" contentTimeUnit="seconds" name="Snare_001.wav">
+            <Warps id="warps3_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio3_1" channels="1" sampleRate="48000" duration="2">
+                <File path="../Audio/T001/Snare_001.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="2" contentTime="2"/>
+            </Warps>
+          </Clip>
+          <Clip time="2" duration="1" playStart="0" contentTimeUnit="seconds" name="Snare_002.wav">
+            <Warps id="warps3_2" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio3_2" channels="1" sampleRate="48000" duration="1">
+                <File path="../Audio/T002/Snare_002.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="1" contentTime="1"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+      <Lanes id="lanes4" track="track4">
+        <Clips id="clips4">
+          <Clip time="2" duration="1" playStart="0" contentTimeUnit="seconds" name="Click_002.wav">
+            <Warps id="warps4_1" timeUnit="seconds" contentTimeUnit="seconds">
+              <Audio id="audio4_1" channels="1" sampleRate="48000" duration="1">
+                <File path="../Audio/T002/Click_002.wav" external="true"/>
+              </Audio>
+              <Warp time="0" contentTime="0"/>
+              <Warp time="1" contentTime="1"/>
+            </Warps>
+          </Clip>
+        </Clips>
+      </Lanes>
+    </Lanes>
+    <Markers id="markers" timeUnit="seconds">
+      <Marker time="0.25" name="Song 1"/>
+      <Marker time="2" name="Program 5"/>
+      <Marker time="2.5" name="Song 1 end"/>
+      <Marker time="2.625" name="Ballad"/>
+      <Marker time="3.002083333333333" name="Note &amp; &lt;x&gt;"/>
+    </Markers>
+    <TempoAutomation id="tempoautomation" timeUnit="seconds" unit="bpm">
+      <Target parameter="tempo"/>
+      <RealPoint time="0" value="128" interpolation="hold"/>
+      <RealPoint time="0.25" value="128" interpolation="hold"/>
+      <RealPoint time="2.625" value="72.5" interpolation="hold"/>
+    </TempoAutomation>
+    <TimeSignatureAutomation id="timesigautomation" timeUnit="seconds">
+      <Target parameter="timesig"/>
+      <TimeSignaturePoint time="0" numerator="4" denominator="4"/>
+      <TimeSignaturePoint time="0.25" numerator="4" denominator="4"/>
+      <TimeSignaturePoint time="2.625" numerator="6" denominator="8"/>
+    </TimeSignatureAutomation>
+  </Arrangement>
+</Project>

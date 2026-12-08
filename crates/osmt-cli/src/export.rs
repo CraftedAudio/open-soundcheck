@@ -2,13 +2,14 @@
 
 //! `osmt-cli export`: export a time range, a take, or every marker section
 //! of a recording folder to stems in `Exports/` (FR-16); with `--daw`, a DAW
-//! project for the whole recording or next to each set of stems (FR-37).
+//! project for the whole recording or next to each set of stems (FR-37),
+//! with the mix unless `--no-mix` (FR-38, FR-40).
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, Context, Result};
-use osmt_core::{DawFormat, ExportSection, RecordingFolder, ShowConfig};
+use osmt_core::{DawFormat, DawOptions, ExportSection, RecordingFolder, ShowConfig};
 use osmt_engine::{export_daw_project, export_sections};
 
 use crate::play::parse_range;
@@ -22,6 +23,8 @@ pub struct ExportArgs {
     pub sections: bool,
     pub name: Option<String>,
     pub daw: Option<DawFormat>,
+    /// `--no-mix`: tracks at unity, centred, no envelopes.
+    pub no_mix: bool,
 }
 
 /// `--daw reaper|dawproject`.
@@ -42,6 +45,10 @@ pub fn export(args: ExportArgs) -> Result<()> {
         session.show.sample_rate = rate;
     }
     let rate = f64::from(session.show.sample_rate);
+    let daw = args.daw.map(|format| DawOptions {
+        format,
+        mix: !args.no_mix,
+    });
     let sections = if args.sections {
         let s = session.marker_sections();
         if s.is_empty() {
@@ -65,9 +72,9 @@ pub fn export(args: ExportArgs) -> Result<()> {
             .clone()
             .or_else(|| session.take(t).and_then(|t| t.name.clone()));
         vec![ExportSection { name, start, end }]
-    } else if let Some(format) = args.daw {
+    } else if let Some(options) = daw {
         // A project for the whole recording only.
-        let path = export_daw_project(&folder, &session, format)?;
+        let path = export_daw_project(&folder, &session, options)?;
         println!("{}", path.display());
         return Ok(());
     } else {
@@ -80,7 +87,7 @@ pub fn export(args: ExportArgs) -> Result<()> {
         &folder,
         &session,
         &sections,
-        args.daw,
+        daw,
         &cancel,
         |done, total| {
             let pct = done * 100 / total.max(1);

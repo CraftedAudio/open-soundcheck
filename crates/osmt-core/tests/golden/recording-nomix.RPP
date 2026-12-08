@@ -1,0 +1,103 @@
+<REAPER_PROJECT 0.1 "6.0" 0
+  RIPPLE 0
+  SAMPLERATE 48000 0 0
+  TEMPO 128 4 4
+  MARKER 1 0.25 "Song 1" 0
+  MARKER 2 2 "Program 5" 0
+  MARKER 3 2.5 "Song 1 end" 0
+  MARKER 4 2.625 "Ballad" 0
+  MARKER 5 3.002083333333333 "Note & <x>" 0
+  MARKER 1 0.25 "Song 1" 1
+  MARKER 1 2.5 "" 1
+  <TEMPOENVEX
+    ACT 1 -1
+    PT 0 128 1 262148 0 1
+    PT 0.25 128 1 262148 0 1
+    PT 2.625 72.5 1 524294 0 1
+  >
+  <TRACK
+    NAME 'Vocal "Lead"'
+    VOLPAN 1 0 -1 -1 1
+    NCHAN 2
+    <ITEM
+      POSITION 2
+      LENGTH 1
+      NAME "Vocal -Lead-_002.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T002/Vocal -Lead-_002.wav"
+      >
+    >
+    <ITEM
+      POSITION 3
+      LENGTH 0.5
+      NAME "Vocal -Lead-_003.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T003/Vocal -Lead-_003.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME "Kick In"
+    VOLPAN 1 0 -1 -1 1
+    NCHAN 2
+    <ITEM
+      POSITION 0
+      LENGTH 2
+      NAME "Kick In_001.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T001/Kick In_001.wav"
+      >
+    >
+    <ITEM
+      POSITION 2
+      LENGTH 1
+      NAME "Kick In_002.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T002/Kick In_002.wav"
+      >
+    >
+    <ITEM
+      POSITION 3
+      LENGTH 0.5
+      NAME "Kick In_003.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T003/Kick In_003.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME "Snare"
+    PEAKCOL 16810239
+    VOLPAN 1 0 -1 -1 1
+    NCHAN 2
+    <ITEM
+      POSITION 0
+      LENGTH 2
+      NAME "Snare_001.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T001/Snare_001.wav"
+      >
+    >
+    <ITEM
+      POSITION 2
+      LENGTH 1
+      NAME "Snare_002.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T002/Snare_002.wav"
+      >
+    >
+  >
+  <TRACK
+    NAME "Click"
+    VOLPAN 1 0 -1 -1 1
+    NCHAN 2
+    <ITEM
+      POSITION 2
+      LENGTH 1
+      NAME "Click_002.wav"
+      <SOURCE WAVE
+        FILE "../Audio/T002/Click_002.wav"
+      >
+    >
+  >
+>
