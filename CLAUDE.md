@@ -243,7 +243,7 @@ See SPEC "Mixer and stereo mix", "Section mixes" and "Console connection". The "
 31. **Stereo mix output.** Mix rings, stereo-mix thread with master, limiter and drift/rate correction, second device stream, Options → Stereo mix, transport switch, `--stereo-out`.
 32. **Section mixes.** Song and marker snapshots, switch, copy on song start, playback gain schedule, edits to the current section, Save to song.
 33. **Console mix grab.** Fader, mute and pan reads for X32/M32, Wing and Yamaha, preview, Grab mix in mixer and setlist, `console-mix`.
-34. **DAW export with the mix.** Base mix in both formats, Reaper envelopes for section mixes.
+34. **DAW export with the mix.** Base mix in both formats, Reaper envelopes for section mixes, Include the mix checkbox (default on) and `--no-mix`.
 35. **Release v0.6.** Version 0.6.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
