@@ -308,6 +308,8 @@ pub enum MarkerEdit {
     Delete,
     /// Set or clear the section tempo.
     Tempo(Option<MarkerTempo>),
+    /// Set or clear the section mix (FR-40); `session.json` only.
+    Mix(Option<osmt_core::MixSnapshot>),
 }
 
 /// An input stream plus its disk writer thread, and optionally the
@@ -619,8 +621,8 @@ impl Recorder {
         Ok(())
     }
 
-    /// Renames, deletes or sets the tempo of a marker already placed in the
-    /// current recording (FR-10, FR-30). The disk writer owns the session
+    /// Renames, deletes or sets the tempo or section mix of a marker
+    /// already placed in the current recording (FR-10, FR-30, FR-40). The disk writer owns the session
     /// while recording, so the edit goes through it: a marker in the take
     /// being recorded also changes in its WAV cue lists (main and backup)
     /// when the take closes; one in a closed take changes in `session.json`
@@ -2195,6 +2197,10 @@ impl Writer {
                     MarkerTempo::new(s.bpm?, s.time_signature())
                 })
                 .flatten();
+            // And its section mix (FR-40).
+            let mix = (kind == Some(MarkerKind::SongStart))
+                .then(|| rec.session.show.setlist.as_ref()?.song(song?)?.mix.clone())
+                .flatten();
             let Ok(id) = rec.session.add_marker_with(NewMarker {
                 take,
                 position_samples: pos,
@@ -2204,6 +2210,7 @@ impl Writer {
                 song,
                 tempo,
                 via: m.via,
+                mix,
             }) else {
                 continue;
             };
@@ -2256,6 +2263,12 @@ impl Writer {
             }
             MarkerEdit::Tempo(t) => {
                 if !rec.session.set_marker_tempo(id, t) {
+                    return;
+                }
+                None
+            }
+            MarkerEdit::Mix(mix) => {
+                if !rec.session.set_marker_mix(id, mix) {
                     return;
                 }
                 None

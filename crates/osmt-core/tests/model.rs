@@ -837,6 +837,7 @@ fn segments_are_placed_from_runs_and_song_starts() {
         song: Some(song),
         tempo: None,
         via: None,
+        mix: None,
     })
     .unwrap();
     let p: Vec<_> = s
@@ -1245,6 +1246,7 @@ fn marker_tempos_round_trip_are_repaired_and_start_sections() {
             song: Some(1),
             tempo: MarkerTempo::new(128.0, [4, 4]),
             via: None,
+            mix: None,
         })
         .unwrap();
     let bridge = s.add_marker(1, 600, "Bridge").unwrap();
@@ -1382,6 +1384,7 @@ fn midi_markers_keep_a_known_source_and_an_optional_via() {
             song: None,
             tempo: None,
             via,
+            mix: None,
         })
         .unwrap();
     }
@@ -1395,4 +1398,246 @@ fn midi_markers_keep_a_known_source_and_an_optional_via() {
     let loaded = Session::from_json(&future).unwrap();
     assert_eq!(loaded.markers[0].via, None);
     assert_eq!(loaded.markers[0].name, "Program 5");
+}
+
+// ---------------------------------------------------------- v0.6 sections
+
+fn entry(track_id: u32, level_db: f64, pan: f64) -> MixEntry {
+    MixEntry {
+        track_id,
+        mix: TrackMix {
+            level_db,
+            pan,
+            ..TrackMix::default()
+        },
+    }
+}
+
+#[test]
+fn section_mixes_have_the_spec_json_form_and_round_trip() {
+    let mut show = ShowConfig::new("T", 2).unwrap();
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert!(v.get("section_mixes").is_none(), "omitted while off");
+    show.section_mixes = true;
+    let mut l = Setlist::default();
+    let a = l.add("Opener");
+    l.add("Ballad");
+    l.songs[0].mix = Some(MixSnapshot(vec![entry(1, -6.0, -0.3)]));
+    show.setlist = Some(l);
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(v["section_mixes"], json!(true));
+    // FR-40: `{ "track_id", "level_db", "pan", "mute", "invert" }`, each
+    // value field omitted at its default.
+    assert_eq!(
+        v["setlist"]["songs"][0]["mix"],
+        json!([{ "track_id": 1, "level_db": -6.0, "pan": -0.3 }])
+    );
+    assert!(v["setlist"]["songs"][1].get("mix").is_none());
+    let back = ShowConfig::from_json(&show.to_json().unwrap()).unwrap();
+    assert_eq!(back, show);
+    assert_eq!(
+        back.setlist.as_ref().unwrap().song(a).unwrap().mix,
+        show.setlist.as_ref().unwrap().songs[0].mix
+    );
+
+    // The SPEC's full form loads too; a hand-edited one is repaired.
+    let mut v = v;
+    v["setlist"]["songs"][1]["mix"] = json!([
+        { "track_id": 1, "level_db": -6.0, "pan": -0.3, "mute": false, "invert": false },
+        { "track_id": 2, "level_db": 40.0, "pan": -7, "mute": true, "invert": true },
+        { "track_id": 2, "level_db": 0.0 },
+        { "track_id": 9, "level_db": -1.0 }
+    ]);
+    let s = ShowConfig::from_json(&v.to_string()).unwrap();
+    let m = s.setlist.unwrap().songs[1].mix.clone().unwrap();
+    assert_eq!(m.0.len(), 3, "the repeated track 2 keeps its first entry");
+    assert_eq!(m.get(1).unwrap(), entry(1, -6.0, -0.3).mix);
+    let t2 = m.get(2).unwrap();
+    assert_eq!(
+        (t2.level_db, t2.pan, t2.mute, t2.invert),
+        (MAX_MIX_DB, -1.0, true, true)
+    );
+    assert!(
+        m.get(9).is_some(),
+        "entries of tracks that no longer exist are kept"
+    );
+
+    // Markers: in session.json only, omitted without a snapshot.
+    let mut sess = Session::new(show.clone(), None);
+    sess.takes = vec![take(1, 0, 1000)];
+    let id = sess.add_marker(1, 10, "Opener").unwrap();
+    let v: Value = serde_json::from_str(&sess.to_json().unwrap()).unwrap();
+    assert!(v["markers"][0].get("mix").is_none());
+    assert!(sess.set_marker_mix(id, Some(MixSnapshot(vec![entry(2, -200.0, 0.333)]))));
+    assert!(!sess.set_marker_mix(99, None));
+    let v: Value = serde_json::from_str(&sess.to_json().unwrap()).unwrap();
+    assert_eq!(
+        v["markers"][0]["mix"],
+        json!([{ "track_id": 2, "level_db": MIX_OFF_DB, "pan": 0.33 }])
+    );
+    assert_eq!(Session::from_json(&sess.to_json().unwrap()).unwrap(), sess);
+}
+
+fn take(id: u32, start: u64, len: u64) -> Take {
+    Take {
+        id,
+        name: None,
+        started_at: "2026-12-07T20:00:00Z".into(),
+        start_sample: start,
+        length_samples: len,
+        folder: format!("Audio/T{id:03}"),
+        spliced: id > 1,
+        pre_roll_samples: 0,
+        files: Vec::new(),
+    }
+}
+
+#[test]
+fn sections_inherit_the_mix_before_and_build_a_gain_schedule() {
+    let mut show = ShowConfig::new("T", 3).unwrap();
+    show.set_mix_level(&[1, 2, 3], -6.0).unwrap();
+    let mut s = Session::new(show.clone(), None);
+    s.takes = vec![take(1, 0, 1000), take(2, 1000, 1000)];
+    let a = s.add_marker(1, 100, "A").unwrap();
+    let b = s.add_marker(1, 500, "B").unwrap();
+    let c = s.add_marker(2, 200, "C").unwrap(); // after the splice: 1200
+    let snap_a = MixSnapshot(vec![entry(1, 0.0, -1.0)]);
+    let snap_c = MixSnapshot(vec![entry(2, 3.0, 1.0)]);
+    s.set_marker_mix(a, Some(snap_a.clone()));
+    s.set_marker_mix(c, Some(snap_c.clone()));
+
+    // Before the first: the base mix. B has none: it continues A's.
+    assert_eq!(s.mix_in_effect(99), None);
+    assert_eq!(s.mix_in_effect(100), Some(&snap_a));
+    assert_eq!(s.mix_marker_at(700).unwrap().id, a);
+    assert_eq!(s.section_at(700).unwrap().id, b);
+    assert_eq!(s.mix_in_effect(1199), Some(&snap_a));
+    assert_eq!(s.mix_in_effect(1200), Some(&snap_c));
+    // A track a snapshot does not list uses its base mix.
+    let t2 = show.track(2).unwrap();
+    assert_eq!(snap_a.mix_for(t2).level_db, -6.0);
+
+    // Sections at their timeline positions, across the splice; at one
+    // position the higher ID wins.
+    let d = s.add_marker(2, 200, "D").unwrap();
+    let snap_d = MixSnapshot(vec![entry(3, -1.0, 0.0)]);
+    s.set_marker_mix(d, Some(snap_d.clone()));
+    let secs = s.mix_sections();
+    assert_eq!(secs, vec![(100, &snap_a), (1200, &snap_d)]);
+    assert_eq!(s.mix_in_effect(1200), Some(&snap_d));
+
+    // The schedule: listening gains per section, the lane mute included.
+    show.set_muted(1, true).unwrap();
+    let g = GainSchedule::of_session(&s, &show);
+    assert_eq!(g.base, listen_gains(&show));
+    assert_eq!(g.base[0], (1, 0.0, 0.0), "muted lane");
+    assert_eq!(g.sections.len(), 2);
+    assert_eq!(g.sections[0].0, 100);
+    assert_eq!(g.sections[0].1, listen_gains_in(&show, Some(&snap_a)));
+    let (l, r) = TrackMix {
+        level_db: -1.0,
+        ..TrackMix::default()
+    }
+    .gains();
+    assert_eq!(g.sections[1].1[2], (3, l, r));
+}
+
+#[test]
+fn a_section_edit_starts_from_the_mix_in_effect() {
+    let mut show = ShowConfig::new("T", 3).unwrap();
+    show.set_pan(&[3], 0.5).unwrap();
+    let inherited = MixSnapshot(vec![entry(1, -3.0, 0.0), entry(7, -9.0, 0.0)]);
+    // A section without a snapshot copies the one in effect, filled in
+    // with the base mix of every track, before the change.
+    let full = inherited.filled(&show);
+    assert_eq!(full.0.len(), 4);
+    assert_eq!(full.get(3).unwrap().pan, 0.5);
+    assert_eq!(full.get(7).unwrap().level_db, -9.0, "kept");
+    let edited = full.edited(&show, &[1, 2], MixEdit::Move(-2.0));
+    assert_eq!(edited.get(1).unwrap().level_db, -5.0);
+    assert_eq!(edited.get(2).unwrap().level_db, -2.0);
+    // An edit to a track a snapshot does not list starts from its base.
+    let e = inherited.edited(&show, &[3, 99], MixEdit::Mute(true));
+    assert_eq!(
+        e.get(3).unwrap(),
+        TrackMix {
+            pan: 0.5,
+            mute: true,
+            ..TrackMix::default()
+        }
+    );
+    assert_eq!(e.get(99), None, "unknown tracks are ignored");
+    let mut m = TrackMix::default();
+    MixEdit::Level(f64::NAN).apply(&mut m);
+    MixEdit::Move(f64::INFINITY).apply(&mut m);
+    MixEdit::Pan(2.0).apply(&mut m);
+    MixEdit::Invert(true).apply(&mut m);
+    assert_eq!(
+        m,
+        TrackMix {
+            pan: 1.0,
+            invert: true,
+            ..TrackMix::default()
+        }
+    );
+    // The base mix edit on the show, all or nothing.
+    show.edit_mix(&[1, 2], MixEdit::Level(-4.0)).unwrap();
+    assert!(show.edit_mix(&[1, 9], MixEdit::Level(0.0)).is_err());
+    assert_eq!(show.track(1).unwrap().mix.level_db, -4.0);
+    assert_eq!(MixSnapshot::of_show(&show).get(2).unwrap().level_db, -4.0);
+}
+
+/// What 0.5.0 reads from a marker and a song (no `deny_unknown_fields`):
+/// a v0.6 session with section mixes loads there, `mix` ignored.
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct V05Marker {
+    id: u32,
+    take: u32,
+    position_samples: u64,
+    name: String,
+    #[serde(default)]
+    bpm: Option<f64>,
+}
+
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct V05Song {
+    id: u32,
+    name: String,
+}
+
+#[derive(serde::Deserialize)]
+struct V05Setlist {
+    songs: Vec<V05Song>,
+}
+
+#[derive(serde::Deserialize)]
+struct V05SessionShow {
+    setlist: Option<V05Setlist>,
+}
+
+#[derive(serde::Deserialize)]
+struct V05Session {
+    version: u32,
+    show: V05SessionShow,
+    markers: Vec<V05Marker>,
+}
+
+#[test]
+fn v06_sessions_with_section_mixes_load_in_v05() {
+    let mut show = ShowConfig::new("T", 2).unwrap();
+    show.section_mixes = true;
+    let mut l = Setlist::default();
+    l.add("Opener");
+    l.songs[0].mix = Some(MixSnapshot(vec![entry(1, -6.0, 0.2)]));
+    show.setlist = Some(l);
+    let mut s = Session::new(show, None);
+    s.takes = vec![take(1, 0, 1000)];
+    let id = s.add_marker(1, 10, "Opener").unwrap();
+    s.set_marker_mix(id, Some(MixSnapshot(vec![entry(2, 1.0, -0.5)])));
+    let old: V05Session = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+    assert_eq!(old.version, 2, "still format version 2");
+    assert_eq!(old.markers.len(), 1);
+    assert_eq!(old.show.setlist.unwrap().songs.len(), 1);
 }

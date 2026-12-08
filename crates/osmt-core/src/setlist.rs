@@ -46,6 +46,10 @@ pub struct Song {
     /// Whether an auto-marker may start this song's tied segments (FR-31).
     #[serde(default, skip_serializing_if = "is_false")]
     pub auto_start: bool,
+    /// The song's section mix (FR-40, v0.6), copied to its song start
+    /// marker when it is placed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<crate::MixSnapshot>,
 }
 
 // BPM values are kept finite by `repair`.
@@ -96,6 +100,7 @@ impl Setlist {
             bpm: None,
             time_sig: None,
             auto_start: false,
+            mix: None,
         });
         id
     }
@@ -158,6 +163,9 @@ impl Setlist {
             s.target_s = s.target_s.map(|t| t.min(MAX_SECONDS));
             s.bpm = s.bpm.filter(|b| valid_bpm(*b));
             s.time_sig = s.time_sig.filter(|&[n, d]| valid_time_sig(n, d));
+            if let Some(m) = &mut s.mix {
+                m.repair();
+            }
         }
     }
 }

@@ -78,6 +78,7 @@ fn marker(
         song,
         tempo: tempo.and_then(|(b, t)| MarkerTempo::new(b, t)),
         via: None,
+        mix: None,
     })
     .unwrap();
 }

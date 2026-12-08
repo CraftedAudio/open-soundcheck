@@ -97,15 +97,178 @@ impl StereoMix {
 /// FR-39): its mix while the lane M/S let it sound (muted, or not soloed
 /// while another track is, gives silence).
 pub fn listen_gains(show: &crate::ShowConfig) -> Vec<(u32, f32, f32)> {
+    listen_gains_in(show, None)
+}
+
+/// [`listen_gains`] with the mix of a section (FR-40): each track's entry
+/// in `snapshot`, else its base mix.
+pub fn listen_gains_in(
+    show: &crate::ShowConfig,
+    snapshot: Option<&MixSnapshot>,
+) -> Vec<(u32, f32, f32)> {
     let solo = show.tracks().iter().any(|t| t.solo);
     show.tracks()
         .iter()
         .map(|t| {
             let sounds = !t.muted && (!solo || t.solo);
-            let (l, r) = if sounds { t.mix.gains() } else { (0.0, 0.0) };
+            let mix = snapshot.map_or(t.mix, |s| s.mix_for(t));
+            let (l, r) = if sounds { mix.gains() } else { (0.0, 0.0) };
             (t.id, l, r)
         })
         .collect()
+}
+
+/// One track's mix in a snapshot (FR-40): `track_id` plus the fields of
+/// [`TrackMix`], each omitted at its default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixEntry {
+    /// The track.
+    pub track_id: u32,
+    /// Its mix.
+    #[serde(flatten)]
+    pub mix: TrackMix,
+}
+
+/// A section mix (FR-40): mix level, pan, mute and polarity for the tracks
+/// it lists, on a setlist song or a marker. A track not listed uses its
+/// base mix; entries for tracks that no longer exist are ignored and kept.
+/// Send levels are never part of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MixSnapshot(pub Vec<MixEntry>);
+
+impl MixSnapshot {
+    /// The base mix of every track of `show`.
+    pub fn of_show(show: &crate::ShowConfig) -> Self {
+        MixSnapshot(
+            show.tracks()
+                .iter()
+                .map(|t| MixEntry {
+                    track_id: t.id,
+                    mix: t.mix,
+                })
+                .collect(),
+        )
+    }
+
+    /// The entry for `track_id`, if listed.
+    pub fn get(&self, track_id: u32) -> Option<TrackMix> {
+        self.0
+            .iter()
+            .find(|e| e.track_id == track_id)
+            .map(|e| e.mix)
+    }
+
+    /// The mix of `track` in this section: its entry, else its base mix.
+    pub fn mix_for(&self, track: &crate::Track) -> TrackMix {
+        self.get(track.id).unwrap_or(track.mix)
+    }
+
+    /// Sets (or adds) the entry for `track_id`.
+    pub fn set(&mut self, track_id: u32, mix: TrackMix) {
+        match self.0.iter_mut().find(|e| e.track_id == track_id) {
+            Some(e) => e.mix = mix,
+            None => self.0.push(MixEntry { track_id, mix }),
+        }
+    }
+
+    /// Clamps and rounds every level and pan; a repeated track keeps its
+    /// first entry.
+    pub fn repair(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.0.retain(|e| seen.insert(e.track_id));
+        for e in &mut self.0 {
+            e.mix.repair();
+        }
+    }
+
+    /// The snapshot with `edit` applied to the listed tracks of `show`,
+    /// starting from this snapshot's mix of each (its entry, else the base
+    /// mix). Other entries, also of tracks that no longer exist, are kept.
+    pub fn edited(&self, show: &crate::ShowConfig, ids: &[u32], edit: MixEdit) -> Self {
+        let mut out = self.clone();
+        for t in show.tracks().iter().filter(|t| ids.contains(&t.id)) {
+            let mut m = self.mix_for(t);
+            edit.apply(&mut m);
+            out.set(t.id, m);
+        }
+        out
+    }
+
+    /// A full copy of this mix in effect (FR-40: a section without a
+    /// snapshot gets one before its first change): an entry for every
+    /// track of `show` (its entry, else its base mix), plus the entries
+    /// kept for tracks that no longer exist.
+    pub fn filled(&self, show: &crate::ShowConfig) -> Self {
+        let mut out = self.clone();
+        for t in show.tracks() {
+            if out.get(t.id).is_none() {
+                out.set(t.id, t.mix);
+            }
+        }
+        out
+    }
+}
+
+/// A change to the mix of some tracks (FR-38, FR-40).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MixEdit {
+    /// Set the level (dB).
+    Level(f64),
+    /// Move the level by this many dB (a group fader move).
+    Move(f64),
+    /// Set the pan (−1 to 1).
+    Pan(f64),
+    /// Set the mix mute.
+    Mute(bool),
+    /// Set the mix polarity.
+    Invert(bool),
+}
+
+impl MixEdit {
+    /// Applies the change, keeping values in range.
+    pub fn apply(self, m: &mut TrackMix) {
+        match self {
+            MixEdit::Level(db) => m.level_db = clean_mix_level(db),
+            MixEdit::Move(d) => {
+                if d.is_finite() {
+                    m.level_db = clean_mix_level(m.level_db + d);
+                }
+            }
+            MixEdit::Pan(p) => m.pan = clean_pan(p),
+            MixEdit::Mute(b) => m.mute = b,
+            MixEdit::Invert(b) => m.invert = b,
+        }
+    }
+}
+
+/// Each track's `(id, left, right)` stereo-mix gains.
+pub type TrackGains = Vec<(u32, f32, f32)>;
+
+/// Stereo-mix gains that change at timeline positions, for playback with
+/// section mixes (FR-40): `(track_id, left, right)` lists, the base mix
+/// before the first section and each section's from its start sample.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GainSchedule {
+    /// Gains before the first section.
+    pub base: TrackGains,
+    /// Section starts (timeline samples, ascending) and their gains.
+    pub sections: Vec<(u64, TrackGains)>,
+}
+
+impl GainSchedule {
+    /// The gain schedule of `session`'s markers with snapshots, with the
+    /// base mix, lane mutes and solos of `show` (FR-40).
+    pub fn of_session(session: &crate::Session, show: &crate::ShowConfig) -> Self {
+        GainSchedule {
+            base: listen_gains(show),
+            sections: session
+                .mix_sections()
+                .into_iter()
+                .map(|(pos, snap)| (pos, listen_gains_in(show, Some(snap))))
+                .collect(),
+        }
+    }
 }
 
 /// A mix level clamped to [`MIX_OFF_DB`]..=[`MAX_MIX_DB`] and rounded to

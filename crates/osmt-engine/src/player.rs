@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crossbeam_channel::{unbounded, Receiver, Sender, TryRecvError};
-use osmt_core::{Placement, RecordingFolder, Session};
+use osmt_core::{GainSchedule, Placement, RecordingFolder, Session};
 use osmt_wav::WavReader;
 
 use crate::device::Device;
@@ -34,6 +34,7 @@ use crate::output::{
     PlaybackProducer, PlaybackShared, Segment,
 };
 use crate::playout::PlaySources;
+use crate::section_mix::{Schedule, ScheduleTx, SlotGains, RAMP_SECONDS};
 use crate::stereo::{MixBus, MixTap, TapGains};
 
 /// Default playback ring length in seconds.
@@ -118,6 +119,8 @@ pub struct Player {
     recording_folder: PathBuf,
     /// The routes' gains into the stereo mix (FR-39).
     mix_gains: Option<Arc<TapGains>>,
+    /// Section-mix gains by position (FR-40).
+    mix_schedule: Option<ScheduleTx>,
 }
 
 impl std::fmt::Debug for Player {
@@ -201,8 +204,9 @@ impl Player {
         let prefill =
             ((f64::from(rate) * options.prefill_seconds.max(0.0)) as usize).min(ring_frames);
         let (producer, consumer) = playback_ring(tracks, ring_frames);
-        let tap = bus.map(|b| b.tap(tracks, rate));
+        let mut tap = bus.map(|b| b.tap(tracks, rate));
         let mix_gains = tap.as_ref().map(MixTap::gains);
+        let mix_schedule = tap.as_mut().map(MixTap::schedule_link);
         let processor = OutputProcessor::new(
             shared.clone(),
             consumer,
@@ -296,6 +300,7 @@ impl Player {
             loop_range: None,
             recording_folder: folder.root().to_path_buf(),
             mix_gains,
+            mix_schedule,
         };
         player.update_gains();
         Ok(player)
@@ -461,6 +466,46 @@ impl Player {
             g.set(i, l, r);
         }
         Ok(())
+    }
+
+    /// Sets the stereo-mix gains by timeline position (FR-40: section
+    /// mixes), or with `None` goes back to the gains of
+    /// [`set_mix_gain`](Self::set_mix_gain). The mix switches at each
+    /// section's exact start sample with a ramp of
+    /// [`SECTION_RAMP_SECONDS`](crate::SECTION_RAMP_SECONDS), through seeks,
+    /// loops and splices; a new schedule takes over within one buffer,
+    /// ramped. Tracks that do not play are ignored. Built here, off the
+    /// audio thread.
+    pub fn set_mix_schedule(&mut self, schedule: Option<&GainSchedule>) {
+        let slots = self.routes.len();
+        let ramp = (f64::from(self.output.sample_rate) * RAMP_SECONDS).round() as u64;
+        let slot_of = |list: &[(u32, f32, f32)]| -> SlotGains {
+            list.iter()
+                .filter_map(|&(id, l, r)| {
+                    let i = self.routes.iter().position(|x| x.track_id == id)?;
+                    Some((i, l, r))
+                })
+                .collect()
+        };
+        let s = match schedule {
+            Some(g) => {
+                let sections: Vec<(u64, SlotGains)> =
+                    g.sections.iter().map(|(p, l)| (*p, slot_of(l))).collect();
+                Schedule::build(&slot_of(&g.base), &sections, slots, ramp)
+            }
+            None => Box::default(),
+        };
+        if let Some(tx) = &mut self.mix_schedule {
+            tx.send(s);
+        }
+    }
+
+    /// Frees schedules the callback is done with and sends one still
+    /// waiting for room (call now and then, e.g. from the UI tick).
+    pub fn flush_mix_schedule(&mut self) {
+        if let Some(tx) = &mut self.mix_schedule {
+            tx.flush();
+        }
     }
 
     /// Whether the device outputs play (FR-39: off while the stereo mix

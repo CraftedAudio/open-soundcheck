@@ -340,10 +340,17 @@ impl OutputProcessor {
                 .segments
                 .peek()
                 .map_or(usize::MAX, |s| (s.ring_frame - self.consumed) as usize);
-            let k = (n - i).min(avail).min(until_seg);
+            // Section mixes switch at an exact position (FR-40).
+            let until_gain = tap
+                .as_deref()
+                .map_or(usize::MAX, |t| t.piece_len(self.position));
+            let k = (n - i).min(avail).min(until_seg).min(until_gain);
             let Ok(chunk) = self.ring.audio.read_chunk(k * tracks) else {
                 break;
             };
+            if let Some(tp) = tap.as_mut() {
+                tp.set_piece(i, k, self.position);
+            }
             let (a, b) = chunk.as_slices();
             for t in 0..tracks {
                 let target = f32::from_bits(self.shared.gains[t].load(Ordering::Relaxed));

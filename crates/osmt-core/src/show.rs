@@ -201,6 +201,10 @@ pub struct ShowConfig {
     /// The stereo mix's master level (FR-38, v0.6); omitted at 0 dB.
     #[serde(default, skip_serializing_if = "StereoMix::is_default")]
     stereo_mix: StereoMix,
+    /// Section mixes switched on (FR-40, v0.6): the snapshots of setlist
+    /// songs and markers apply; off, the base mix applies everywhere.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub section_mixes: bool,
 }
 
 // The pre-roll is kept finite by `set_pre_roll` and `validate`; tracks are Eq.
@@ -259,6 +263,7 @@ impl ShowConfig {
             play_offset_ms: 0,
             pre_roll_s: None,
             stereo_mix: StereoMix::default(),
+            section_mixes: false,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -469,6 +474,12 @@ impl ShowConfig {
     /// only). Nothing changes if any ID is unknown.
     pub fn set_mix_invert(&mut self, ids: &[u32], invert: bool) -> Result<()> {
         self.edit_tracks(ids, |t| t.mix.invert = invert)
+    }
+
+    /// Applies a mix change to the base mix of every listed track (FR-38).
+    /// Nothing changes if any ID is unknown.
+    pub fn edit_mix(&mut self, ids: &[u32], edit: crate::MixEdit) -> Result<()> {
+        self.edit_tracks(ids, |t| edit.apply(&mut t.mix))
     }
 
     /// The stereo mix's settings (FR-38): the master level.

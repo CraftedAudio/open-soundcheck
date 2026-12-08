@@ -39,6 +39,7 @@ use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::meters::Meters;
 use crate::output::{open_output, output_format, OutputConfig, OutputStream, Render};
+use crate::section_mix::{self, ScheduleRx, ScheduleTx};
 
 /// Frames a tap mixes per step (the callbacks' mixing block).
 pub(crate) const TAP_FRAMES: usize = 1024;
@@ -173,6 +174,9 @@ impl MixBus {
             buf: vec![0.0; 2 * TAP_FRAMES].into_boxed_slice(),
             n: 0,
             on: false,
+            schedule: None,
+            smooth: false,
+            pieces: false,
         }
     }
 
@@ -228,12 +232,14 @@ impl TapGains {
     }
 }
 
+/// A slot's gains over part of a step: `l + dl × (f − f0)` at frame `f`.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ramp {
     l: f32,
     dl: f32,
     r: f32,
     dr: f32,
+    f0: usize,
     live: bool,
 }
 
@@ -249,9 +255,93 @@ pub(crate) struct MixTap {
     buf: Box<[f32]>,
     n: usize,
     on: bool,
+    /// Section-mix gains by timeline position (FR-40), playback only.
+    schedule: Option<ScheduleRx>,
+    /// The next piece ramps from the last gains (a new schedule while
+    /// playing, or fading in after a pause).
+    smooth: bool,
+    /// A piece was set in this step.
+    pieces: bool,
 }
 
 impl MixTap {
+    /// Connects a section-mix schedule (FR-40) and returns the control
+    /// side's end. While a schedule is set, the gains come from it and the
+    /// caller passes every stretch of frames to
+    /// [`set_piece`](Self::set_piece).
+    pub(crate) fn schedule_link(&mut self) -> ScheduleTx {
+        let (tx, rx) = section_mix::link();
+        self.schedule = Some(rx);
+        tx
+    }
+
+    /// Whether gains come from a schedule.
+    #[inline]
+    fn scheduled(&self) -> bool {
+        self.schedule
+            .as_ref()
+            .is_some_and(|s| s.current().is_active())
+    }
+
+    /// Frames from timeline position `pos` that one call of
+    /// [`set_piece`](Self::set_piece) can cover (`usize::MAX` without a
+    /// schedule).
+    #[inline]
+    pub(crate) fn piece_len(&self, pos: u64) -> usize {
+        match &self.schedule {
+            Some(s) if s.current().is_active() => {
+                usize::try_from(s.current().piece(pos)).unwrap_or(usize::MAX)
+            }
+            _ => usize::MAX,
+        }
+    }
+
+    /// Sets the gains of frames `f0..f0 + k` of the step, which play
+    /// timeline positions `pos..pos + k` (k ≤ [`piece_len`](Self::piece_len)),
+    /// from the schedule. Does nothing without one.
+    #[inline]
+    pub(crate) fn set_piece(&mut self, f0: usize, k: usize, pos: u64) {
+        if !self.on || k == 0 {
+            return;
+        }
+        let Some(rx) = &self.schedule else { return };
+        let s = rx.current();
+        if !s.is_active() {
+            return;
+        }
+        let end = (k - 1) as f32;
+        for (slot, (ramp, last)) in self.ramps.iter_mut().zip(self.last.iter_mut()).enumerate() {
+            let (l, r, dl, dr) = s.at(slot, pos);
+            let (l1, r1) = (l + dl * end, r + dr * end);
+            *ramp = if self.smooth {
+                // From the last gains to where the schedule is at the end.
+                let kf = k as f32;
+                let (sl, sr) = ((l1 - last.0) / kf, (r1 - last.1) / kf);
+                Ramp {
+                    l: last.0 + sl,
+                    dl: sl,
+                    r: last.1 + sr,
+                    dr: sr,
+                    f0,
+                    live: true,
+                }
+            } else {
+                Ramp {
+                    l,
+                    dl,
+                    r,
+                    dr,
+                    f0,
+                    live: true,
+                }
+            };
+            ramp.live = ramp.l != 0.0 || ramp.r != 0.0 || l1 != 0.0 || r1 != 0.0;
+            *last = (l1, r1);
+        }
+        self.smooth = false;
+        self.pieces = true;
+    }
+
     /// The gains the control side sets.
     pub(crate) fn gains(&self) -> Arc<TapGains> {
         self.gains.clone()
@@ -266,6 +356,7 @@ impl MixTap {
         if !on {
             if self.on {
                 self.last.fill((0.0, 0.0));
+                self.smooth = true;
             }
             self.on = false;
             return false;
@@ -273,14 +364,31 @@ impl MixTap {
         self.on = true;
         self.n = n;
         self.buf[..2 * n].fill(0.0);
+        let sounded = std::mem::replace(&mut self.pieces, false);
+        if let Some(s) = &mut self.schedule {
+            // A new schedule while playing is ramped to; one set while
+            // nothing played starts exactly.
+            if s.update() && sounded {
+                self.smooth = true;
+            }
+        }
+        if self.scheduled() {
+            // Gains are set per piece by `set_piece`.
+            for r in self.ramps.iter_mut() {
+                r.live = false;
+            }
+            return true;
+        }
         let k = n as f32;
         for (slot, (ramp, last)) in self.ramps.iter_mut().zip(self.last.iter_mut()).enumerate() {
             let (l, r) = self.gains.get(slot);
+            let (dl, dr) = ((l - last.0) / k, (r - last.1) / k);
             *ramp = Ramp {
-                l: last.0,
-                dl: (l - last.0) / k,
-                r: last.1,
-                dr: (r - last.1) / k,
+                l: last.0 + dl,
+                dl,
+                r: last.1 + dr,
+                dr,
+                f0: 0,
                 live: l != 0.0 || r != 0.0 || last.0 != 0.0 || last.1 != 0.0,
             };
             *last = (l, r);
@@ -303,9 +411,9 @@ impl MixTap {
         if !r.live || f >= self.n {
             return;
         }
-        let k = (f + 1) as f32;
-        self.buf[2 * f] += s * (r.l + r.dl * k);
-        self.buf[2 * f + 1] += s * (r.r + r.dr * k);
+        let x = f.saturating_sub(r.f0) as f32;
+        self.buf[2 * f] += s * (r.l + r.dl * x);
+        self.buf[2 * f + 1] += s * (r.r + r.dr * x);
     }
 
     /// Ends the step: pushes its frames, or drops and counts them when the
@@ -325,6 +433,29 @@ impl MixTap {
         if let Ok(chunk) = self.ring.write_chunk_uninit(len) {
             chunk.fill_from_iter(self.buf[..len].iter().copied());
         }
+    }
+}
+
+#[cfg(test)]
+impl MixBus {
+    /// Switches the taps on (tests without an engine).
+    pub(crate) fn enable_for_test(&self) {
+        self.set_enabled(true);
+    }
+
+    /// Everything in tap `i`'s ring.
+    pub(crate) fn drain_for_test(&self, i: usize) -> Vec<f32> {
+        let mut s = lock(&self.inner.sources);
+        let ring = &mut s[i].ring;
+        let n = ring.slots();
+        let mut v = Vec::with_capacity(n);
+        if let Ok(c) = ring.read_chunk(n) {
+            let (a, b) = c.as_slices();
+            v.extend_from_slice(a);
+            v.extend_from_slice(b);
+            c.commit_all();
+        }
+        v
     }
 }
 

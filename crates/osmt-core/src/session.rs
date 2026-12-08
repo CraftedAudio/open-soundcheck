@@ -102,6 +102,11 @@ pub struct Marker {
         deserialize_with = "lenient_via"
     )]
     pub via: Option<MarkerVia>,
+    /// The section mix from here on (FR-40, v0.6): copied from the song at
+    /// a song start, changed by mixer edits in the section. In
+    /// `session.json` only, never in a WAV.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mix: Option<crate::MixSnapshot>,
 }
 
 /// How a marker arrived, beyond its source (v0.5).
@@ -221,6 +226,8 @@ pub struct NewMarker {
     pub tempo: Option<MarkerTempo>,
     /// How it arrived (FR-36).
     pub via: Option<MarkerVia>,
+    /// Its section mix (FR-40), e.g. a song's, copied at its start.
+    pub mix: Option<crate::MixSnapshot>,
 }
 
 /// A recording session.
@@ -389,6 +396,7 @@ impl Session {
             song: None,
             tempo: None,
             via: None,
+            mix: None,
         })
     }
 
@@ -407,6 +415,10 @@ impl Session {
             bpm: None,
             time_sig: None,
             via: m.via,
+            mix: m.mix.map(|mut s| {
+                s.repair();
+                s
+            }),
         });
         if let Some(t) = m.tempo {
             self.set_marker_tempo(id, Some(t));
@@ -447,11 +459,67 @@ impl Session {
             .map(|(_, m)| m)
     }
 
+    /// Sets (or with `None`, clears) a marker's section mix (FR-40).
+    /// Returns false for an unknown marker.
+    pub fn set_marker_mix(&mut self, id: u32, mix: Option<crate::MixSnapshot>) -> bool {
+        match self.markers.iter_mut().find(|m| m.id == id) {
+            Some(m) => {
+                m.mix = mix.map(|mut s| {
+                    s.repair();
+                    s
+                });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The markers with a section mix (FR-40) at their timeline positions,
+    /// in order; of markers at one position the highest ID wins, as for
+    /// [`section_at`](Self::section_at).
+    pub fn mix_sections(&self) -> Vec<(u64, &crate::MixSnapshot)> {
+        let mut v: Vec<(u64, u32, &crate::MixSnapshot)> = self
+            .markers
+            .iter()
+            .filter_map(|m| Some((self.marker_timeline_position(m)?, m.id, m.mix.as_ref()?)))
+            .collect();
+        v.sort_unstable_by_key(|&(p, id, _)| (p, id));
+        let mut out: Vec<(u64, &crate::MixSnapshot)> = Vec::with_capacity(v.len());
+        for (p, _, s) in v {
+            match out.last_mut() {
+                Some(last) if last.0 == p => last.1 = s,
+                _ => out.push((p, s)),
+            }
+        }
+        out
+    }
+
+    /// The marker whose section mix is in effect at timeline position
+    /// `pos` (FR-40): the latest marker at or before it with a snapshot;
+    /// `None` means the base mix.
+    pub fn mix_marker_at(&self, pos: u64) -> Option<&Marker> {
+        self.markers
+            .iter()
+            .filter(|m| m.mix.is_some())
+            .filter_map(|m| Some((self.marker_timeline_position(m)?, m)))
+            .filter(|(p, _)| *p <= pos)
+            .max_by_key(|(p, m)| (*p, m.id))
+            .map(|(_, m)| m)
+    }
+
+    /// The section mix in effect at `pos` (FR-40); `None`: the base mix.
+    pub fn mix_in_effect(&self, pos: u64) -> Option<&crate::MixSnapshot> {
+        self.mix_marker_at(pos).and_then(|m| m.mix.as_ref())
+    }
+
     /// Drops invalid marker tempos (after loading): a BPM out of range is
     /// removed with its time signature; a time signature without a BPM is
     /// removed; an invalid one becomes 4/4.
     pub(crate) fn repair_markers(&mut self) {
         for m in &mut self.markers {
+            if let Some(s) = &mut m.mix {
+                s.repair();
+            }
             match m
                 .bpm
                 .and_then(|b| MarkerTempo::new(b, m.time_sig.unwrap_or([4, 4])))
