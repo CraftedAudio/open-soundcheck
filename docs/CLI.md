@@ -33,6 +33,16 @@ cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --show OtherConso
 
 Each track plays on its current channel number; `--show` takes names and channels from another show file (same track IDs), for playing into a different console. While playing: Enter or `p` play/pause, `0` start, `n`/`b` next/previous marker, `l` loop between the markers around the playhead, `l 1:00-2:30`, `l off`, `seek 1:23`, `mute 3`, `solo 3`, `q` quit.
 
+Listen on headphones or a second output with the show's base mix (the Mixer's levels, pans, mutes and polarity, FR-39):
+
+```sh
+cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --stereo-out "Speakers"        # another output device, outputs 1-2
+cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --stereo-out main:7            # outputs 7-8 of the main device
+cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/test --stereo-out default # headphone mix while recording
+```
+
+`--stereo-out <device>[:<left channel>]` takes an output device's index or name (on Windows with an ASIO main device, from WASAPI, since only one ASIO driver runs at a time), `default` for the computer's normal output, or `main` for a pair of the main device's outputs. In `play` the device outputs are then silent and the playback goes to the stereo mix; in `record` the stereo mix carries the live inputs and play tracks and the device outputs are untouched. Live inputs reach the stereo mix about 20 to 50 ms late. If the stereo device fails or is removed, only the stereo mix stops (with a warning) and it starts again when the device returns.
+
 Export stems from a recording folder (into its `Exports/`):
 
 ```sh

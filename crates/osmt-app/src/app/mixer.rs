@@ -93,6 +93,8 @@ impl OsmtApp {
             if ui.button("Reset clips").clicked() {
                 self.ctl.reset_clips();
             }
+            ui.separator();
+            self.stereo_switch(ui);
         });
         ui.separator();
         let tracks: Vec<Track> = self.ctl.show().lanes().into_iter().cloned().collect();
@@ -266,7 +268,7 @@ impl OsmtApp {
                     ui,
                     Id::unique(("mix-fader", t.id)),
                     t.mix.level_db,
-                    meter,
+                    &[meter],
                     &v,
                     &hover,
                     fader_h,
@@ -357,9 +359,17 @@ impl OsmtApp {
                 ui.label(RichText::new("stereo mix").small().weak());
                 ui.add_space(ui.spacing().interact_size.y + 30.0);
                 let master = self.ctl.show().stereo_mix().master_db;
-                // No stereo mix is playing yet: the meters stay empty.
                 let hover = "Stereo mix master level; a safety limiter follows it. Shift drags finely, double-click for 0 dB.";
-                match fader(ui, Id::unique("mix-master"), master, None, &v, hover, fader_h) {
+                let meters = self.ctl.stereo_meters();
+                match fader(
+                    ui,
+                    Id::unique("mix-master"),
+                    master,
+                    &[meters.map(|m| m[0]), meters.map(|m| m[1])],
+                    &v,
+                    hover,
+                    fader_h,
+                ) {
                     Some(FaderEdit::To(db)) => self.ctl.set_master_db(db),
                     Some(FaderEdit::Reset) => self.ctl.set_master_db(0.0),
                     None => {}
@@ -377,6 +387,18 @@ impl OsmtApp {
                 {
                     self.ctl.set_master_db(db);
                 }
+                let limiting = self.ctl.stereo_limiting();
+                ui.label(
+                    RichText::new("LIMIT")
+                        .small()
+                        .strong()
+                        .color(if limiting {
+                            Color32::from_rgb(240, 160, 40)
+                        } else {
+                            v.weak_text_color()
+                        }),
+                )
+                .on_hover_text("Lights while the safety limiter turns the stereo mix down");
             });
         });
     }
@@ -415,7 +437,7 @@ fn fader(
     ui: &mut Ui,
     id: Id,
     db: f64,
-    meter: Option<MeterValue>,
+    meters: &[Option<MeterValue>],
     v: &egui::Visuals,
     hover: &str,
     height: f32,
@@ -426,10 +448,13 @@ fn fader(
         pos2(rect.min.x + 22.0, rect.center().y),
         vec2(4.0, rect.height() - 16.0),
     );
-    let meter_rect = Rect::from_min_max(
-        pos2(rect.max.x - 12.0, track.min.y),
-        pos2(rect.max.x - 4.0, track.max.y),
-    );
+    // One 8-point meter, or several side by side in the same width plus
+    // 6 points (the master's L and R).
+    let n = meters.len().max(1) as f32;
+    let meters_w = if n > 1.0 { 14.0 } else { 8.0 };
+    let meter_x = rect.max.x - 4.0 - meters_w;
+    let gap = 2.0;
+    let each = (meters_w - gap * (n - 1.0)) / n;
     let y_of = |pos: f32| track.max.y - pos * track.height();
     let p = ui.painter_at(rect);
 
@@ -452,7 +477,11 @@ fn fader(
         }
     }
     p.rect_filled(track, CornerRadius::same(2), v.extreme_bg_color);
-    draw_meter(&p, meter_rect, meter, true, v);
+    for (i, m) in meters.iter().enumerate() {
+        let x = meter_x + i as f32 * (each + gap);
+        let r = Rect::from_min_max(pos2(x, track.min.y), pos2(x + each, track.max.y));
+        draw_meter(&p, r, *m, true, v);
+    }
 
     let mut edit = None;
     let state = id.with("drag");

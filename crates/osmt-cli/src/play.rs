@@ -12,6 +12,9 @@
 //! - `seek 1:23`: move the playhead
 //! - `mute N` / `solo N`: toggle by track number
 //! - `q`: quit
+//!
+//! `--stereo-out` plays to a stereo mix of the show's base mix instead of
+//! the device outputs, which stay silent (FR-39).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -19,7 +22,9 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_core::{RecordingFolder, ShowConfig};
-use osmt_engine::{open_device, OutputConfig, Player, PlayerEvent, PlayerOptions};
+use osmt_engine::{open_device, MixBus, OutputConfig, Player, PlayerEvent, PlayerOptions};
+
+use crate::stereo::{player_gains, CliStereo, StereoArg};
 
 /// Arguments of `osmt-cli play`.
 pub struct PlayArgs {
@@ -32,6 +37,7 @@ pub struct PlayArgs {
     pub from: Option<String>,
     pub loop_range: Option<String>,
     pub seconds: Option<f64>,
+    pub stereo_out: Option<StereoArg>,
 }
 
 const HELP: &str = "Enter/p = play/pause, 0 = start, n/b = next/prev marker, l = loop section, \
@@ -100,7 +106,8 @@ pub fn play(args: PlayArgs) -> Result<()> {
     };
     let dev =
         open_device(args.host.as_deref(), args.device.as_deref()).context("opening device")?;
-    let mut player = Player::open(
+    let bus = args.stereo_out.as_ref().map(|_| MixBus::new());
+    let mut player = Player::open_with_mix(
         &dev,
         &OutputConfig {
             sample_rate: None,
@@ -112,8 +119,21 @@ pub fn play(args: PlayArgs) -> Result<()> {
             range,
             ..PlayerOptions::default()
         },
+        bus.as_ref(),
     )
     .context("opening output")?;
+    let master_db = session.show.stereo_mix().master_db;
+    let mut stereo = match (&args.stereo_out, &bus) {
+        (Some(arg), Some(bus)) => {
+            let s = CliStereo::start(arg.clone(), bus, player.sample_rate(), &dev, false)?;
+            s.set_master_db(master_db);
+            player_gains(&player, &session.show);
+            player.set_device_outputs(false);
+            eprintln!("The device outputs are silent: the playback goes to the stereo mix.");
+            Some(s)
+        }
+        _ => None,
+    };
     let rate = f64::from(player.sample_rate());
     let secs = |s: f64| (s * rate).round() as u64;
     let time = |p: u64| hms(p as f64 / rate);
@@ -205,10 +225,16 @@ pub fn play(args: PlayArgs) -> Result<()> {
                                 let (id, name) = (t.id, t.name.clone());
                                 if word == "mute" {
                                     player.set_mute(id, !m)?;
+                                    let _ = session.show.set_muted(id, !m);
                                     eprintln!("{name}: {}", if m { "unmuted" } else { "muted" });
                                 } else {
                                     player.set_solo(id, !s)?;
+                                    let _ = session.show.set_solo(id, !s);
                                     eprintln!("{name}: {}", if s { "solo off" } else { "solo" });
+                                }
+                                // The lane M/S apply to the stereo mix too.
+                                if stereo.is_some() {
+                                    player_gains(&player, &session.show);
                                 }
                             }
                             None => eprintln!("No playing track number \"{rest}\"."),
@@ -223,6 +249,9 @@ pub fn play(args: PlayArgs) -> Result<()> {
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 std::thread::sleep(Duration::from_millis(100));
             }
+        }
+        if let Some(s) = &mut stereo {
+            s.tick(&dev, false, master_db);
         }
         let mut ended = false;
         for e in player.events().try_iter() {
@@ -243,7 +272,7 @@ pub fn play(args: PlayArgs) -> Result<()> {
                 .take_at(pos.min(end.saturating_sub(1)))
                 .map_or(0, |t| t.id);
             eprintln!(
-                "{} {} / {}  take {take:03}{}  underruns {}",
+                "{} {} / {}  take {take:03}{}  underruns {}{}",
                 if player.is_playing() {
                     "PLAY "
                 } else {
@@ -258,7 +287,8 @@ pub fn play(args: PlayArgs) -> Result<()> {
                         time(a),
                         time(b)
                     )),
-                player.underrun_frames()
+                player.underrun_frames(),
+                stereo.as_ref().map_or_else(String::new, CliStereo::status)
             );
         }
     }

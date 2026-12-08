@@ -379,6 +379,8 @@ struct Shots {
     marked: bool,
     /// The README scenario instead of the manual's.
     readme: bool,
+    /// The Stereo mix window was shot.
+    stereo_shot: bool,
 }
 
 fn save_ppm(path: &Path, img: &egui::ColorImage) {
@@ -707,10 +709,27 @@ impl Shots {
                     self.app.main_view = View::MeterBridge;
                 } else if self.app.main_view == View::MeterBridge {
                     self.shoot(ctx, "readme-meters");
-                    // The mixer (FR-38), with the Kicks selected as a group.
+                    // The mixer (FR-38), with the Kicks selected as a group,
+                    // and the stereo mix (FR-39) on a spare pair of the fake
+                    // device's outputs, so its master meters move.
                     self.app.main_view = View::Mixer;
-                } else if t > 3.0 {
+                    self.app
+                        .ctl
+                        .set_stereo_settings(osmt_app::settings::StereoSettings {
+                            main_pair: true,
+                            left: 31,
+                            ..Default::default()
+                        });
+                    self.app.ctl.set_stereo_on(true);
+                } else if t > 3.0 && !self.app.stereo.open {
                     self.shoot(ctx, "readme-mixer");
+                    self.app.stereo.open = true;
+                } else if t > 4.0 && !self.stereo_shot {
+                    self.shoot(ctx, "readme-stereo");
+                    self.stereo_shot = true;
+                } else if t > 4.5 {
+                    self.app.stereo.open = false;
+                    self.app.ctl.set_stereo_on(false);
                     self.next();
                 }
             }
@@ -818,6 +837,7 @@ fn main() -> eframe::Result {
                 waiting: None,
                 marked: false,
                 readme,
+                stereo_shot: false,
             }))
         }),
     )

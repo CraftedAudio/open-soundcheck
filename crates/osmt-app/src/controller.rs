@@ -15,6 +15,8 @@
 //!   playback level while playing (maintainer decision).
 //! - The remote (FR-17, [`remote`]) runs its commands through the same
 //!   methods as the buttons, in [`Controller::tick`].
+//! - The stereo mix (FR-39, [`stereo`]) is fed by the input, the play
+//!   output and the player through one mix bus.
 
 mod automark;
 mod click;
@@ -24,11 +26,13 @@ mod play;
 mod preroll;
 mod remote;
 mod setlist;
+mod stereo;
 pub use console::ConsoleLink;
 pub use midi::MidiLink;
 pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;
 pub use setlist::{GoResult, GO_GUARD};
+pub use stereo::{StereoLink, StereoOpener, RETRY as STEREO_RETRY};
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -173,6 +177,7 @@ pub struct Controller {
     play: play::PlayCtl,
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
+    stereo: stereo::StereoCtl,
 }
 
 impl std::fmt::Debug for Controller {
@@ -263,6 +268,7 @@ impl Controller {
             play: play::PlayCtl::default(),
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
+            stereo: stereo::StereoCtl::default(),
         }
     }
 
@@ -397,6 +403,9 @@ impl Controller {
         if self.rec.is_some() {
             return msg("Stop recording before changing the device.");
         }
+        // The stereo mix may hold a stream on the old device; it reopens
+        // on the next tick.
+        self.stereo.close();
         self.player = None;
         self.recorder = None;
         self.device = None;
@@ -509,6 +518,7 @@ impl Controller {
                 every_gb: self.settings.auto_splice_gb,
             },
             disk_warn_seconds: DISK_WARN_SECONDS,
+            mix_bus: Some(self.stereo.bus.clone()),
             ..RecorderOptions::default()
         };
         let rec = Recorder::open(
@@ -1262,10 +1272,11 @@ impl Controller {
             self.info("Click off: it does not play in playback.");
         }
         self.close_play_output();
+        self.stereo_free_main_outputs();
         let (Some(dev), Some(folder)) = (&self.device, &self.folder) else {
             return msg("Open a recording and a device to play back.");
         };
-        let mut p = Player::open(
+        let mut p = Player::open_with_mix(
             dev,
             &OutputConfig {
                 sample_rate: None,
@@ -1277,7 +1288,10 @@ impl Controller {
                 range,
                 ..PlayerOptions::default()
             },
+            Some(&self.stereo.bus),
         )?;
+        // The stereo switch decides at once whether the outputs play.
+        p.set_device_outputs(!self.stereo_on());
         if s.show.has_play_tracks() {
             p.set_play_tracks(&s, self.media_root().as_deref());
         }
@@ -1288,6 +1302,7 @@ impl Controller {
         self.play_meter = MeterReader::new(p.routes().len());
         self.player_key = routing_key(&self.show);
         self.player = Some(p);
+        self.stereo_tick(Instant::now());
         Ok(())
     }
 
@@ -1739,6 +1754,7 @@ impl Controller {
         self.console_tick();
         self.midi_tick();
         self.play_tick();
+        self.stereo_tick(now);
     }
 
     /// The input stream reported errors. A driver reset (e.g. after a change
@@ -2068,6 +2084,7 @@ impl Controller {
         }
         // Dropping the exporter cancels it; its unfinished section is removed.
         self.exporter = None;
+        self.set_stereo_on(false);
         self.player = None;
         self.recorder = None;
         self.save_settings();

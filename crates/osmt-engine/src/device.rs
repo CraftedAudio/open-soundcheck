@@ -237,6 +237,74 @@ fn describe(host: &str, index: usize, dev: &cpal::Device, is_default_input: bool
     }
 }
 
+/// The host for a stereo mix on another device (FR-39): the default host,
+/// except on Windows with an ASIO default, where only one ASIO driver can
+/// run at a time: then WASAPI, the computer's normal output.
+pub fn stereo_default_host() -> String {
+    let host = default_host_name();
+    if host == "ASIO" {
+        "WASAPI".to_owned()
+    } else {
+        host
+    }
+}
+
+/// Finds an output device for the stereo mix (FR-39). `host` defaults to
+/// [`stereo_default_host`]; `device` is a list index or a name (exact,
+/// then a unique substring, ignoring case); without it the host's default
+/// output device.
+pub fn open_output_device(host: Option<&str>, device: Option<&str>) -> Result<Device> {
+    let host = host.map_or_else(stereo_default_host, str::to_owned);
+    #[cfg(feature = "fake-device")]
+    if is_fake(&host) {
+        return Ok(Device::fake(crate::fake::FakeConfig::default()));
+    }
+    let default_name = {
+        let _lock = host_lock();
+        let h = cpal_host(&host)?;
+        h.default_output_device()
+            .and_then(|d| d.description().ok())
+            .map(|d| d.name().to_owned())
+    };
+    let devices: Vec<Device> = cpal_devices(&host)?
+        .into_iter()
+        .filter(|d| d.info.output_channels >= 2)
+        .collect();
+    let not_found = |q: &str| EngineError::UnknownDevice(q.to_owned(), host.clone());
+    let pos = match device {
+        Some(q) => {
+            let ql = q.to_lowercase();
+            q.parse::<usize>()
+                .ok()
+                .and_then(|i| devices.iter().position(|d| d.info.index == i))
+                .or_else(|| {
+                    devices
+                        .iter()
+                        .position(|d| d.info.name.to_lowercase() == ql)
+                })
+                .or_else(|| {
+                    let mut hits = devices
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, d)| d.info.name.to_lowercase().contains(&ql));
+                    match (hits.next(), hits.next()) {
+                        (Some((i, _)), None) => Some(i),
+                        _ => None,
+                    }
+                })
+                .ok_or_else(|| not_found(q))?
+        }
+        None => default_name
+            .and_then(|n| devices.iter().position(|d| d.info.name == n))
+            .or(if devices.is_empty() { None } else { Some(0) })
+            .ok_or_else(|| not_found("default output"))?,
+    };
+    devices
+        .into_iter()
+        .nth(pos)
+        .ok_or_else(|| not_found("default output"))
+}
+
 /// Finds a device. `host` defaults to [`default_host_name`]. `device` is a
 /// list index or a name (exact, then a unique substring, ignoring case);
 /// without it the host's default input device is used, else the first device

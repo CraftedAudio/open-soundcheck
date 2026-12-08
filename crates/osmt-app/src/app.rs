@@ -17,7 +17,7 @@
 //!
 //! Options → Remote control (FR-17) is in [`remote_window`], Options →
 //! Backup (FR-32) in [`backup_window`], Options → MIDI (FR-36) in
-//! [`midi_window`]. Play-track
+//! [`midi_window`], Options → Stereo mix (FR-39) in [`stereo_window`]. Play-track
 //! lanes and the Add audio file dialog (FR-31) are in [`play_lanes`].
 
 pub mod automark_window;
@@ -28,6 +28,7 @@ mod mixer;
 pub mod play_lanes;
 pub mod remote_window;
 pub mod setlist_window;
+pub mod stereo_window;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -154,6 +155,8 @@ pub struct OsmtApp {
     pub setlist: setlist_window::SetlistWindow,
     /// Play-track lanes (FR-31).
     pub play_lanes: play_lanes::PlayLanes,
+    /// Options → Stereo mix (FR-39).
+    pub stereo: stereo_window::StereoWindow,
 }
 
 impl OsmtApp {
@@ -194,6 +197,7 @@ impl OsmtApp {
             console: console_window::ConsoleWindows::default(),
             setlist: setlist_window::SetlistWindow::default(),
             play_lanes: play_lanes::PlayLanes::default(),
+            stereo: stereo_window::StereoWindow::default(),
         }
     }
 
@@ -235,6 +239,7 @@ impl OsmtApp {
         self.remote_window(&ctx, now);
         self.backup_window(&ctx);
         self.midi_window(&ctx);
+        self.stereo_window(&ctx);
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.setlist_window(&ctx);
@@ -623,6 +628,16 @@ impl OsmtApp {
             .clicked()
         {
             self.midi.open = true;
+            ui.close();
+        }
+        if ui
+            .button("Stereo mix…")
+            .on_hover_text(
+                "Where the mixer's stereo mix plays: headphones or a second output (FR-39)",
+            )
+            .clicked()
+        {
+            self.stereo.open = true;
             ui.close();
         }
     }
@@ -1034,6 +1049,7 @@ Click to switch on or off; right-click for the length.",
                     self.ctl.toggle_loop();
                 }
             });
+            self.stereo_switch(ui);
 
             ui.separator();
             let rate = self.ctl.timeline_rate();
@@ -1126,6 +1142,7 @@ Click to switch on or off; right-click for the length.",
             self.remote_indicator(ui);
             self.console_indicator(ui);
             self.midi_indicator(ui);
+            self.stereo_indicator(ui);
             match self.ctl.folder() {
                 Some(f) => ui.label(format!("Recording folder: {}", f.root().display())),
                 None => ui.colored_label(

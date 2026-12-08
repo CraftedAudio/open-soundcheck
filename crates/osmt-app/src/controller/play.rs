@@ -626,6 +626,12 @@ impl Controller {
                 sample_rate: None,
                 buffer_frames: self.settings.buffer_frames,
             };
+            // A main-pair stereo mix's own stream makes way (FR-39).
+            if let Some(o) = self.stereo.out_mut() {
+                if matches!(o.target(), osmt_engine::StereoTarget::MainPair { .. }) {
+                    o.close_stream();
+                }
+            }
             match rec.open_play_output(dev, &config, &self.show, cue_key.1.as_deref()) {
                 Ok(_) => {
                     self.play.output_key = Some(lanes);

@@ -59,8 +59,8 @@ pub use click::click_sound;
 #[cfg(windows)]
 pub use device::asio_has_drivers;
 pub use device::{
-    default_host_name, list_devices, list_hosts, open_device, Device, DeviceInfo, HostInfo,
-    STANDARD_RATES,
+    default_host_name, list_devices, list_hosts, open_device, open_output_device,
+    stereo_default_host, Device, DeviceInfo, HostInfo, STANDARD_RATES,
 };
 pub use error::{EngineError, Result};
 pub use export::{export_daw_project, export_sections, ExportEvent, ExportResult, Exporter};

@@ -93,6 +93,21 @@ impl StereoMix {
     }
 }
 
+/// Each track's `(id, left, right)` gains into the stereo mix (FR-38,
+/// FR-39): its mix while the lane M/S let it sound (muted, or not soloed
+/// while another track is, gives silence).
+pub fn listen_gains(show: &crate::ShowConfig) -> Vec<(u32, f32, f32)> {
+    let solo = show.tracks().iter().any(|t| t.solo);
+    show.tracks()
+        .iter()
+        .map(|t| {
+            let sounds = !t.muted && (!solo || t.solo);
+            let (l, r) = if sounds { t.mix.gains() } else { (0.0, 0.0) };
+            (t.id, l, r)
+        })
+        .collect()
+}
+
 /// A mix level clamped to [`MIX_OFF_DB`]..=[`MAX_MIX_DB`] and rounded to
 /// 0.1 dB. NaN becomes 0 dB; −∞ is off.
 pub fn clean_mix_level(db: f64) -> f64 {
@@ -213,6 +228,21 @@ mod tests {
             let (l, r) = pan_gains(p);
             assert!((l * l + r * r - 1.0).abs() < 1e-6, "power at {p}");
         }
+    }
+
+    #[test]
+    fn listening_follows_the_lane_mute_and_solo() {
+        let mut show = crate::ShowConfig::new("T", 3).unwrap();
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(listen_gains(&show), vec![(1, c, c), (2, c, c), (3, c, c)]);
+        show.set_muted(1, true).unwrap();
+        show.set_mix_mute(&[3], true).unwrap();
+        assert_eq!(
+            listen_gains(&show),
+            vec![(1, 0.0, 0.0), (2, c, c), (3, 0.0, 0.0)]
+        );
+        show.set_solo(3, true).unwrap();
+        assert_eq!(listen_gains(&show)[1], (2, 0.0, 0.0), "not soloed");
     }
 
     #[test]

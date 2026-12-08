@@ -49,8 +49,8 @@ pub use folder::{
     PEAKS_DIR, RECOVERY_DIR, SESSION_FILE,
 };
 pub use mix::{
-    clean_mix_level, clean_pan, clean_send, mix_level_gain, pan_gains, send_gain, StereoMix,
-    TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
+    clean_mix_level, clean_pan, clean_send, listen_gains, mix_level_gain, pan_gains, send_gain,
+    StereoMix, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
 };
 pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{

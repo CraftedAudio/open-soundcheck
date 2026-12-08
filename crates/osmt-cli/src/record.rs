@@ -27,6 +27,11 @@
 //! `--midi-channel`, default all) places a marker *Program N*, a song start
 //! or Go (`--midi-action`), while recording only (FR-36). MIDI is only
 //! read; nothing is ever sent.
+//!
+//! `--stereo-out <device>[:<left channel>]` adds a headphone mix of the
+//! live inputs and play tracks (the show's base mix); the device outputs
+//! are never touched, and a failing stereo device never affects the
+//! recording (FR-39, NFR-12).
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -40,8 +45,8 @@ use osmt_core::{
     ShowFolder,
 };
 use osmt_engine::{
-    open_device, AutoSplice, BackupState, InputConfig, OutputConfig, Recorder, RecorderEvent,
-    RecorderOptions, StopReason,
+    open_device, AutoSplice, BackupState, InputConfig, MixBus, OutputConfig, Recorder,
+    RecorderEvent, RecorderOptions, StopReason,
 };
 use osmt_remote::{
     program_marker_name, MidiAction, MidiConfig, MidiEvent, MidiListener, MidiSource, MidirSource,
@@ -63,6 +68,7 @@ pub struct RecordArgs {
     pub midi_in: Option<String>,
     pub midi_channel: Option<u8>,
     pub midi_action: MidiAction,
+    pub stereo_out: Option<crate::stereo::StereoArg>,
 }
 
 /// A second Go within this time is ignored (the double-Go rule, FR-31).
@@ -183,8 +189,10 @@ pub fn record(args: RecordArgs) -> Result<()> {
             every_minutes: args.auto_splice_min,
             every_gb: args.auto_splice_gb,
         },
+        mix_bus: args.stereo_out.as_ref().map(|_| MixBus::new()),
         ..RecorderOptions::default()
     };
+    let bus = opts.mix_bus.clone();
     let mut rec = Recorder::open(
         &dev,
         &InputConfig {
@@ -296,6 +304,26 @@ pub fn record(args: RecordArgs) -> Result<()> {
         rec.set_click_on(true, click_start);
         eprintln!("Click on: {} BPM.", bpm_text(click_start.bpm));
     }
+
+    // A headphone mix of the live inputs and play tracks (FR-39); the
+    // device outputs are never touched.
+    let master_db = session.show.stereo_mix().master_db;
+    let mut stereo = match (&args.stereo_out, &bus) {
+        (Some(arg), Some(bus)) => {
+            let own = !rec.has_play_output();
+            let s = crate::stereo::CliStereo::start(
+                arg.clone(),
+                bus,
+                rec.input().sample_rate(),
+                &dev,
+                own,
+            )?;
+            s.set_master_db(master_db);
+            crate::stereo::recorder_gains(&rec, &session.show);
+            Some(s)
+        }
+        _ => None,
+    };
 
     let backup = match &args.backup {
         Some(root) => Some(
@@ -545,6 +573,10 @@ pub fn record(args: RecordArgs) -> Result<()> {
             }
             break *session;
         }
+        if let Some(st) = &mut stereo {
+            let own = !rec.has_play_output();
+            st.tick(&dev, own, master_db);
+        }
         if last_status.elapsed() >= Duration::from_secs(1) {
             last_status = Instant::now();
             let play = if rec.play_lanes().is_empty() {
@@ -569,8 +601,11 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     backup_left.map_or_else(|| "?".into(), |s| format!("{} left", hms(s)))
                 ),
             };
+            let stereo = stereo
+                .as_ref()
+                .map_or_else(String::new, crate::stereo::CliStereo::status);
             eprintln!(
-                "REC take {current_take:03}  {}  dropouts {}  disk {}{backup}{play}",
+                "REC take {current_take:03}  {}  dropouts {}  disk {}{backup}{play}{stereo}",
                 // The recording time counts from the take's start (FR-35).
                 hms(start.elapsed().as_secs_f64() + pre_s),
                 rec.input().stats().dropouts(),

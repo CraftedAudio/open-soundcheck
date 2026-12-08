@@ -26,6 +26,7 @@ mod export;
 mod media;
 mod play;
 mod record;
+mod stereo;
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -144,6 +145,12 @@ enum Command {
         /// song-start (named from the setlist) or go.
         #[arg(long, value_name = "ACTION", default_value = "marker", value_parser = record::parse_midi_action)]
         midi_action: osmt_remote::MidiAction,
+        /// Also play a headphone mix of the live inputs and play tracks
+        /// (the show's base mix): <DEVICE>[:<LEFT CHANNEL>], where DEVICE is
+        /// an output device's index or name, "default", or "main" for a
+        /// pair of this device's outputs (FR-39).
+        #[arg(long, value_name = "DEVICE[:CH]", value_parser = stereo::parse_stereo_out)]
+        stereo_out: Option<stereo::StereoArg>,
     },
     /// Play a recording folder back to a device's outputs (virtual soundcheck).
     ///
@@ -177,6 +184,12 @@ enum Command {
         /// Stop after this many seconds.
         #[arg(long)]
         seconds: Option<f64>,
+        /// Play back to a stereo mix of the show's base mix instead of the
+        /// device outputs: <DEVICE>[:<LEFT CHANNEL>], where DEVICE is an
+        /// output device's index or name, "default", or "main" for a pair of
+        /// this device's outputs (FR-39).
+        #[arg(long, value_name = "DEVICE[:CH]", value_parser = stereo::parse_stereo_out)]
+        stereo_out: Option<stereo::StereoArg>,
     },
     /// Export a time range, a take, or every marker section to stems in the
     /// recording folder's Exports/ (one mono WAV per track with audio); and/or
@@ -321,6 +334,7 @@ fn main() -> Result<()> {
             midi_in,
             midi_channel,
             midi_action,
+            stereo_out,
         } => record::record(record::RecordArgs {
             show,
             out,
@@ -336,6 +350,7 @@ fn main() -> Result<()> {
             midi_in,
             midi_channel,
             midi_action,
+            stereo_out,
         }),
         Command::Play {
             folder,
@@ -347,6 +362,7 @@ fn main() -> Result<()> {
             from,
             loop_range,
             seconds,
+            stereo_out,
         } => play::play(play::PlayArgs {
             folder,
             show,
@@ -357,6 +373,7 @@ fn main() -> Result<()> {
             from,
             loop_range,
             seconds,
+            stereo_out,
         }),
         Command::Export {
             folder,

@@ -2,8 +2,8 @@
 
 //! Per-user app settings: last device choice (FR-02), recent show
 //! configs and recording folders (FR-13), the remote (FR-17), the
-//! backup folder (FR-32), MIDI input (FR-36) and the DAW export choice
-//! (FR-37). Stored as JSON in the OS config
+//! backup folder (FR-32), MIDI input (FR-36), the DAW export choice
+//! (FR-37) and the stereo mix output (FR-39). Stored as JSON in the OS config
 //! directory. A missing or unreadable file gives the defaults; this file
 //! never holds anything that cannot be recreated.
 
@@ -43,6 +43,36 @@ pub struct Settings {
     pub midi: MidiSettings,
     /// DAW project export (FR-37).
     pub daw: DawSettings,
+    /// Stereo mix output (FR-39).
+    pub stereo: StereoSettings,
+}
+
+/// Where the stereo mix plays (FR-39, SPEC "Mixer and stereo mix"). Kept
+/// per computer; the Stereo mix switch itself is off at each start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StereoSettings {
+    /// Play on a pair of the main device's outputs instead of another
+    /// device.
+    pub main_pair: bool,
+    /// The other device's host (`None`: WASAPI when the main host is ASIO,
+    /// else the default host).
+    pub host: Option<String>,
+    /// The other device's name (`None`: the host's default output).
+    pub device: Option<String>,
+    /// The pair's left channel, 1-based (default 1: outputs 1–2).
+    pub left: u16,
+}
+
+impl Default for StereoSettings {
+    fn default() -> Self {
+        StereoSettings {
+            main_pair: false,
+            host: None,
+            device: None,
+            left: 1,
+        }
+    }
 }
 
 /// DAW project export choices (FR-37), remembered for the next export.
