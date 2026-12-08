@@ -5,7 +5,14 @@ The screenshots come from the real app, driven by
 `crates/osmt-app/examples/manual_shots.rs` (2000 x 1250 px, 125 % scale):
 
     cargo run --release -p osmt-app --example manual_shots -- <work dir> <shots dir>
+    cargo run --release -p osmt-app --example manual_shots -- <work dir 2> <shots dir> readme
     python docs/manual/make_images.py <shots dir> <inter font dir>
+
+The second run is the README scenario (setlist, play tracks, click); a few
+of the manual's pictures are cut from it. The phone pages (phone-show.png,
+phone-playback.png) are browser shots into the same folder, as described in
+assets/screenshots/make_readme_images.py. Run from a neutral folder: the
+status bar shows the work dir's path.
 
 Writes docs/manual/images/ (full shots, crops, the annotated window tour).
 The README's screenshots come from assets/screenshots/make_readme_images.py.
@@ -35,6 +42,11 @@ CROPS = {
     "export-sections": ("export-sections", (704, 484, 1294, 768)),
     "about": ("about", (812, 18, 1342, 382)),
     "remote": ("remote", (16, 22, 598, 736)),
+    # From the README scenario's shots.
+    "setlist": ("readme-setlist", (16, 20, 880, 306)),
+    "setlist-bar": ("readme-hero", (0, 98, 1545, 136)),
+    "play-tracks": ("readme-hero", (0, 170, 1540, 360)),
+    "export-daw": ("readme-export-daw", (704, 490, 1296, 760)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
@@ -63,7 +75,8 @@ def main(shots: Path, fonts: Path):
     OUT.mkdir(exist_ok=True)
     full = {}
     for name in ["hero", "soundcheck", "meter-bridge", "show-editor",
-                 "export-selection", "export-sections", "about", "remote"]:
+                 "export-selection", "export-sections", "about", "remote",
+                 "readme-hero", "readme-setlist", "readme-export-daw"]:
         src = shots / f"{name}.png"
         if not src.exists():
             src = shots / f"{name}.ppm"
@@ -84,12 +97,10 @@ def main(shots: Path, fonts: Path):
         badge(d, xy, n, font)
     tour.resize((1600, 1000), Image.LANCZOS).save(OUT / "tour.png", optimize=True)
 
-    # The phone page (FR-17): the Show page while recording, shot separately
-    # as phone-show.png (see assets/screenshots/make_readme_images.py).
-    phone = shots / "phone-show.png"
-    if phone.exists():
-        img = Image.open(phone).convert("RGB").crop((0, 0, 1000, 1500))
-        img.resize((500, 750), Image.LANCZOS).save(OUT / "phone.png", optimize=True)
+    # The phone pages (FR-17): Show while recording, and Playback.
+    for src, out in [("phone-show", "phone"), ("phone-playback", "phone-playback")]:
+        img = Image.open(shots / f"{src}.png").convert("RGB").crop((0, 0, 1000, 1500))
+        img.resize((500, 750), Image.LANCZOS).save(OUT / f"{out}.png", optimize=True)
 
     print("images written to", OUT)
 

@@ -851,6 +851,8 @@ def content():
         "Setlist window or on the phone; <b>Follow the setlist</b> goes back to the "
         "order. A pick is used once.",
     ])
+    s.append(picture("setlist", "The Setlist window: target time, BPM, time signature, "
+                     "Auto and Next for each song."))
     s.append(p("Under the transport you see the song playing, its time against its "
                "target (red once it runs over), its BPM, how far <b>ahead or behind</b> the "
                "set the show is, and the next song. The plan starts when the first song "
@@ -858,6 +860,9 @@ def content():
                "songs before it (songs without a target count as 0, skipped songs still "
                "count). <i>1:20 behind</i> means this song started 1 minute 20 later than "
                "planned, or the current song is running that much over its target."))
+    s.append(picture("setlist-bar", "The setlist bar while recording: Closer started by "
+                     "Go, 37 seconds into its 1:25 target and on time; a tap run against "
+                     "the section's tempo, and the click at 142 BPM."))
     h2(s, "Tap tempo")
     s.append(p("Press <b>Tap</b> (or " + key("T") + ") along with the band, at least 4 "
                "times. The BPM is the average of the last taps (up to 8) and is shown "
@@ -896,6 +901,8 @@ def content():
                "track</b>, or set <i>Mode</i> to <i>Play</i> in the show editor. Its header "
                "shows a blue <b>P</b> instead of the record button. Play tracks are never "
                "armed or recorded."))
+    s.append(picture("play-tracks", "Two play tracks above the band: a click track and a "
+                     "keys stem tied to the song Closer, which started on its Go marker."))
     s += bullets([
         "<b>Add audio.</b> Save the show first: audio files are copied into a "
         "<i>&lt;show name&gt; Media</i> folder next to the show file, so the show "
@@ -1198,6 +1205,7 @@ def content():
                "later) or a <b>DAWproject</b> file (<i>.dawproject</i>, opened by Bitwig "
                "Studio, Studio One, Cubase, Nuendo and others). It goes into "
                "<i>Exports/</i>, named after the recording folder."))
+    s.append(picture("export-daw", "Export for DAW.", width=3.9 * inch))
     s += bullets([
         "One track per track with audio, recorded and printed play tracks, in your lane "
         "order, with its name and color. The trim becomes the track volume; polarity "
@@ -1207,7 +1215,7 @@ def content():
         "straight through.",
         "Markers keep their names. In Reaper, a song start with its song end also "
         "becomes a region.",
-        "The tempo map comes from the markers' tempos (chapter 10): each marker with a "
+        "The tempo map comes from the markers' tempos (chapter 8): each marker with a "
         "BPM is a tempo and time-signature change. Before the first one its tempo "
         "applies; without any, 120 BPM 4/4.",
         "The audio is referenced, not copied (<i>../Audio/T001/Kick In_001.wav</i>), so "
@@ -1252,7 +1260,7 @@ def content():
     s.append(p("If the computer is on several networks (Dante, the console network, "
                "Wi-Fi), pick the phone's network under <b>Network</b>; the address and "
                "the QR code follow your choice."))
-    s.append(picture("phone", "The phone page while recording.", width=2.5 * inch))
+    s.append(picture("phone", "The Show page while recording.", width=2.5 * inch))
     s += bullets([
         "The top shows the mode, the position, the take, recording time, disk time "
         "left, the backup (when on) and dropouts, about four times a second.",
@@ -1283,6 +1291,8 @@ def content():
         "<b>Set section</b> and <b>For click</b> (give the tapped BPM to the click) "
         "only turn on once you stop tapping.",
     ])
+    s.append(picture("phone-playback", "The Playback page during the virtual "
+                     "soundcheck.", width=2.5 * inch))
     s.append(p("<b>Playback</b> is for the virtual soundcheck:"))
     s += bullets([
         "<b>Start</b>, <b>Prev</b>, <b>Next</b>, <b>Play</b> and <b>Loop</b> work like "
