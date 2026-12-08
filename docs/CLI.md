@@ -1,0 +1,70 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Command line and remote control
+
+Reference for `osmt-cli` (record, play and export without the GUI) and for the OSC and phone remote. The [user manual](manual/OpenSoundcheckMT-Manual.pdf) covers the same in chapters 14 and 17.
+
+## Command-line tool
+
+```sh
+cargo run -p osmt-cli -- devices                     # hosts, devices, channels, sample rates
+cargo run -p osmt-cli -- meter                       # live meters on the default input
+cargo run -p osmt-cli -- meter --device "IN 1-4"     # pick a device by name or index
+cargo run -p osmt-cli -- meter --host fake           # no hardware: 64-ch fake device
+cargo run -p osmt-cli -- meter --host asio         # Windows: an ASIO driver
+```
+
+`meter` stops on Enter, or after `--seconds N`. `--plain` prints one line per second instead of a redrawing meter bridge.
+
+Record a show (see [`examples/demo.osmt`](../examples/demo.osmt)) into a recording folder:
+
+```sh
+cargo run -p osmt-cli -- record --show examples/demo.osmt --out ./Recordings/test --host fake
+cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/2026-12-05 --device "Dante" --auto-splice-min 10
+```
+
+While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes.
+
+Play a recording folder back to the outputs (virtual soundcheck):
+
+```sh
+cargo run -p osmt-cli -- play --folder ./Recordings/test --host fake
+cargo run -p osmt-cli -- play --folder ./Recordings/2026-12-05 --show OtherConsole.osmt --take 3 --loop 1:00-2:30
+```
+
+Each track plays on its current channel number; `--show` takes names and channels from another show file (same track IDs), for playing into a different console. While playing: Enter or `p` play/pause, `0` start, `n`/`b` next/previous marker, `l` loop between the markers around the playhead, `l 1:00-2:30`, `l off`, `seek 1:23`, `mute 3`, `solo 3`, `q` quit.
+
+Export stems from a recording folder (into its `Exports/`):
+
+```sh
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --sections                      # every marker section
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --range 12:30-17:05 --name "Song 3"
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
+cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --daw reaper                     # DAW project, whole recording
+```
+
+## Remote control
+
+Run the transport, add markers, record, splice and stop from a phone or an OSC controller (SPEC "Remote control", manual chapter 14). It is off until you switch it on:
+
+1. In the app, choose **Options → Remote control…** and tick **Remote on**. The status bar shows *Remote on*.
+2. Scan the QR code with a phone on the same network. The code includes the 4-digit PIN, so the phone logs in at once. Or open the address shown (e.g. `http://192.168.1.20:8010`) and type the PIN.
+3. For OSC (TouchOSC, Bitfocus Companion, a console), send to UDP port 9010: `/osmt/play`, `/osmt/marker "Chorus"`, `/osmt/record`, `/osmt/splice`, … Stopping a recording needs `/osmt/record/stop 1`; on the phone, hold Stop for 1 second. `/osmt/automark/on` and `/osmt/automark/off` switch auto-markers; `/osmt/go`, `/osmt/song/next 3` and `/osmt/tap` drive the setlist; `/osmt/click/on`, `/osmt/click/off` and `/osmt/tempo 120` drive the click. The phone page shows the setlist with Go, Tap (taps are timed on the phone) and the click switch with *Use tapped tempo*. From v0.5 it has two pages: **Show** (Go, Marker, rename the last marker, Record/Splice/Stop, and the Tap pad on its own at the bottom with *Set section*) and **Playback** (transport and the marker list: go to, rename, delete); `/osmt/tempo/section 124` sets the current section's tempo.
+
+The first time, your OS may ask whether to allow the app on the network. OSC has no PIN, so use the remote only on a network you trust. Every remote action is logged with the sender's address.
+
+To try the remote without the app, with a pretend show that prints every command it gets:
+
+```sh
+cargo run -p osmt-remote --example remote_demo            # prints the phone address and a random PIN
+cargo run -p osmt-remote --example remote_demo -- 1234    # with this PIN
+```
+
+Open the printed address on a phone on the same network. The first time, your OS may ask whether to allow the program on the network.
+
+To send OSC without an OSC app, e.g. to check the remote in the app (use PowerShell or cmd; in Git Bash set `MSYS_NO_PATHCONV=1`, or `/osmt/...` becomes a file path):
+
+```sh
+cargo run -p osmt-remote --example osc_send -- --to 192.168.1.20:9010 /osmt/status       # prints the status reply
+cargo run -p osmt-remote --example osc_send -- --to 192.168.1.20:9010 /osmt/marker Chorus
+cargo run -p osmt-remote --example osc_send -- --to 192.168.1.20:9010 /osmt/record/stop 1
+```
