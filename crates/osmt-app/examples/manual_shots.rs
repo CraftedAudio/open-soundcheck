@@ -10,7 +10,13 @@
 //!
 //! ```sh
 //! cargo run --release -p osmt-app --example manual_shots -- <work dir> <image dir>
+//! cargo run --release -p osmt-app --example manual_shots -- <work dir> <image dir> readme
 //! ```
+//!
+//! With `readme`, the same band plays a fuller show for the README: a
+//! setlist with Go and pacing, pre-roll, auto-markers, a backup copy, a
+//! click and a backing track on play tracks, and playback trims
+//! (`assets/screenshots/make_readme_images.py` crops the shots).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,10 +29,14 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use eframe::egui;
+use osmt_app::controller::AddMedia;
 use osmt_app::settings::Settings;
 use osmt_app::{Controller, OsmtApp};
-use osmt_core::{naming, rfc3339_utc, RecordingFolder, Session, ShowConfig};
-use osmt_engine::{Device, FakeConfig, FakeSignal, FakeSpeed};
+use osmt_core::{
+    naming, rfc3339_utc, Anchor, ClickSettings, ClickSound, RecordingFolder, Session, ShowConfig,
+    TrackMode,
+};
+use osmt_engine::{ChannelChoice, Device, FakeConfig, FakeSignal, FakeSpeed};
 use osmt_wav::{Bext, SampleFormat, WavSpec, WavWriter, WriterOptions};
 
 const RATE: f64 = 48_000.0;
@@ -367,6 +377,8 @@ struct Shots {
     /// Set by the screenshot callback once the image is saved.
     waiting: Option<Arc<AtomicBool>>,
     marked: bool,
+    /// The README scenario instead of the manual's.
+    readme: bool,
 }
 
 fn save_ppm(path: &Path, img: &egui::ColorImage) {
@@ -408,6 +420,10 @@ impl Shots {
             Some(done) if !done.load(Ordering::Acquire) => return,
             Some(_) => self.waiting = None,
             None => {}
+        }
+        if self.readme {
+            self.readme_script(ctx);
+            return;
         }
         let t = self.elapsed();
         match self.step {
@@ -551,6 +567,189 @@ impl Shots {
     }
 }
 
+// ------------------------------------------------------- README scenario
+
+/// Play tracks added for the README: 19 Click, 20 a backing track.
+const CLICK: u32 = 19;
+const STEM: u32 = 20;
+
+/// Turns the opened recording's show into a fuller one: a setlist with
+/// targets and tempos, a click and a keys stem on play tracks (top lanes),
+/// trims and a polarity flip, pre-roll, auto-markers and a backup copy.
+fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
+    ctl.edit_show(|s| {
+        s.set_track_count(20).unwrap();
+        s.rename(CLICK, "Click").unwrap();
+        s.rename(STEM, "Keys Stem").unwrap();
+        s.set_color(&[CLICK], Some("#8D8D8D")).unwrap();
+        s.set_color(&[STEM], Some("#12A594")).unwrap();
+        s.set_trim(&[1], 2.5).unwrap();
+        s.set_trim(&[4], -3.0).unwrap();
+        s.set_invert(&[4], true).unwrap();
+        s.set_trim(&[16], 1.5).unwrap();
+        s.move_lanes(&[CLICK, STEM], Some(1)).unwrap();
+    });
+    for id in [CLICK, STEM] {
+        ctl.set_track_mode(id, TrackMode::Play).unwrap();
+    }
+    ctl.edit_setlist(|l| {
+        l.paste("Opener\nBallad\nCloser\nEncore");
+        for (song, (target, bpm)) in
+            l.songs
+                .iter_mut()
+                .zip([(80, 128.0), (75, 74.0), (85, 142.0), (240, 96.0)])
+        {
+            song.target_s = Some(target);
+            song.bpm = Some(bpm);
+        }
+    });
+    ctl.set_pre_roll(Some(10.0));
+    ctl.set_auto_markers_on(true);
+    ctl.set_click_settings(Some(ClickSettings {
+        track_id: CLICK,
+        sound: ClickSound::Woodblock,
+        accent: true,
+        level_db: -6.0,
+    }));
+    let backup = work.join("Backup drive");
+    std::fs::create_dir_all(&backup).unwrap();
+    ctl.set_backup(true, Some(backup)).unwrap();
+
+    // The keys part of the closer as a stem, tied to the Closer's start.
+    let show = work.join("The Lanterns Tour.osmt");
+    ctl.save_show(Some(&show)).unwrap();
+    let stem = work.join("Closer Keys.wav");
+    let _ = std::fs::remove_file(&stem);
+    let (a, b) = ((SONGS[2].0 * RATE) as usize, (SONGS[2].1 * RATE) as usize);
+    let mut w = WavWriter::create_new(
+        &stem,
+        WavSpec {
+            sample_rate: RATE as u32,
+            format: SampleFormat::Pcm24,
+        },
+        &Bext::new("Closer Keys", 0, SystemTime::now()),
+        WriterOptions::default(),
+    )
+    .unwrap();
+    let mix: Vec<f32> = (a..b)
+        .map(|i| 0.5 * (audio[13][i] + audio[14][i]))
+        .collect();
+    w.write_samples(&mix).unwrap();
+    w.finish().unwrap();
+    ctl.add_media(
+        &stem,
+        AddMedia {
+            track_id: STEM,
+            anchor: Anchor::Tied {
+                song: 3,
+                offset_s: 0.0,
+            },
+            channels: ChannelChoice::MonoMix,
+        },
+    )
+    .unwrap();
+    assert!(ctl.wait_media(std::time::Duration::from_secs(60)));
+    ctl.save_show(None).unwrap();
+}
+
+impl Shots {
+    fn readme_script(&mut self, ctx: &egui::Context) {
+        let t = self.elapsed();
+        match self.step {
+            0 => {
+                if t > 1.0 && (self.app.ctl.waves().len() >= 36 || t > 30.0) {
+                    self.app.follow = false;
+                    self.next();
+                }
+            }
+            1 => {
+                self.app.ctl.record().unwrap();
+                self.app.ctl.set_click_on(true).unwrap();
+                self.next();
+            }
+            // The closer starts: Go, with its keys stem and the click at
+            // its tempo; a tap run checks the tempo.
+            2 => {
+                self.fit(262.0);
+                if t > 3.0 && !self.marked {
+                    self.marked = true;
+                    let ctl = &mut self.app.ctl;
+                    ctl.pick_next_song(Some(3)).unwrap();
+                    ctl.go().unwrap();
+                }
+                if t > 30.0 && self.app.ctl.tap_count() == 0 {
+                    let now = Instant::now();
+                    for k in (0..6).rev() {
+                        let at = now - std::time::Duration::from_secs_f64(k as f64 * 60.0 / 141.0);
+                        self.app.ctl.tap_at(at);
+                    }
+                }
+                if t > 40.0 {
+                    self.shoot(ctx, "readme-hero");
+                    self.next();
+                }
+            }
+            3 => {
+                self.app.setlist.open = true;
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-setlist");
+                    self.next();
+                }
+            }
+            4 => {
+                self.app.setlist.open = false;
+                self.app.main_view = osmt_app::app::View::MeterBridge;
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-meters");
+                    self.next();
+                }
+            }
+            5 => {
+                self.app.main_view = osmt_app::app::View::Lanes;
+                self.app.ctl.set_click_on(false).unwrap();
+                self.app.ctl.stop_recording().unwrap();
+                self.next();
+            }
+            6 => {
+                if t < 2.0 {
+                    return;
+                }
+                let ctl = &mut self.app.ctl;
+                for (take, name) in [(1, "Opener"), (2, "Ballad"), (3, "Closer")] {
+                    ctl.rename_take(take, name).unwrap();
+                }
+                ctl.select_section_at((140.0 * RATE) as u64);
+                ctl.toggle_loop();
+                ctl.seek((150.0 * RATE) as u64);
+                ctl.play().unwrap();
+                self.next();
+            }
+            7 => {
+                let len = self.app.ctl.timeline_length() as f64 / RATE;
+                self.fit(len);
+                if t > 5.0 {
+                    self.shoot(ctx, "readme-soundcheck");
+                    self.next();
+                }
+            }
+            8 => {
+                if t < 0.1 {
+                    self.app.ctl.pause();
+                    self.app.open_export_daw();
+                }
+                if t > 1.0 {
+                    self.shoot(ctx, "readme-export-daw");
+                    self.next();
+                }
+            }
+            _ => {
+                eprintln!("done: {}", self.rec.display());
+                std::process::exit(0);
+            }
+        }
+    }
+}
+
 impl eframe::App for Shots {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.draw(ui);
@@ -562,6 +761,7 @@ impl eframe::App for Shots {
 fn main() -> eframe::Result {
     let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let (work, out) = (args[0].clone(), args[1].clone());
+    let readme = args.get(2).is_some_and(|a| a.as_os_str() == "readme");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(&out).unwrap();
 
@@ -572,7 +772,6 @@ fn main() -> eframe::Result {
         .iter()
         .map(|a| a[(LIVE_AT * RATE) as usize..].to_vec())
         .collect();
-    drop(audio);
     let device = Device::fake(FakeConfig {
         name: "Fake Device".into(),
         channels: 32,
@@ -583,6 +782,10 @@ fn main() -> eframe::Result {
     });
     let mut ctl = Controller::with_device(Settings::default(), device).unwrap();
     ctl.open_folder(&rec).unwrap();
+    if readme {
+        readme_setup(&mut ctl, &work, &audio);
+    }
+    drop(audio);
     let app = OsmtApp::new(ctl);
 
     let options = eframe::NativeOptions {
@@ -604,6 +807,7 @@ fn main() -> eframe::Result {
                 since: Instant::now(),
                 waiting: None,
                 marked: false,
+                readme,
             }))
         }),
     )

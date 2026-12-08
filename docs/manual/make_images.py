@@ -7,8 +7,9 @@ The screenshots come from the real app, driven by
     cargo run --release -p osmt-app --example manual_shots -- <work dir> <shots dir>
     python docs/manual/make_images.py <shots dir> <inter font dir>
 
-Writes docs/manual/images/ (full shots, crops, the annotated window tour)
-and assets/screenshots/hero.png for the README. Needs Pillow.
+Writes docs/manual/images/ (full shots, crops, the annotated window tour).
+The README's screenshots come from assets/screenshots/make_readme_images.py.
+Needs Pillow.
 """
 import sys
 from pathlib import Path
@@ -17,7 +18,6 @@ from PIL import Image, ImageDraw, ImageFont
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "images"
-REPO = HERE.parent.parent
 ORANGE = (217, 138, 80)
 INK = (27, 27, 31)
 CREAM = (245, 239, 230)
@@ -90,11 +90,7 @@ def main(shots: Path, fonts: Path):
     if phone.exists():
         Image.open(phone).convert("RGB").save(OUT / "phone.png", optimize=True)
 
-    readme = REPO / "assets" / "screenshots"
-    readme.mkdir(parents=True, exist_ok=True)
-    full["hero"].resize((1600, 1000), Image.LANCZOS).save(
-        readme / "hero.png", optimize=True)
-    print("images written to", OUT, "and", readme)
+    print("images written to", OUT)
 
 
 if __name__ == "__main__":
