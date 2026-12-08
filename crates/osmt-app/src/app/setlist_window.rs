@@ -340,11 +340,13 @@ impl OsmtApp {
         let count = setlist.songs.len();
         ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("setlist-grid")
-                .num_columns(9)
+                .num_columns(10)
                 .striped(true)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    for h in ["#", "Song", "Target", "BPM", "Time", "Auto", "Next", "", ""] {
+                    for h in [
+                        "#", "Song", "Target", "BPM", "Time", "Auto", "Next", "Mix", "", "",
+                    ] {
                         ui.label(RichText::new(h).strong());
                     }
                     ui.end_row();
@@ -585,6 +587,29 @@ impl OsmtApp {
             let r = self.ctl.pick_next_song(Some(id));
             self.report(r);
         }
+
+        // The song's section mix (FR-40).
+        ui.horizontal(|ui| match &song.mix {
+            Some(m) => {
+                ui.label(RichText::new("● Mix").color(AHEAD)).on_hover_text(format!(
+                    "This song has a mix of {} tracks; its start marker gets a copy, and with                      Section mixes on the stereo mix switches to it",
+                    m.0.len()
+                ));
+                if ui
+                    .small_button("Clear")
+                    .on_hover_text("Clear mix: the song uses the mix before it")
+                    .clicked()
+                {
+                    let r = self.ctl.set_song_mix(id, None).map(|_| ());
+                    self.report(r);
+                }
+            }
+            None => {
+                ui.weak("–").on_hover_text(
+                    "No mix: save one from the mixer with Save to song, in the song's section",
+                );
+            }
+        });
 
         ui.horizontal(|ui| {
             if ui.add_enabled(i > 0, Button::new("⏶").small()).clicked() {

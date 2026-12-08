@@ -15,15 +15,17 @@
 //!   to the stereo mix instead). While recording or idle it never touches
 //!   them: the stereo mix carries the live inputs of the record tracks and
 //!   the play tracks.
-//! - Every tick the gains follow the mix and the lane M/S
-//!   ([`osmt_core::listen_gains`]) and the master level.
+//! - Every tick the gains follow the mix in effect (the base mix or a
+//!   section's, FR-40) and the lane M/S ([`osmt_core::listen_gains_in`])
+//!   and the master level; in playback the player also gets the sections'
+//!   gain schedule.
 //! - A stereo device that fails or stops is dropped with a warning and
 //!   opened again every [`RETRY`] until it returns; the main device,
 //!   recording and device outputs never notice.
 
 use std::time::{Duration, Instant};
 
-use osmt_core::{listen_gains, mix_level_gain};
+use osmt_core::{listen_gains_in, mix_level_gain};
 use osmt_engine::{Device, MeterReader, MeterValue, MixBus, StereoOut, StereoStatus, StereoTarget};
 
 use super::Controller;
@@ -357,11 +359,13 @@ impl Controller {
     /// player's routes in playback, else the live inputs (summed per input
     /// channel over the available record tracks) and the play tracks'
     /// lanes.
-    pub(super) fn stereo_sync_gains(&self) {
+    pub(super) fn stereo_sync_gains(&mut self) {
         if !self.stereo.on {
             return;
         }
-        let gains = listen_gains(&self.show);
+        // In playback the sections switch at their exact samples (FR-40).
+        self.section_sync_player();
+        let gains = listen_gains_in(&self.show, self.mix_in_effect());
         if let Some(p) = &self.player {
             for &(id, l, r) in &gains {
                 let _ = p.set_mix_gain(id, l, r);

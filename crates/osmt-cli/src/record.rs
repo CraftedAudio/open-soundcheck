@@ -319,7 +319,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
                 own,
             )?;
             s.set_master_db(master_db);
-            crate::stereo::recorder_gains(&rec, &session.show);
+            crate::stereo::recorder_gains(&rec, &session.show, None);
             Some(s)
         }
         _ => None,
@@ -397,6 +397,8 @@ pub fn record(args: RecordArgs) -> Result<()> {
             None => eprintln!("Pre-roll: no available record track, nothing is kept."),
         }
     }
+    // Kept for the section mixes of the stereo mix (FR-40).
+    let mix_show = session.show.clone();
     let take = rec.record_with_backup(folder.clone(), session, backup)?;
     let pre_s = rec.last_pre_roll_samples() as f64 / f64::from(rec.input().sample_rate());
     if pre_s > 0.0 {
@@ -516,13 +518,22 @@ pub fn record(args: RecordArgs) -> Result<()> {
                     "Take {take:03} closed: {}.",
                     hms_tenths(length_samples as f64 / f64::from(rec.input().sample_rate()))
                 ),
-                RecorderEvent::MarkerAdded(m) => eprintln!(
-                    "Marker \"{}\" ({}) in take {:03} at sample {}.",
-                    m.name,
-                    m.source.label(),
-                    m.take,
-                    m.position_samples
-                ),
+                RecorderEvent::MarkerAdded(m) => {
+                    eprintln!(
+                        "Marker \"{}\" ({}) in take {:03} at sample {}.",
+                        m.name,
+                        m.source.label(),
+                        m.take,
+                        m.position_samples
+                    );
+                    // A song's section mix switches the stereo mix (FR-40).
+                    if let (Some(mix), true, true) =
+                        (&m.mix, mix_show.section_mixes, stereo.is_some())
+                    {
+                        crate::stereo::recorder_gains(&rec, &mix_show, Some(mix));
+                        eprintln!("Stereo mix: section \"{}\".", m.name);
+                    }
+                }
                 RecorderEvent::MarkerChanged(m) => {
                     eprintln!("Marker {} is now \"{}\".", m.id, m.name)
                 }

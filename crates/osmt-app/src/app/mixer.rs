@@ -13,6 +13,7 @@ use osmt_core::{Track, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB};
 use osmt_engine::MeterValue;
 
 use super::{draw_meter, paint_fade, parse_color, Fade, OsmtApp};
+use crate::controller::MixSection;
 use crate::selection::Click;
 
 const STRIP_W: f32 = 74.0;
@@ -96,8 +97,21 @@ impl OsmtApp {
             ui.separator();
             self.stereo_switch(ui);
         });
+        self.section_bar(ui);
         ui.separator();
-        let tracks: Vec<Track> = self.ctl.show().lanes().into_iter().cloned().collect();
+        // The strips show the mix in effect: the base mix or the current
+        // section's (FR-40).
+        let tracks: Vec<Track> = self
+            .ctl
+            .show()
+            .lanes()
+            .into_iter()
+            .map(|t| {
+                let mut t = t.clone();
+                t.mix = self.ctl.track_mix(&t);
+                t
+            })
+            .collect();
         let master_w = STRIP_W + 30.0;
         // Everything on a strip but the fader takes about 250 points.
         let fader_h = (ui.available_height() - 270.0).clamp(*FADER_H.start(), *FADER_H.end());
@@ -118,6 +132,53 @@ impl OsmtApp {
             });
             ui.separator();
             self.master_strip(ui, fader_h);
+        });
+    }
+
+    /// Section mixes (FR-40): the switch, the section the mixer edits and
+    /// its song, and **Save to song**.
+    fn section_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let mut on = self.ctl.section_mixes();
+            if ui
+                .checkbox(&mut on, "Section mixes")
+                .on_hover_text(
+                    "A mix per song or marker section (FR-40): mixer changes go to the current                      section, and playback switches mix at each marker. Off: one mix everywhere.",
+                )
+                .changed()
+            {
+                self.ctl.set_section_mixes(on);
+            }
+            let text = match self.ctl.mix_section() {
+                MixSection::Off => return,
+                MixSection::Base => "Editing: the base mix (before the first marker)".to_owned(),
+                MixSection::Marker { name, own, .. } => {
+                    let song = self
+                        .ctl
+                        .section_song()
+                        .map(|s| format!(" · song \"{}\"", s.name))
+                        .unwrap_or_default();
+                    let from = if own {
+                        ""
+                    } else {
+                        " (no mix of its own yet: continues the one before)"
+                    };
+                    format!("Editing section \"{name}\"{song}{from}")
+                }
+            };
+            ui.separator();
+            ui.label(RichText::new(text).strong());
+            if self.ctl.section_song().is_some() {
+                let r = ui
+                    .add_enabled(self.ctl.can_save_to_song(), Button::new("Save to song"))
+                    .on_hover_text(
+                        "Copy this section's mix to its setlist song, so the next show starts                          from it (the show only, never the recording)",
+                    );
+                if r.clicked() {
+                    let res = self.ctl.save_section_to_song();
+                    self.report(res);
+                }
+            }
         });
     }
 

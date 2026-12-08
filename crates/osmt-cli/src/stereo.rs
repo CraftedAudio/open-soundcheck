@@ -10,7 +10,9 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
-use osmt_core::{listen_gains, mix_level_gain, ShowConfig};
+use osmt_core::{
+    listen_gains, listen_gains_in, mix_level_gain, GainSchedule, MixSnapshot, Session, ShowConfig,
+};
 use osmt_engine::{Device, MixBus, Player, Recorder, StereoOut, StereoTarget};
 
 /// Time between attempts to open a failed stereo device.
@@ -170,19 +172,28 @@ impl CliStereo {
     }
 }
 
-/// Sends the show's base mix (with its lane mutes and solos) to a player.
-pub fn player_gains(player: &Player, show: &ShowConfig) {
+/// Sends the session's show mix (with its lane mutes and solos) to a
+/// player: the base mix, and with section mixes on the markers' sections,
+/// switching at each marker's sample (FR-40).
+pub fn player_gains(player: &mut Player, session: &Session) {
+    let show = &session.show;
     for (id, l, r) in listen_gains(show) {
         let _ = player.set_mix_gain(id, l, r);
     }
+    let schedule = show
+        .section_mixes
+        .then(|| GainSchedule::of_session(session, show))
+        .filter(|g| !g.sections.is_empty());
+    player.set_mix_schedule(schedule.as_ref());
 }
 
-/// Sends the show's base mix to a recorder: live inputs summed per input
-/// channel over the available record tracks, and the play tracks.
-pub fn recorder_gains(rec: &Recorder, show: &ShowConfig) {
+/// Sends the show's mix to a recorder: the base mix, or a section's
+/// (FR-40) — live inputs summed per input channel over the available
+/// record tracks, and the play tracks.
+pub fn recorder_gains(rec: &Recorder, show: &ShowConfig, section: Option<&MixSnapshot>) {
     let n = rec.input().channels();
     let mut inputs = vec![(0.0f32, 0.0f32); usize::from(n)];
-    for (t, (id, l, r)) in show.tracks().iter().zip(listen_gains(show)) {
+    for (t, (id, l, r)) in show.tracks().iter().zip(listen_gains_in(show, section)) {
         if t.is_play() {
             rec.set_mix_play_gain(id, l, r);
         } else if t.is_available(u32::from(n)) {

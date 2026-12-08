@@ -2104,6 +2104,7 @@ Click to switch on or off; right-click for the length.",
                 ui.label("None yet. Press M to add one at the playhead.");
             }
             let mut delete = None;
+            let mut clear_mix = None;
             let mut markers: Vec<_> = session
                 .markers
                 .iter()
@@ -2138,6 +2139,17 @@ Click to switch on or off; right-click for the length.",
                         *buf = m.name.clone();
                     }
                     self.marker_tempo_button(ui, m);
+                    // Its section mix (FR-40): shown, and can be cleared.
+                    if m.mix.is_some() {
+                        let r = ui
+                            .small_button(RichText::new("Mix ✕").color(MIX_MARK))
+                            .on_hover_text(
+                                "This section has its own mix (FR-40). Click to clear it: the                                  section continues the mix before it.",
+                            );
+                        if r.clicked() {
+                            clear_mix = Some(m.id);
+                        }
+                    }
                     if ui.button("✖").on_hover_text("Delete marker").clicked() {
                         delete = Some(m.id);
                     }
@@ -2154,6 +2166,10 @@ Click to switch on or off; right-click for the length.",
             if let Some(id) = delete {
                 let r = self.ctl.delete_marker(id);
                 self.marker_edits.remove(&id);
+                self.report(r);
+            }
+            if let Some(id) = clear_mix {
+                let r = self.ctl.set_marker_mix(id, None);
                 self.report(r);
             }
         });
@@ -2758,6 +2774,8 @@ struct LaneCtx<'a> {
 }
 
 /// Time selection shading over the lanes (FR-24).
+/// A marker with its own section mix (FR-40).
+const MIX_MARK: Color32 = Color32::from_rgb(40, 150, 200);
 const SELECTION_FILL: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 /// Time selection on the ruler.
 const SELECTION_RULER: Color32 = Color32::from_rgba_premultiplied(60, 60, 60, 60);

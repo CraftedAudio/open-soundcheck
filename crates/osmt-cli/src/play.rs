@@ -13,7 +13,8 @@
 //! - `mute N` / `solo N`: toggle by track number
 //! - `q`: quit
 //!
-//! `--stereo-out` plays to a stereo mix of the show's base mix instead of
+//! `--stereo-out` plays to a stereo mix of the show's mix (with section
+//! mixes on, each marker's section mix from its sample, FR-40) instead of
 //! the device outputs, which stay silent (FR-39).
 
 use std::path::PathBuf;
@@ -127,7 +128,7 @@ pub fn play(args: PlayArgs) -> Result<()> {
         (Some(arg), Some(bus)) => {
             let s = CliStereo::start(arg.clone(), bus, player.sample_rate(), &dev, false)?;
             s.set_master_db(master_db);
-            player_gains(&player, &session.show);
+            player_gains(&mut player, &session);
             player.set_device_outputs(false);
             eprintln!("The device outputs are silent: the playback goes to the stereo mix.");
             Some(s)
@@ -234,7 +235,7 @@ pub fn play(args: PlayArgs) -> Result<()> {
                                 }
                                 // The lane M/S apply to the stereo mix too.
                                 if stereo.is_some() {
-                                    player_gains(&player, &session.show);
+                                    player_gains(&mut player, &session);
                                 }
                             }
                             None => eprintln!("No playing track number \"{rest}\"."),
@@ -250,6 +251,7 @@ pub fn play(args: PlayArgs) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
+        player.flush_mix_schedule();
         if let Some(s) = &mut stereo {
             s.tick(&dev, false, master_db);
         }

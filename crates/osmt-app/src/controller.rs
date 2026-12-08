@@ -25,12 +25,14 @@ mod midi;
 mod play;
 mod preroll;
 mod remote;
+mod section;
 mod setlist;
 mod stereo;
 pub use console::ConsoleLink;
 pub use midi::MidiLink;
 pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;
+pub use section::MixSection;
 pub use setlist::{GoResult, GO_GUARD};
 pub use stereo::{StereoLink, StereoOpener, RETRY as STEREO_RETRY};
 
@@ -39,7 +41,8 @@ use std::time::{Duration, Instant};
 
 use osmt_core::{
     naming, rfc3339_utc, setlist::bpm_text, AutoState, DeviceInfo, ExportSection, MarkerKind,
-    MarkerSource, MarkerTempo, NewMarker, RecordingFolder, Session, ShowConfig, Take, Track,
+    MarkerSource, MarkerTempo, MixEdit, NewMarker, RecordingFolder, Session, ShowConfig, Take,
+    Track,
 };
 use osmt_engine::{
     AutoSplice, BackupState, Device, EngineError, ExportEvent, Exporter, InputConfig, MarkerEdit,
@@ -178,6 +181,8 @@ pub struct Controller {
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
     stereo: stereo::StereoCtl,
+    /// The gain schedule last sent to the player (FR-40).
+    sent_schedule: Option<Option<osmt_core::GainSchedule>>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -269,6 +274,7 @@ impl Controller {
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
             stereo: stereo::StereoCtl::default(),
+            sent_schedule: None,
         }
     }
 
@@ -621,42 +627,33 @@ impl Controller {
     }
 
     /// Sets the mix level of every listed track (FR-38; the stereo mix
-    /// only, never the device outputs or any file).
+    /// only, never the device outputs or any file): the base mix, or with
+    /// section mixes on the current section (FR-40).
     pub fn set_mix_level(&mut self, ids: &[u32], db: f64) -> AppResult<()> {
-        self.show.set_mix_level(ids, db)?;
-        self.show_dirty = true;
-        Ok(())
+        self.edit_mix(ids, MixEdit::Level(db))
     }
 
     /// Moves the mix level of every listed track by `delta_db`, keeping
     /// their offsets (a group fader move, FR-38).
     pub fn move_mix_level(&mut self, ids: &[u32], delta_db: f64) -> AppResult<()> {
-        self.show.move_mix_level(ids, delta_db)?;
-        self.show_dirty = true;
-        Ok(())
+        self.edit_mix(ids, MixEdit::Move(delta_db))
     }
 
     /// Sets the mix pan of every listed track (FR-38).
     pub fn set_pan(&mut self, ids: &[u32], pan: f64) -> AppResult<()> {
-        self.show.set_pan(ids, pan)?;
-        self.show_dirty = true;
-        Ok(())
+        self.edit_mix(ids, MixEdit::Pan(pan))
     }
 
     /// Sets the mix mute of every listed track (FR-38; the stereo mix only,
     /// unlike the lane M).
     pub fn set_mix_mute(&mut self, ids: &[u32], mute: bool) -> AppResult<()> {
-        self.show.set_mix_mute(ids, mute)?;
-        self.show_dirty = true;
-        Ok(())
+        self.edit_mix(ids, MixEdit::Mute(mute))
     }
 
     /// Sets the mix polarity of every listed track (FR-38; the stereo mix
     /// only).
     pub fn set_mix_invert(&mut self, ids: &[u32], invert: bool) -> AppResult<()> {
-        self.show.set_mix_invert(ids, invert)?;
-        self.show_dirty = true;
-        Ok(())
+        self.edit_mix(ids, MixEdit::Invert(invert))
     }
 
     /// Sets the stereo mix's master level (FR-38).
@@ -1021,6 +1018,7 @@ impl Controller {
             song: None,
             tempo: None,
             via: None,
+            mix: None,
         })?;
         folder.save_session(s)?;
         Ok(())
@@ -1242,6 +1240,7 @@ impl Controller {
             self.playhead = p.position();
         }
         self.player_key.clear();
+        self.sent_schedule = None;
     }
 
     fn ensure_player(&mut self) -> AppResult<()> {
@@ -1302,6 +1301,7 @@ impl Controller {
         self.play_meter = MeterReader::new(p.routes().len());
         self.player_key = routing_key(&self.show);
         self.player = Some(p);
+        self.sent_schedule = None;
         self.stereo_tick(Instant::now());
         Ok(())
     }
