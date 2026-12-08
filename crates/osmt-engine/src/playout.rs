@@ -64,6 +64,7 @@ use crate::error::{EngineError, Result};
 use crate::input::StreamStats;
 use crate::meters::Meters;
 use crate::output::{open_output, OutputConfig, OutputStream, Render};
+use crate::stereo::{MixBus, MixTap, PairOut, TapGains};
 
 /// Frames read per step.
 const CHUNK: usize = 4096;
@@ -438,6 +439,10 @@ pub(crate) struct PlayoutProcessor {
     print_buf: Box<[f32]>,
     print_blocks: rtrb::Producer<PrintBlock>,
     print_samples: rtrb::Producer<f32>,
+    /// The lanes into the stereo mix, before their send level (FR-39).
+    tap: Option<MixTap>,
+    /// The stereo mix on a pair of these outputs (FR-39).
+    pair: Option<PairOut>,
 }
 
 impl Render for PlayoutProcessor {
@@ -506,6 +511,9 @@ impl PlayoutProcessor {
             self.print_lanes += usize::from(*on);
         }
         self.mix_out(n);
+        if let Some(p) = &mut self.pair {
+            p.write(&mut self.mix, self.out_channels, n);
+        }
         if armed {
             self.push_print(frame, n, until);
         }
@@ -670,6 +678,10 @@ impl PlayoutProcessor {
         let mut limited = 0u64;
         let pl = self.print_lanes;
         let mut printed = 0usize;
+        let mut tap = self.tap.as_mut();
+        if !tap.as_mut().is_some_and(|t| t.begin(n)) {
+            tap = None;
+        }
         for l in 0..lanes {
             let target = f32::from_bits(self.shared.gains[l].load(Ordering::Relaxed));
             let from = self.last_gain[l];
@@ -683,6 +695,12 @@ impl PlayoutProcessor {
                 printed += 1;
                 printed - 1
             });
+            if let Some(t) = tap.as_mut().filter(|t| t.live(l)) {
+                // The lane as summed, before its send level (FR-39).
+                for j in 0..n {
+                    t.add(l, j, self.lane_buf[j * lanes + l]);
+                }
+            }
             for j in 0..n {
                 let mut s = self.lane_buf[j * lanes + l] * (send_from + send_step * (j + 1) as f32);
                 if s.abs() > 1.0 {
@@ -700,6 +718,9 @@ impl PlayoutProcessor {
             self.shared.meters.record(l, peak);
             self.last_gain[l] = target;
             self.last_send[l] = send;
+        }
+        if let Some(t) = tap {
+            t.end();
         }
         // Lanes that share an output channel are summed: limit and count.
         for s in &mut self.mix[..n * oc] {
@@ -1531,6 +1552,8 @@ pub(crate) struct Playout {
     fresh: bool,
     /// The print ring's reading end until the writer takes it (FR-33).
     print: Option<PrintSource>,
+    /// The lanes' gains into the stereo mix (FR-39).
+    mix_gains: Option<Arc<TapGains>>,
 }
 
 /// What a cue plays.
@@ -1545,7 +1568,9 @@ impl Playout {
     /// Opens `device`'s outputs for `lanes`. `input` is the input stream's
     /// counters (the output's frames count from the input's); `until` is
     /// the stop frame shared with the disk writer; `control` gets the
-    /// queues for song starts and the click.
+    /// queues for song starts and the click; `bus` the stereo mix's
+    /// (FR-39).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn open(
         device: &Device,
         config: &OutputConfig,
@@ -1554,6 +1579,7 @@ impl Playout {
         until: Arc<AtomicU64>,
         control: Arc<PlayControl>,
         opts: PlayoutOptions,
+        bus: Option<&MixBus>,
     ) -> Result<Self> {
         let (out_channels, rate) = crate::output::output_format(device, config)?;
         if lanes.is_empty() {
@@ -1595,6 +1621,8 @@ impl Playout {
         let (print_samples, print_samples_rx) = rtrb::RingBuffer::new(n * print_frames);
         let (print_blocks, print_blocks_rx) = rtrb::RingBuffer::new(print_frames / 16 + 64);
         let oc = usize::from(out_channels);
+        let tap = bus.map(|b| b.tap(n, rate));
+        let mix_gains = tap.as_ref().map(MixTap::gains);
         let processor = PlayoutProcessor {
             shared: shared.clone(),
             ring: cons,
@@ -1629,6 +1657,8 @@ impl Playout {
             print_buf: vec![0.0; MIX_FRAMES * n].into_boxed_slice(),
             print_blocks,
             print_samples,
+            tap,
+            pair: bus.map(|b| b.pair_out(rate)),
         };
         let errors = shared.clone();
         let output = open_output(device, config, processor, move || {
@@ -1689,6 +1719,7 @@ impl Playout {
                 blocks: print_blocks_rx,
                 samples: print_samples_rx,
             }),
+            mix_gains,
         })
     }
 
@@ -1801,6 +1832,22 @@ impl Playout {
         for (i, l) in self.lanes.iter().enumerate() {
             if l.track_id == track_id {
                 self.shared.sends[i].store(gain.to_bits(), Ordering::Release);
+                found = true;
+            }
+        }
+        found
+    }
+
+    /// Sets a play track's gains into the stereo mix (FR-39); returns
+    /// whether it has a lane.
+    pub(crate) fn set_mix_gain(&self, track_id: u32, l: f32, r: f32) -> bool {
+        let Some(g) = &self.mix_gains else {
+            return false;
+        };
+        let mut found = false;
+        for (i, lane) in self.lanes.iter().enumerate() {
+            if lane.track_id == track_id {
+                g.set(i, l, r);
                 found = true;
             }
         }

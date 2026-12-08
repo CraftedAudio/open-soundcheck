@@ -34,6 +34,7 @@ use crate::output::{
     PlaybackProducer, PlaybackShared, Segment,
 };
 use crate::playout::PlaySources;
+use crate::stereo::{MixBus, MixTap, TapGains};
 
 /// Default playback ring length in seconds.
 pub const DEFAULT_PLAYBACK_RING_SECONDS: f64 = 3.0;
@@ -115,6 +116,8 @@ pub struct Player {
     range: (u64, u64),
     loop_range: Option<(u64, u64)>,
     recording_folder: PathBuf,
+    /// The routes' gains into the stereo mix (FR-39).
+    mix_gains: Option<Arc<TapGains>>,
 }
 
 impl std::fmt::Debug for Player {
@@ -136,6 +139,19 @@ impl Player {
         folder: &RecordingFolder,
         session: &Session,
         options: PlayerOptions,
+    ) -> Result<Self> {
+        Self::open_with_mix(device, config, folder, session, options, None)
+    }
+
+    /// [`open`](Self::open), with the tracks also feeding the stereo mix of
+    /// `bus` (FR-39) while it is on.
+    pub fn open_with_mix(
+        device: &Device,
+        config: &OutputConfig,
+        folder: &RecordingFolder,
+        session: &Session,
+        options: PlayerOptions,
+        bus: Option<&MixBus>,
     ) -> Result<Self> {
         let config = OutputConfig {
             sample_rate: config.sample_rate.or(Some(session.show.sample_rate)),
@@ -185,12 +201,16 @@ impl Player {
         let prefill =
             ((f64::from(rate) * options.prefill_seconds.max(0.0)) as usize).min(ring_frames);
         let (producer, consumer) = playback_ring(tracks, ring_frames);
+        let tap = bus.map(|b| b.tap(tracks, rate));
+        let mix_gains = tap.as_ref().map(MixTap::gains);
         let processor = OutputProcessor::new(
             shared.clone(),
             consumer,
             usize::from(out_channels),
             routes.iter().map(|r| r.channel as usize - 1).collect(),
             prefill,
+            tap,
+            bus.map(|b| b.pair_out(rate)),
         );
         let errors = shared.clone();
         let output = open_output(device, &config, processor, move || {
@@ -275,6 +295,7 @@ impl Player {
             range,
             loop_range: None,
             recording_folder: folder.root().to_path_buf(),
+            mix_gains,
         };
         player.update_gains();
         Ok(player)
@@ -430,6 +451,22 @@ impl Player {
         self.trims[i] = gain;
         self.update_gains();
         Ok(())
+    }
+
+    /// Sets a track's gains into the stereo mix (FR-39), taken before its
+    /// send level and mute (the stereo mix's own gains carry those).
+    pub fn set_mix_gain(&self, track_id: u32, l: f32, r: f32) -> Result<()> {
+        let i = self.route_index(track_id)?;
+        if let Some(g) = &self.mix_gains {
+            g.set(i, l, r);
+        }
+        Ok(())
+    }
+
+    /// Whether the device outputs play (FR-39: off while the stereo mix
+    /// plays the playback instead). Ramped over one buffer.
+    pub fn set_device_outputs(&self, on: bool) {
+        self.shared.outputs_on.store(on, Ordering::Relaxed);
     }
 
     /// Whether a track is muted / soloed.

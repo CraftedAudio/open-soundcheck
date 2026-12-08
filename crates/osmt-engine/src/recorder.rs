@@ -46,6 +46,7 @@ use crate::playout::{
     DEFAULT_HEAD_SECONDS,
 };
 use crate::preroll::{pre_roll_plan, PreRollBuf, PreRollInfo};
+use crate::stereo::MixBus;
 
 /// Default capture ring length in seconds (NFR-03 requires at least 2 s).
 pub const DEFAULT_RING_SECONDS: f64 = 3.0;
@@ -103,6 +104,9 @@ pub struct RecorderOptions {
     /// Backup copy settings (FR-32); the backup folder is given per
     /// recording, see [`Recorder::record_with_backup`].
     pub backup: BackupOptions,
+    /// The stereo mix's bus (FR-39): the live inputs and the play tracks
+    /// feed it while it is on. `None`: no stereo mix.
+    pub mix_bus: Option<MixBus>,
 }
 
 impl Default for RecorderOptions {
@@ -121,6 +125,7 @@ impl Default for RecorderOptions {
             peak_event_interval: Duration::from_millis(100),
             autosave_interval: Duration::from_secs(10),
             backup: BackupOptions::default(),
+            mix_bus: None,
         }
     }
 }
@@ -328,6 +333,8 @@ pub struct Recorder {
     print_missing: Arc<AtomicU64>,
     /// Pre-roll samples of the latest recording's first take (FR-35).
     last_pre_roll: u64,
+    /// The stereo mix's bus (FR-39).
+    mix_bus: Option<MixBus>,
 }
 
 impl std::fmt::Debug for Recorder {
@@ -349,7 +356,8 @@ impl Recorder {
             head_seconds: options.play_head_seconds,
             head_bytes: options.play_head_bytes,
         };
-        let (input, capture) = open_capture(device, config, ring)?;
+        let mix_bus = options.mix_bus.clone();
+        let (input, capture) = open_capture(device, config, ring, mix_bus.as_ref())?;
         let (cmd_tx, cmd_rx) = unbounded();
         let (ev_tx, ev_rx) = unbounded();
         let play_until = Arc::new(AtomicU64::new(u64::MAX));
@@ -391,6 +399,7 @@ impl Recorder {
             draining,
             print_missing,
             last_pre_roll: 0,
+            mix_bus,
         })
     }
 
@@ -739,6 +748,7 @@ impl Recorder {
             self.play_until.clone(),
             self.control.clone(),
             self.play_opts,
+            self.mix_bus.as_ref(),
         )?;
         p.cue(live_cue(
             show,
@@ -809,6 +819,25 @@ impl Recorder {
         self.playout
             .as_ref()
             .is_some_and(|p| p.set_mute(track_id, muted))
+    }
+
+    /// Sets the live inputs' gains into the stereo mix (FR-39), by input
+    /// channel (index 0 = channel 1).
+    pub fn set_mix_input_gains(&self, gains: &[(f32, f32)]) {
+        self.input.set_mix_gains(gains);
+    }
+
+    /// Sets a play track's gains into the stereo mix (FR-39), taken before
+    /// its send level. Returns whether it has a lane.
+    pub fn set_mix_play_gain(&self, track_id: u32, l: f32, r: f32) -> bool {
+        self.playout
+            .as_ref()
+            .is_some_and(|p| p.set_mix_gain(track_id, l, r))
+    }
+
+    /// Whether a play-track output stream is open on the device.
+    pub fn has_play_output(&self) -> bool {
+        self.playout.is_some()
     }
 
     /// Sets a play track's send level as a linear gain (FR-34, see

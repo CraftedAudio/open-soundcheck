@@ -90,6 +90,10 @@ hound = "3.5.1"
 [profile.dev.package.osmt-wav]
 opt-level = 3
 
+# The stereo mix's resampler (FR-39) runs in real time in tests too.
+[profile.dev.package.rubato]
+opt-level = 3
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 

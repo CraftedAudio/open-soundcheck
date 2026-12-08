@@ -48,6 +48,7 @@ mod playout;
 mod preroll;
 mod recorder;
 mod recovery;
+mod stereo;
 
 #[cfg(windows)]
 mod asio_panel;
@@ -83,6 +84,7 @@ pub use recorder::{
     DEFAULT_RING_SECONDS,
 };
 pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};
+pub use stereo::{MixBus, StereoOut, StereoStatus, StereoTarget, DEFAULT_STEREO_LATENCY_MS};
 
 // Unit tests run the callback under assert_no_alloc; this makes any
 // allocation inside it abort the test binary.

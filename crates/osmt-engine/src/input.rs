@@ -17,6 +17,7 @@ use crate::capture::{capture_ring, CaptureConsumer, CaptureProducer, Pushed};
 use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::meters::Meters;
+use crate::stereo::{MixBus, MixTap, TapGains, TAP_FRAMES};
 
 /// Requested input settings. `None` uses the device default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -74,6 +75,14 @@ pub(crate) struct InputProcessor {
     block_peaks: Box<[f32]>,
     capture: Option<CaptureProducer>,
     device_frame: u64,
+    /// Live inputs into the stereo mix (FR-39), by input channel.
+    tap: Option<MixTap>,
+}
+
+impl std::fmt::Debug for MixTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MixTap")
+    }
 }
 
 impl std::fmt::Debug for CaptureProducer {
@@ -88,6 +97,7 @@ impl InputProcessor {
         meters: Arc<Meters>,
         stats: Arc<StreamStats>,
         capture: Option<CaptureProducer>,
+        tap: Option<MixTap>,
     ) -> Self {
         InputProcessor {
             meters,
@@ -96,6 +106,7 @@ impl InputProcessor {
             block_peaks: vec![0.0; channels.max(1)].into_boxed_slice(),
             capture,
             device_frame: 0,
+            tap,
         }
     }
 
@@ -127,6 +138,9 @@ impl InputProcessor {
         for (ch, &p) in self.block_peaks.iter().enumerate() {
             self.meters.record(ch, p);
         }
+        if let Some(tap) = &mut self.tap {
+            mix_inputs(tap, data, self.channels, frames as usize, to_f32);
+        }
         if let Some(capture) = &mut self.capture {
             let pushed = capture.push(data, frames as usize, self.device_frame, to_f32);
             if pushed == Pushed::Dropped {
@@ -141,6 +155,35 @@ impl InputProcessor {
         // is in the capture ring or recorded as dropped.
         self.stats.frames.fetch_add(frames, Ordering::Release);
         self.stats.callbacks.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Adds the live inputs to the stereo mix (FR-39): each channel times its
+/// gains, in steps of at most [`TAP_FRAMES`]. Arithmetic only.
+#[inline]
+fn mix_inputs<T: Copy>(
+    tap: &mut MixTap,
+    data: &[T],
+    channels: usize,
+    frames: usize,
+    to_f32: &impl Fn(T) -> f32,
+) {
+    let mut f0 = 0;
+    while f0 < frames {
+        let n = (frames - f0).min(TAP_FRAMES);
+        if !tap.begin(n) {
+            return;
+        }
+        for ch in 0..channels {
+            if !tap.live(ch) {
+                continue;
+            }
+            for f in 0..n {
+                tap.add(ch, f, to_f32(data[(f0 + f) * channels + ch]));
+            }
+        }
+        tap.end();
+        f0 += n;
     }
 }
 
@@ -166,6 +209,8 @@ pub struct InputStream {
     sample_format: String,
     errors_logged: u64,
     kind: StreamKind,
+    /// The live inputs' gains into the stereo mix, by channel (FR-39).
+    mix_gains: Option<Arc<TapGains>>,
 }
 
 impl std::fmt::Debug for InputStream {
@@ -188,6 +233,18 @@ impl InputStream {
     /// Callback counters.
     pub fn stats(&self) -> &Arc<StreamStats> {
         &self.stats
+    }
+
+    /// Sets the live inputs' gains into the stereo mix (FR-39): `gains[i]`
+    /// is input channel i + 1's left and right gain; channels not listed
+    /// get none. Nothing happens without a mix bus.
+    pub fn set_mix_gains(&self, gains: &[(f32, f32)]) {
+        if let Some(g) = &self.mix_gains {
+            for slot in 0..g.len() {
+                let (l, r) = gains.get(slot).copied().unwrap_or((0.0, 0.0));
+                g.set(slot, l, r);
+            }
+        }
     }
 
     /// Number of input channels.
@@ -264,7 +321,7 @@ const PREFERRED_FORMATS: [cpal::SampleFormat; 5] = [
 /// Opens and starts an input stream on all of `device`'s input channels
 /// (meters only, no capture ring).
 pub fn open_input(device: &Device, config: &InputConfig) -> Result<InputStream> {
-    open_stream(device, config, None).map(|(s, _)| s)
+    open_stream(device, config, None, None).map(|(s, _)| s)
 }
 
 /// Opens an input stream that also feeds a capture ring of `ring_seconds`.
@@ -272,8 +329,9 @@ pub(crate) fn open_capture(
     device: &Device,
     config: &InputConfig,
     ring_seconds: f64,
+    bus: Option<&MixBus>,
 ) -> Result<(InputStream, CaptureConsumer)> {
-    let (s, c) = open_stream(device, config, Some(ring_seconds))?;
+    let (s, c) = open_stream(device, config, Some(ring_seconds), bus)?;
     let c = c.ok_or_else(|| EngineError::Backend("capture ring missing".into()))?;
     Ok((s, c))
 }
@@ -282,11 +340,12 @@ fn open_stream(
     device: &Device,
     config: &InputConfig,
     ring_seconds: Option<f64>,
+    bus: Option<&MixBus>,
 ) -> Result<(InputStream, Option<CaptureConsumer>)> {
     match &device.inner {
-        DeviceInner::Cpal(dev) => open_cpal(dev, config, ring_seconds),
+        DeviceInner::Cpal(dev) => open_cpal(dev, config, ring_seconds, bus),
         #[cfg(feature = "fake-device")]
-        DeviceInner::Fake(fake) => open_fake(fake, config, ring_seconds),
+        DeviceInner::Fake(fake) => open_fake(fake, config, ring_seconds, bus),
     }
 }
 
@@ -296,10 +355,16 @@ type ProcessorParts = (
     Arc<Meters>,
     Arc<StreamStats>,
     Option<CaptureConsumer>,
+    Option<Arc<TapGains>>,
 );
 
 /// Builds the processor (and capture ring, if wanted) for a stream.
-fn make_processor(channels: usize, sample_rate: u32, ring_seconds: Option<f64>) -> ProcessorParts {
+fn make_processor(
+    channels: usize,
+    sample_rate: u32,
+    ring_seconds: Option<f64>,
+    bus: Option<&MixBus>,
+) -> ProcessorParts {
     let meters = Arc::new(Meters::new(channels));
     let stats = Arc::new(StreamStats::default());
     let (producer, consumer) = match ring_seconds {
@@ -310,14 +375,17 @@ fn make_processor(channels: usize, sample_rate: u32, ring_seconds: Option<f64>) 
         }
         None => (None, None),
     };
-    let processor = InputProcessor::new(channels, meters.clone(), stats.clone(), producer);
-    (processor, meters, stats, consumer)
+    let tap = bus.map(|b| b.tap(channels, sample_rate));
+    let gains = tap.as_ref().map(MixTap::gains);
+    let processor = InputProcessor::new(channels, meters.clone(), stats.clone(), producer, tap);
+    (processor, meters, stats, consumer, gains)
 }
 
 fn open_cpal(
     dev: &cpal::Device,
     config: &InputConfig,
     ring_seconds: Option<f64>,
+    bus: Option<&MixBus>,
 ) -> Result<(InputStream, Option<CaptureConsumer>)> {
     let ranges: Vec<cpal::SupportedStreamConfigRange> = dev.supported_input_configs()?.collect();
     let channels = ranges
@@ -359,8 +427,8 @@ fn open_cpal(
         sample_rate: rate,
         buffer_size,
     };
-    let (processor, meters, stats, consumer) =
-        make_processor(usize::from(channels), rate, ring_seconds);
+    let (processor, meters, stats, consumer, mix_gains) =
+        make_processor(usize::from(channels), rate, ring_seconds, bus);
     let format = range.sample_format();
     let stream = match format {
         cpal::SampleFormat::F32 => build::<f32>(dev, stream_config, processor, &stats),
@@ -383,6 +451,7 @@ fn open_cpal(
             sample_format: format.to_string(),
             errors_logged: 0,
             kind: StreamKind::Cpal(stream),
+            mix_gains,
         },
         consumer,
     ))
@@ -418,6 +487,7 @@ fn open_fake(
     fake: &crate::fake::FakeConfig,
     config: &InputConfig,
     ring_seconds: Option<f64>,
+    bus: Option<&MixBus>,
 ) -> Result<(InputStream, Option<CaptureConsumer>)> {
     use crate::fake::{FakeSource, FakeSpeed, FakeThread};
     let mut cfg = fake.clone();
@@ -433,8 +503,8 @@ fn open_fake(
         ));
     }
     let channels = usize::from(cfg.channels);
-    let (processor, meters, stats, consumer) =
-        make_processor(channels, cfg.sample_rate, ring_seconds);
+    let (processor, meters, stats, consumer, mix_gains) =
+        make_processor(channels, cfg.sample_rate, ring_seconds, bus);
     let kind = if cfg.speed == FakeSpeed::Manual {
         StreamKind::FakeManual(Box::new((FakeSource::new(&cfg), processor)))
     } else {
@@ -453,6 +523,7 @@ fn open_fake(
             sample_format: "f32".into(),
             errors_logged: 0,
             kind,
+            mix_gains,
         },
         consumer,
     ))
@@ -466,7 +537,11 @@ mod tests {
     fn processor(ch: usize) -> (InputProcessor, Arc<Meters>, Arc<StreamStats>) {
         let m = Arc::new(Meters::new(ch));
         let s = Arc::new(StreamStats::default());
-        (InputProcessor::new(ch, m.clone(), s.clone(), None), m, s)
+        (
+            InputProcessor::new(ch, m.clone(), s.clone(), None, None),
+            m,
+            s,
+        )
     }
 
     #[test]

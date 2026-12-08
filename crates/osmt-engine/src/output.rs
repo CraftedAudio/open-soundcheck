@@ -25,6 +25,7 @@ use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::input::InputConfig;
 use crate::meters::Meters;
+use crate::stereo::{MixTap, PairOut};
 
 /// Output stream settings (same fields as [`InputConfig`]).
 pub type OutputConfig = InputConfig;
@@ -68,6 +69,9 @@ pub(crate) struct PlaybackShared {
     pub meters: Arc<Meters>,
     pub frames: AtomicU64,
     pub errors: AtomicU64,
+    /// The device outputs play (false while the playback goes to the
+    /// stereo mix instead, FR-39).
+    pub outputs_on: AtomicBool,
 }
 
 impl PlaybackShared {
@@ -90,6 +94,7 @@ impl PlaybackShared {
             meters: Arc::new(Meters::new(tracks)),
             frames: AtomicU64::new(0),
             errors: AtomicU64::new(0),
+            outputs_on: AtomicBool::new(true),
         }
     }
 }
@@ -159,6 +164,14 @@ pub(crate) struct OutputProcessor {
     waiting: bool,
     prefill: usize,
     position: u64,
+    /// The tracks into the stereo mix (FR-39).
+    tap: Option<MixTap>,
+    /// The stereo mix on a pair of these outputs (FR-39).
+    pair: Option<PairOut>,
+    /// Gain of the device outputs at the end of the last block.
+    last_out: f32,
+    /// The last block played anything.
+    audible: bool,
 }
 
 impl OutputProcessor {
@@ -168,6 +181,8 @@ impl OutputProcessor {
         out_channels: usize,
         route: Vec<usize>,
         prefill: usize,
+        tap: Option<MixTap>,
+        pair: Option<PairOut>,
     ) -> Self {
         let tracks = route.len().max(1);
         let out_channels = out_channels.max(1);
@@ -192,6 +207,10 @@ impl OutputProcessor {
             waiting: true,
             prefill,
             position: 0,
+            tap,
+            pair,
+            last_out: 1.0,
+            audible: false,
         }
     }
 
@@ -234,11 +253,48 @@ impl OutputProcessor {
             .fetch_add(frames as u64, Ordering::Relaxed);
     }
 
-    /// Mixes `n` frames (n ≤ MIX_FRAMES) into `self.mix`.
+    /// Mixes `n` frames (n ≤ MIX_FRAMES) into `self.mix`; the tracks also
+    /// go to the stereo mix (FR-39), whose switch silences the device
+    /// outputs (ramped) while the stereo mix plays the playback.
     fn render(&mut self, n: usize) {
+        let tap_on = self.tap.as_mut().is_some_and(|t| t.begin(n));
+        let audible = self.render_tracks(n, tap_on);
+        if let Some(t) = &mut self.tap {
+            t.end();
+        }
+        let oc = self.out_channels;
+        let target = if self.shared.outputs_on.load(Ordering::Relaxed) {
+            1.0
+        } else {
+            0.0
+        };
+        if !self.audible {
+            // Silent before this block: no ramp needed.
+            self.last_out = target;
+        }
+        self.audible = audible;
+        if target != 1.0 || self.last_out != 1.0 {
+            let from = self.last_out;
+            let step = (target - from) / n as f32;
+            for (f, frame) in self.mix[..n * oc].chunks_exact_mut(oc).enumerate() {
+                let g = from + step * (f + 1) as f32;
+                for v in frame {
+                    *v *= g;
+                }
+            }
+            self.last_out = target;
+        }
+        if let Some(p) = &mut self.pair {
+            p.write(&mut self.mix, oc, n);
+        }
+    }
+
+    /// Mixes the tracks; returns whether any frame played.
+    fn render_tracks(&mut self, n: usize, tap_on: bool) -> bool {
         let oc = self.out_channels;
         let tracks = self.tracks;
         self.mix[..n * oc].fill(0.0);
+        let mut tap = self.tap.as_mut().filter(|_| tap_on);
 
         let epoch = self.shared.flush_epoch.load(Ordering::Acquire);
         if epoch != self.epoch {
@@ -251,17 +307,17 @@ impl OutputProcessor {
             self.consumed = 0;
             self.waiting = true;
             self.shared.flush_ack.store(epoch, Ordering::Release);
-            return;
+            return false;
         }
         if !self.shared.playing.load(Ordering::Acquire) {
-            return;
+            return false;
         }
         if self.waiting {
             let have = self.ring.audio.slots() / tracks;
             if have >= self.prefill || self.shared.reader_done.load(Ordering::Acquire) {
                 self.waiting = false;
             } else {
-                return;
+                return false;
             }
         }
 
@@ -306,6 +362,10 @@ impl OutputProcessor {
                     let v = s * g;
                     peak = peak.max(v.abs());
                     self.mix[(i + f) * oc + ch] += v;
+                    if let Some(tp) = tap.as_mut() {
+                        // Before the send level and mute (FR-39).
+                        tp.add(t, i + f, s);
+                    }
                 }
                 self.shared.meters.record(t, peak);
             }
@@ -331,6 +391,7 @@ impl OutputProcessor {
                 self.shared.underruns.fetch_add(1, Ordering::Relaxed);
             }
         }
+        i > 0
     }
 }
 
@@ -358,6 +419,23 @@ enum OutKind {
 type ManualRender = Box<dyn FnMut(&mut [f32]) + Send>;
 
 impl OutputStream {
+    /// Renders `frames` frames (one callback of that size) on a manually
+    /// stepped fake device and returns the interleaved output.
+    pub(crate) fn step_frames(&mut self, frames: usize) -> Result<Vec<f32>> {
+        match &mut self.kind {
+            #[cfg(feature = "fake-device")]
+            OutKind::FakeManual(render, _) => {
+                let mut out = vec![0.0f32; frames * usize::from(self.channels)];
+                render(&mut out);
+                Ok(out)
+            }
+            _ => {
+                let _ = frames;
+                Err(EngineError::NotSteppable)
+            }
+        }
+    }
+
     /// Renders `blocks` blocks on a manually stepped fake device and returns
     /// the interleaved output.
     pub(crate) fn step(&mut self, blocks: usize) -> Result<Vec<f32>> {
@@ -593,7 +671,7 @@ mod tests {
     ) -> (PlaybackProducer, OutputProcessor, Arc<PlaybackShared>) {
         let shared = Arc::new(PlaybackShared::new(tracks));
         let (p, c) = playback_ring(tracks, 1024);
-        let proc = OutputProcessor::new(shared.clone(), c, out, route, 0);
+        let proc = OutputProcessor::new(shared.clone(), c, out, route, 0, None, None);
         (p, proc, shared)
     }
 
