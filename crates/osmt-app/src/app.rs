@@ -24,6 +24,7 @@ pub mod automark_window;
 pub mod backup_window;
 pub mod console_window;
 pub mod midi_window;
+mod mixer;
 pub mod play_lanes;
 pub mod remote_window;
 pub mod setlist_window;
@@ -40,8 +41,8 @@ use eframe::egui::{
 use osmt_core::{
     naming,
     setlist::{bpm_text, BPM_RANGE},
-    MarkerTempo, SampleFormat, Track, TrackMode, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MAX_TRIM_DB,
-    MIN_TRACKS, MIN_TRIM_DB, PRESET_COLORS,
+    MarkerTempo, SampleFormat, Track, TrackMode, MAX_PLAY_OFFSET_MS, MAX_TRACKS, MIN_TRACKS,
+    PRESET_COLORS,
 };
 use osmt_engine::{DeviceInfo, HostInfo, MeterValue, MIN_DB};
 
@@ -69,6 +70,8 @@ pub enum View {
     Lanes,
     /// Meter bridge for line checks (FR-11, use case 4).
     MeterBridge,
+    /// Mixer for the stereo mix (FR-38, v0.6).
+    Mixer,
 }
 
 /// Something to do once unsaved show changes are dealt with.
@@ -224,6 +227,7 @@ impl OsmtApp {
         egui::CentralPanel::default().show(ui, |ui| match self.main_view {
             View::Lanes => self.lanes(ui),
             View::MeterBridge => self.meter_bridge(ui),
+            View::Mixer => self.mixer(ui),
         });
 
         self.show_editor_window(&ctx);
@@ -484,6 +488,7 @@ impl OsmtApp {
             ui.menu_button("View", |ui| {
                 ui.radio_value(&mut self.main_view, View::Lanes, "Track lanes");
                 ui.radio_value(&mut self.main_view, View::MeterBridge, "Meter bridge");
+                ui.radio_value(&mut self.main_view, View::Mixer, "Mixer");
                 ui.separator();
                 ui.checkbox(&mut self.show_editor, "Show editor");
                 ui.checkbox(&mut self.side_panel, "Takes and markers");
@@ -511,6 +516,7 @@ impl OsmtApp {
             ui.separator();
             ui.selectable_value(&mut self.main_view, View::Lanes, "Lanes");
             ui.selectable_value(&mut self.main_view, View::MeterBridge, "Meter bridge");
+            ui.selectable_value(&mut self.main_view, View::Mixer, "Mixer");
             ui.toggle_value(&mut self.show_editor, "Show editor");
             if crate::brand::menu_mark(ui) {
                 self.about = true;
@@ -1673,7 +1679,6 @@ Click to switch on or off; right-click for the length.",
             if solo.on_hover_text("Solo (playback)").clicked() {
                 self.ctl.set_solo(t.id, !t.solo);
             }
-            self.trim_controls(ui, t, &color_targets);
         });
 
         // Meter strip along the bottom of the header.
@@ -1725,54 +1730,6 @@ Click to switch on or off; right-click for the length.",
             let before = if lower { lc.next } else { Some(t.id) };
             let r = self.ctl.edit_show(|s| s.move_lanes(&group, before));
             self.report(r.map_err(Into::into));
-        }
-    }
-
-    /// Playback trim and polarity invert for `t` (FR-34), applied to
-    /// `targets` (the selection when `t` is in it). A trim that is not 0 dB
-    /// and an active invert stand out.
-    fn trim_controls(&mut self, ui: &mut Ui, t: &Track, targets: &[u32]) {
-        let mut db = t.trim_db;
-        let r = ui
-            .add(
-                egui::DragValue::new(&mut db)
-                    .range(MIN_TRIM_DB..=MAX_TRIM_DB)
-                    .speed(0.1)
-                    .fixed_decimals(1)
-                    .suffix(" dB"),
-            )
-            .on_hover_text(if targets.len() > 1 {
-                format!(
-                    "Playback trim for the {} selected tracks (FR-34); double-click to type, right-click for 0 dB",
-                    targets.len()
-                )
-            } else {
-                "Playback trim (FR-34); double-click to type, right-click for 0 dB".to_owned()
-            });
-        if t.trim_db != 0.0 {
-            ui.painter().rect_stroke(
-                r.rect.expand(1.0),
-                3.0,
-                Stroke::new(1.0, Color32::from_rgb(230, 170, 40)),
-                egui::StrokeKind::Outside,
-            );
-        }
-        let reset = r.secondary_clicked();
-        if r.changed() || reset {
-            let db = if reset { 0.0 } else { db };
-            let res = self.ctl.set_trim(targets, db);
-            self.report(res);
-        }
-        let inv = ui
-            .add(Button::new("Ø").selected(t.invert).fill(if t.invert {
-                Color32::from_rgb(150, 70, 200)
-            } else {
-                ui.visuals().widgets.inactive.weak_bg_fill
-            }))
-            .on_hover_text("Polarity invert (playback, FR-34)");
-        if inv.clicked() {
-            let res = self.ctl.set_invert(targets, !t.invert);
-            self.report(res);
         }
     }
 
@@ -2363,7 +2320,7 @@ Click to switch on or off; right-click for the length.",
                         ui.strong("Name");
                         ui.strong("Mode");
                         ui.strong("Channel");
-                        ui.strong("Trim");
+                        ui.strong("Send");
                         ui.strong("Color");
                         ui.strong("");
                         ui.end_row();
@@ -2419,7 +2376,13 @@ Click to switch on or off; right-click for the length.",
                             } else {
                                 vec![t.id]
                             };
-                            ui.horizontal(|ui| self.trim_controls(ui, t, &targets));
+                            if t.is_play() {
+                                ui.horizontal(|ui| self.send_control(ui, t, &targets));
+                            } else {
+                                ui.label(RichText::new("unity").weak()).on_hover_text(
+                                    "Record tracks play back to their outputs at unity (FR-34); set their level for the stereo mix in the Mixer",
+                                );
+                            }
                             let swatch = ui.add(
                                 Button::new("  ")
                                     .fill(
@@ -2694,7 +2657,7 @@ Click to switch on or off; right-click for the length.",
                 Dialog::ExportDaw => {
                     ui.heading("Export for DAW");
                     ui.label(
-                        "Writes a project into Exports/ with every take of every track in place, in lane order, with names, colors, trims, markers and the tempo map. The audio is referenced where it is, not copied, so keep the recording folder together.",
+                        "Writes a project into Exports/ with every take of every track in place, in lane order, with names, colors, send levels, markers and the tempo map. The audio is referenced where it is, not copied, so keep the recording folder together.",
                     );
                     let mut d = self.ctl.daw_settings();
                     for f in osmt_core::DawFormat::ALL {

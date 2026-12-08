@@ -1022,8 +1022,8 @@ fn print_is_optional_for_play_tracks_only_and_round_trips() {
 }
 
 #[test]
-fn trims_and_invert_are_optional_clamped_and_round_trip() {
-    // FR-34: a v0.4 show (no trims) loads and saves unchanged.
+fn mix_and_send_are_optional_clamped_and_round_trip() {
+    // FR-34/FR-38: a v0.4 show (no trims, no mix) loads and saves unchanged.
     let v04 = r#"{
   "format": "osmt-show",
   "version": 2,
@@ -1032,51 +1032,192 @@ fn trims_and_invert_are_optional_clamped_and_round_trip() {
   "sample_format": "pcm24",
   "tracks": [
     { "id": 1, "name": "Kick In", "channel": 1, "armed": true },
-    { "id": 2, "name": "Snare Top", "channel": 5, "armed": true }
+    { "id": 2, "name": "Snare Top", "channel": 5, "armed": true },
+    { "id": 3, "name": "Click", "channel": 9, "armed": false, "mode": "play" }
   ]
 }"#;
     let mut show = ShowConfig::from_json(v04).unwrap();
-    assert_eq!(show.track(1).unwrap().trim_db, 0.0);
-    assert!(!show.track(1).unwrap().invert);
-    assert_eq!(show.track(1).unwrap().playback_gain(), 1.0);
+    let t1 = show.track(1).unwrap();
+    assert_eq!(t1.send_db, 0.0);
+    assert!(t1.mix.is_default());
+    assert_eq!(t1.output_gain(), 1.0);
+    assert_eq!(show.stereo_mix().master_db, 0.0);
     let a: Value = serde_json::from_str(v04).unwrap();
     let b: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
     assert_eq!(a, b);
 
-    // Set for a group; clamped and rounded to 0.1 dB.
-    show.set_trim(&[1, 2], -3.54).unwrap();
-    assert_eq!(show.track(1).unwrap().trim_db, -3.5);
-    show.set_trim(&[2], 40.0).unwrap();
-    assert_eq!(show.track(2).unwrap().trim_db, MAX_TRIM_DB);
-    show.set_trim(&[2], f64::NAN).unwrap();
-    assert_eq!(show.track(2).unwrap().trim_db, 0.0);
-    show.set_invert(&[2], true).unwrap();
+    // Mix for a group; clamped and rounded.
+    show.set_mix_level(&[1, 2], -3.54).unwrap();
+    assert_eq!(show.track(1).unwrap().mix.level_db, -3.5);
+    show.set_mix_level(&[2], 40.0).unwrap();
+    assert_eq!(show.track(2).unwrap().mix.level_db, MAX_MIX_DB);
+    show.set_mix_level(&[2], f64::NAN).unwrap();
+    assert_eq!(show.track(2).unwrap().mix.level_db, 0.0);
+    // A group move keeps the offset until a fader reaches its end.
+    show.move_mix_level(&[1, 2], 5.0).unwrap();
+    assert_eq!(show.track(1).unwrap().mix.level_db, 1.5);
+    assert_eq!(show.track(2).unwrap().mix.level_db, 5.0);
+    show.move_mix_level(&[1, 2], 6.0).unwrap();
+    assert_eq!(show.track(1).unwrap().mix.level_db, 7.5);
+    assert_eq!(show.track(2).unwrap().mix.level_db, MAX_MIX_DB);
+    show.move_mix_level(&[1], -200.0).unwrap();
+    assert!(show.track(1).unwrap().mix.is_off());
+    show.set_mix_level(&[1], -3.5).unwrap();
+    show.set_pan(&[2], -1.7).unwrap();
+    assert_eq!(show.track(2).unwrap().mix.pan, -1.0);
+    show.set_pan(&[2], 0.254).unwrap();
+    assert_eq!(show.track(2).unwrap().mix.pan, 0.25);
+    show.set_mix_mute(&[2], true).unwrap();
+    show.set_mix_invert(&[2], true).unwrap();
     assert!(matches!(
-        show.set_trim(&[1, 99], 1.0),
+        show.set_mix_level(&[1, 99], 1.0),
         Err(CoreError::UnknownTrack(99))
     ));
-    assert_eq!(show.track(1).unwrap().trim_db, -3.5, "nothing changed");
-    assert_eq!(show.track(2).unwrap().playback_gain(), -1.0);
-    let g = show.track(1).unwrap().playback_gain();
-    assert!((g - 10f32.powf(-3.5 / 20.0)).abs() < 1e-6);
+    assert!(matches!(
+        show.set_pan(&[99], 1.0),
+        Err(CoreError::UnknownTrack(99))
+    ));
+    assert_eq!(show.track(1).unwrap().mix.level_db, -3.5, "nothing changed");
+    show.set_master_db(-120.0);
+    assert_eq!(show.stereo_mix().master_db, MIX_OFF_DB);
+    show.set_master_db(-6.04);
 
-    // Saved as optional fields, as in SPEC; hand-edited values are repaired.
+    // The send level is only on play tracks; the mix never changes the
+    // device outputs (record tracks at unity whatever their mix).
+    show.set_send(&[1, 3], -6.0).unwrap();
+    assert_eq!(
+        show.track(1).unwrap().send_db,
+        0.0,
+        "record tracks have no send"
+    );
+    assert_eq!(show.track(3).unwrap().send_db, -6.0);
+    assert_eq!(show.track(1).unwrap().output_gain(), 1.0);
+    assert_eq!(show.track(2).unwrap().output_gain(), 1.0);
+    assert!((show.track(3).unwrap().output_gain() - 10f32.powf(-0.3)).abs() < 1e-6);
+    show.set_send(&[3], 40.0).unwrap();
+    assert_eq!(show.track(3).unwrap().send_db, MAX_SEND_DB);
+    show.set_send(&[3], -6.0).unwrap();
+    show.set_mix_level(&[3], -20.0).unwrap();
+    assert!((show.track(3).unwrap().output_gain() - 10f32.powf(-0.3)).abs() < 1e-6);
+
+    // Saved as optional fields, as in SPEC; the send as `trim_db`.
     let json = show.to_json().unwrap();
     let v: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(v["tracks"][0]["trim_db"], json!(-3.5));
-    assert!(v["tracks"][0].get("invert").is_none());
-    assert!(v["tracks"][1].get("trim_db").is_none());
-    assert_eq!(v["tracks"][1]["invert"], json!(true));
-    assert_eq!(ShowConfig::from_json(&json).unwrap(), show);
-    let wild = json.replace("-3.5", "-99.0");
+    assert_eq!(v["tracks"][0]["mix"], json!({ "level_db": -3.5 }));
+    assert!(v["tracks"][0].get("trim_db").is_none());
     assert_eq!(
-        ShowConfig::from_json(&wild)
-            .unwrap()
-            .track(1)
-            .unwrap()
-            .trim_db,
-        MIN_TRIM_DB
+        v["tracks"][1]["mix"],
+        json!({ "level_db": 10.0, "pan": 0.25, "mute": true, "invert": true })
     );
+    assert!(
+        v["tracks"][1].get("invert").is_none(),
+        "invert is never written"
+    );
+    assert_eq!(v["tracks"][2]["trim_db"], json!(-6.0));
+    assert_eq!(v["stereo_mix"], json!({ "master_db": -6.0 }));
+    assert_eq!(ShowConfig::from_json(&json).unwrap(), show);
+
+    // Hand-edited values are clamped on load.
+    let wild = json
+        .replace("\"level_db\": -3.5", "\"level_db\": -999.0")
+        .replace("\"pan\": 0.25", "\"pan\": 3.0")
+        .replace("\"trim_db\": -6.0", "\"trim_db\": -99.0");
+    let w = ShowConfig::from_json(&wild).unwrap();
+    assert_eq!(w.track(1).unwrap().mix.level_db, MIX_OFF_DB);
+    assert_eq!(w.track(2).unwrap().mix.pan, 1.0);
+    assert_eq!(w.track(3).unwrap().send_db, MIN_SEND_DB);
+
+    // Back to a record track: the send level is dropped.
+    show.set_mode(3, TrackMode::Record).unwrap();
+    assert_eq!(show.track(3).unwrap().send_db, 0.0);
+    assert_eq!(show.track(3).unwrap().output_gain(), 1.0);
+}
+
+#[test]
+fn v05_trims_and_polarity_migrate_to_send_and_mix() {
+    // FR-34 v0.6: a record track's trim is dropped, a play track's trim is
+    // its send level, and every `invert` becomes the mix polarity.
+    let v05 = r#"{
+  "format": "osmt-show",
+  "version": 2,
+  "name": "MyTour",
+  "sample_rate": 48000,
+  "sample_format": "pcm24",
+  "tracks": [
+    { "id": 1, "name": "Kick In", "channel": 1, "armed": true, "trim_db": -6.0, "invert": true },
+    { "id": 2, "name": "Snare Top", "channel": 5, "trim_db": 3.0 },
+    { "id": 3, "name": "Keys", "channel": 9, "mode": "play", "trim_db": -4.5, "invert": true }
+  ]
+}"#;
+    let show = ShowConfig::from_json(v05).unwrap();
+    let t = |id| show.track(id).unwrap();
+    assert_eq!(t(1).send_db, 0.0);
+    assert!(t(1).mix.invert);
+    assert_eq!(t(1).mix.level_db, 0.0, "a trim is not a mix level");
+    assert_eq!(t(1).output_gain(), 1.0);
+    assert_eq!(t(2).send_db, 0.0);
+    assert!(!t(2).mix.invert);
+    assert_eq!(t(3).send_db, -4.5);
+    assert!(t(3).mix.invert);
+    assert!(
+        t(3).output_gain() > 0.0,
+        "no polarity on the device outputs"
+    );
+
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(
+        v["tracks"][0],
+        json!({ "id": 1, "name": "Kick In", "channel": 1, "armed": true, "mix": { "invert": true } })
+    );
+    assert!(v["tracks"][1].get("trim_db").is_none());
+    assert_eq!(v["tracks"][2]["trim_db"], json!(-4.5));
+    assert!(v["tracks"][2].get("invert").is_none());
+
+    // The same happens to the show snapshot in a session.
+    let mut s = Session::new(ShowConfig::new("T", 1).unwrap(), None);
+    s.show = ShowConfig::from_json(v05).unwrap();
+    let mut sv: Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+    sv["show"]["tracks"][0]["trim_db"] = json!(-6.0);
+    sv["show"]["tracks"][0]["invert"] = json!(true);
+    let s = Session::from_json(&sv.to_string()).unwrap();
+    assert_eq!(s.show.track(1).unwrap().send_db, 0.0);
+    assert!(s.show.track(1).unwrap().mix.invert);
+}
+
+/// What 0.5.0 reads from a track (its `Track` fields, FR-34 v0.5), to show
+/// a v0.6 show loads there and sends the same levels: 0.5 has no
+/// `deny_unknown_fields`, so `mix` and `stereo_mix` are ignored.
+#[derive(serde::Deserialize)]
+struct V05Track {
+    id: u32,
+    #[serde(default)]
+    trim_db: f64,
+    #[serde(default)]
+    invert: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct V05Show {
+    tracks: Vec<V05Track>,
+}
+
+#[test]
+fn v06_show_loads_in_v05_with_the_same_device_levels() {
+    let mut show = ShowConfig::new("T", 3).unwrap();
+    show.set_mode(3, TrackMode::Play).unwrap();
+    show.set_send(&[3], -4.5).unwrap();
+    show.set_mix_level(&[1, 2, 3], -12.0).unwrap();
+    show.set_pan(&[1], -0.5).unwrap();
+    show.set_mix_mute(&[2], true).unwrap();
+    show.set_mix_invert(&[1, 3], true).unwrap();
+    show.set_master_db(-3.0);
+    let old: V05Show = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    for t in old.tracks {
+        // 0.5's gain on the device output: 10^(trim/20), negated if inverted.
+        let g05 = 10f32.powf(t.trim_db as f32 / 20.0) * if t.invert { -1.0 } else { 1.0 };
+        let g06 = show.track(t.id).unwrap().output_gain();
+        assert!((g05 - g06).abs() < 1e-6, "track {}: {g05} vs {g06}", t.id);
+    }
 }
 
 #[test]

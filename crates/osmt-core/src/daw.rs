@@ -9,7 +9,8 @@
 //! - [`DawProject::for_stems`]: the stems of a selection export (FR-16) at
 //!   0, referenced next to the project in the export folder.
 //! - One track per track with audio, in lane order (FR-26), with its name,
-//!   color (FR-25), trim and polarity (FR-34) where the format has them;
+//!   color (FR-25), send level (FR-34) and mix polarity (FR-38) where the
+//!   format has them (the full mix comes in Milestone 34);
 //!   markers; regions from song start to song end (Reaper); a tempo map
 //!   from the markers' tempos (FR-30).
 //! - Audio is only referenced, never copied; the project file is created
@@ -101,7 +102,7 @@ pub struct DawTrack {
     pub name: String,
     /// `[r, g, b]`, if the track has a color.
     pub color: Option<[u8; 3]>,
-    /// Trim in dB (track volume).
+    /// Track volume in dB: a play track's send level (FR-34), else 0.
     pub trim_db: f64,
     /// Polarity invert.
     pub invert: bool,
@@ -549,8 +550,8 @@ fn track_of(track: &crate::Track, items: Vec<DawItem>) -> DawTrack {
     DawTrack {
         name: track.name.clone(),
         color: track.color.as_deref().and_then(parse_color),
-        trim_db: track.trim_db,
-        invert: track.invert,
+        trim_db: track.send_db,
+        invert: track.mix.invert,
         items,
     }
 }

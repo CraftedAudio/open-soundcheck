@@ -95,9 +95,8 @@ fn session() -> Session {
     sh.set_mode(4, TrackMode::Play).unwrap();
     sh.set_print(4, true).unwrap();
     sh.set_color(&[2], Some("#FF8000")).unwrap();
-    sh.set_trim(&[2], -3.5).unwrap();
-    sh.set_trim(&[3], 6.0).unwrap();
-    sh.set_invert(&[3], true).unwrap();
+    sh.set_send(&[4], -3.5).unwrap();
+    sh.set_mix_invert(&[3], true).unwrap();
     sh.move_lanes(&[3], Some(1)).unwrap();
     let mut s = Session::new(sh, None);
     s.add_take(take(1, 0, 96_000, false, &[(1, "Kick In"), (2, "Snare")]));

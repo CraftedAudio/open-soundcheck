@@ -11,6 +11,7 @@ use crate::automark::AutoMarkerSettings;
 use crate::click::ClickSettings;
 use crate::console::ConsoleSettings;
 use crate::error::{CoreError, Result};
+use crate::mix::{clean_mix_level, clean_pan, clean_send, send_gain, StereoMix, TrackMix};
 use crate::segment::{Anchor, Segment, Unplaced};
 use crate::setlist::Setlist;
 
@@ -86,16 +87,23 @@ pub struct Track {
     /// file in each take (FR-33). Set with [`ShowConfig::set_print`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub print: bool,
-    /// Playback trim in dB, [`MIN_TRIM_DB`] to [`MAX_TRIM_DB`] (FR-34). Set
-    /// with [`ShowConfig::set_trim`], which clamps and rounds it.
-    #[serde(default, skip_serializing_if = "is_zero_db")]
-    pub trim_db: f64,
-    /// Playback polarity invert (FR-34).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub invert: bool,
+    /// Play tracks: the send level in dB, what the console gets on the
+    /// device output (FR-34, v0.6), [`crate::MIN_SEND_DB`] to
+    /// [`crate::MAX_SEND_DB`]. Always 0 on record tracks. Stored as
+    /// `trim_db`, as in v0.5, so 0.5 sends the same level. Set with
+    /// [`ShowConfig::set_send`].
+    #[serde(rename = "trim_db", default, skip_serializing_if = "is_zero_db")]
+    pub send_db: f64,
+    /// The v0.5 playback polarity, read on load only: it becomes
+    /// `mix.invert` (FR-34, v0.6) and is never written.
+    #[serde(rename = "invert", default, skip_serializing)]
+    legacy_invert: bool,
+    /// The track's base mix (FR-38, v0.6), used only for the stereo mix.
+    #[serde(default, skip_serializing_if = "TrackMix::is_default")]
+    pub mix: TrackMix,
 }
 
-// Trims are kept finite by `ShowConfig::set_trim` and `validate`.
+// Levels are kept finite by the `ShowConfig` setters and `validate`.
 impl Eq for Track {}
 
 impl Track {
@@ -110,44 +118,30 @@ impl Track {
         self.channel <= device_channels
     }
 
-    /// Linear playback gain from the trim and polarity (FR-34): 1.0 at
-    /// 0 dB, negative when inverted.
-    pub fn playback_gain(&self) -> f32 {
-        trim_gain(self.trim_db, self.invert)
+    /// Linear gain on the track's device output (FR-34, v0.6): a play
+    /// track's send level, exactly 1.0 for record tracks. The mix never
+    /// changes it.
+    pub fn output_gain(&self) -> f32 {
+        if self.is_play() {
+            send_gain(self.send_db)
+        } else {
+            1.0
+        }
     }
-}
 
-/// Linear gain for a trim in dB and a polarity invert (FR-34).
-pub fn trim_gain(trim_db: f64, invert: bool) -> f32 {
-    let g = if trim_db == 0.0 {
-        1.0
-    } else {
-        10f64.powf(trim_db / 20.0) as f32
-    };
-    if invert {
-        -g
-    } else {
-        g
-    }
-}
-
-/// Lowest playback trim in dB (FR-34).
-pub const MIN_TRIM_DB: f64 = -24.0;
-/// Highest playback trim in dB (FR-34).
-pub const MAX_TRIM_DB: f64 = 24.0;
-
-/// A trim clamped to the allowed range and rounded to 0.1 dB; a non-finite
-/// value becomes 0 dB.
-pub fn clean_trim(db: f64) -> f64 {
-    if !db.is_finite() {
-        return 0.0;
-    }
-    let t = (db.clamp(MIN_TRIM_DB, MAX_TRIM_DB) * 10.0).round() / 10.0;
-    // No negative zero in files.
-    if t == 0.0 {
-        0.0
-    } else {
-        t
+    /// Repairs and migrates a loaded track (v0.5 → v0.6, FR-34): a record
+    /// track's trim is dropped, the old polarity becomes the mix polarity,
+    /// and levels are clamped.
+    fn migrate(&mut self) {
+        if std::mem::take(&mut self.legacy_invert) {
+            self.mix.invert = true;
+        }
+        self.send_db = if self.is_play() {
+            clean_send(self.send_db)
+        } else {
+            0.0
+        };
+        self.mix.repair();
     }
 }
 
@@ -204,6 +198,9 @@ pub struct ShowConfig {
     /// [`set_pre_roll`](Self::set_pre_roll).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pre_roll_s: Option<f64>,
+    /// The stereo mix's master level (FR-38, v0.6); omitted at 0 dB.
+    #[serde(default, skip_serializing_if = "StereoMix::is_default")]
+    stereo_mix: StereoMix,
 }
 
 // The pre-roll is kept finite by `set_pre_roll` and `validate`; tracks are Eq.
@@ -261,6 +258,7 @@ impl ShowConfig {
             segments: Vec::new(),
             play_offset_ms: 0,
             pre_roll_s: None,
+            stereo_mix: StereoMix::default(),
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -421,24 +419,74 @@ impl ShowConfig {
         Ok(())
     }
 
-    /// Sets the playback trim of every listed track (FR-34), clamped to
-    /// [`MIN_TRIM_DB`]..=[`MAX_TRIM_DB`] and rounded to 0.1 dB. Nothing
-    /// changes if any ID is unknown.
-    pub fn set_trim(&mut self, ids: &[u32], db: f64) -> Result<()> {
-        self.check_ids(ids)?;
-        let db = clean_trim(db);
-        for t in self.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
-            t.trim_db = db;
-        }
-        Ok(())
+    /// Sets the send level of every listed play track (FR-34), clamped to
+    /// [`crate::MIN_SEND_DB`]..=[`crate::MAX_SEND_DB`] and rounded to
+    /// 0.1 dB. Record tracks in the list are left alone (they always play
+    /// at unity). Nothing changes if any ID is unknown.
+    pub fn set_send(&mut self, ids: &[u32], db: f64) -> Result<()> {
+        let db = clean_send(db);
+        self.edit_tracks(ids, |t| {
+            if t.is_play() {
+                t.send_db = db;
+            }
+        })
     }
 
-    /// Sets the playback polarity invert of every listed track (FR-34).
-    /// Nothing changes if any ID is unknown.
-    pub fn set_invert(&mut self, ids: &[u32], invert: bool) -> Result<()> {
+    /// Sets the mix level of every listed track (FR-38), clamped to
+    /// [`crate::MIX_OFF_DB`] (off)..=[`crate::MAX_MIX_DB`] and rounded to
+    /// 0.1 dB. Nothing changes if any ID is unknown.
+    pub fn set_mix_level(&mut self, ids: &[u32], db: f64) -> Result<()> {
+        let db = clean_mix_level(db);
+        self.edit_tracks(ids, |t| t.mix.level_db = db)
+    }
+
+    /// Moves the mix level of every listed track by `delta_db` (a group
+    /// fader move, FR-38): each keeps its offset to the others until it
+    /// reaches the end of the range.
+    pub fn move_mix_level(&mut self, ids: &[u32], delta_db: f64) -> Result<()> {
+        if !delta_db.is_finite() {
+            return self.check_ids(ids);
+        }
+        self.edit_tracks(ids, |t| {
+            t.mix.level_db = clean_mix_level(t.mix.level_db + delta_db);
+        })
+    }
+
+    /// Sets the mix pan (−1 = 100 L to 1 = 100 R) of every listed track
+    /// (FR-38). Nothing changes if any ID is unknown.
+    pub fn set_pan(&mut self, ids: &[u32], pan: f64) -> Result<()> {
+        let pan = clean_pan(pan);
+        self.edit_tracks(ids, |t| t.mix.pan = pan)
+    }
+
+    /// Sets the mix mute of every listed track (FR-38; the stereo mix
+    /// only). Nothing changes if any ID is unknown.
+    pub fn set_mix_mute(&mut self, ids: &[u32], mute: bool) -> Result<()> {
+        self.edit_tracks(ids, |t| t.mix.mute = mute)
+    }
+
+    /// Sets the mix polarity of every listed track (FR-38; the stereo mix
+    /// only). Nothing changes if any ID is unknown.
+    pub fn set_mix_invert(&mut self, ids: &[u32], invert: bool) -> Result<()> {
+        self.edit_tracks(ids, |t| t.mix.invert = invert)
+    }
+
+    /// The stereo mix's settings (FR-38): the master level.
+    pub fn stereo_mix(&self) -> &StereoMix {
+        &self.stereo_mix
+    }
+
+    /// Sets the stereo mix's master level, clamped like a mix level.
+    pub fn set_master_db(&mut self, db: f64) {
+        self.stereo_mix.master_db = clean_mix_level(db);
+    }
+
+    /// Applies `edit` to every listed track; nothing changes if any ID is
+    /// unknown.
+    fn edit_tracks(&mut self, ids: &[u32], mut edit: impl FnMut(&mut Track)) -> Result<()> {
         self.check_ids(ids)?;
         for t in self.tracks.iter_mut().filter(|t| ids.contains(&t.id)) {
-            t.invert = invert;
+            edit(t);
         }
         Ok(())
     }
@@ -511,6 +559,8 @@ impl ShowConfig {
         } else {
             t.locked = false;
             t.print = false;
+            // Record tracks always play at unity (FR-34, v0.6).
+            t.send_db = 0.0;
         }
         Ok(())
     }
@@ -672,8 +722,9 @@ impl ShowConfig {
             // A hand-edited, invalid color is dropped rather than refusing
             // the whole show (docs/decisions.md).
             t.color = t.color.as_deref().and_then(normalize_color);
-            t.trim_db = clean_trim(t.trim_db);
+            t.migrate();
         }
+        self.stereo_mix.repair();
         self.prune_lane_order();
         if let Some(a) = &mut self.auto_markers {
             a.repair();
@@ -882,8 +933,9 @@ impl ShowConfig {
                 mode: TrackMode::Record,
                 locked: false,
                 print: false,
-                trim_db: 0.0,
-                invert: false,
+                send_db: 0.0,
+                legacy_invert: false,
+                mix: TrackMix::default(),
             });
         }
     }

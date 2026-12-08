@@ -747,7 +747,7 @@ impl Recorder {
             media_root.map(Path::to_path_buf),
         ));
         for t in show.tracks() {
-            p.set_trim(t.id, t.playback_gain());
+            p.set_send_gain(t.id, t.output_gain());
         }
         let lanes = p.lanes().to_vec();
         let _ = self.send(Command::PrintSource(p.take_print_source()));
@@ -811,13 +811,13 @@ impl Recorder {
             .is_some_and(|p| p.set_mute(track_id, muted))
     }
 
-    /// Sets a play track's playback trim and polarity as a linear gain
-    /// (FR-34, see [`osmt_core::Track::playback_gain`]). Returns whether it
+    /// Sets a play track's send level as a linear gain (FR-34, see
+    /// [`osmt_core::Track::output_gain`]). Returns whether it
     /// has a lane. Takes effect within one buffer.
-    pub fn set_play_trim(&self, track_id: u32, gain: f32) -> bool {
+    pub fn set_send_gain(&self, track_id: u32, gain: f32) -> bool {
         self.playout
             .as_ref()
-            .is_some_and(|p| p.set_trim(track_id, gain))
+            .is_some_and(|p| p.set_send_gain(track_id, gain))
     }
 
     /// Play-track samples output as silence because the media reader fell

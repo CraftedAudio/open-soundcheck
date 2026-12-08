@@ -583,38 +583,76 @@ impl Controller {
         }
     }
 
-    /// Sets the playback trim (dB, clamped to ±24 and rounded to 0.1) of
-    /// every listed track (FR-34). Takes effect at once, also while playing
-    /// or recording (play tracks); recorded files never change.
-    pub fn set_trim(&mut self, ids: &[u32], db: f64) -> AppResult<()> {
-        self.show.set_trim(ids, db)?;
+    /// Sets the send level (dB, clamped to ±24 and rounded to 0.1) of
+    /// every listed play track (FR-34); record tracks in the list are left
+    /// at unity. Takes effect at once, also while playing or recording;
+    /// recorded files never change.
+    pub fn set_send(&mut self, ids: &[u32], db: f64) -> AppResult<()> {
+        self.show.set_send(ids, db)?;
         self.show_dirty = true;
-        self.apply_trims(ids);
+        self.apply_output_gains(ids);
         Ok(())
     }
 
-    /// Sets the playback polarity invert of every listed track (FR-34).
-    pub fn set_invert(&mut self, ids: &[u32], invert: bool) -> AppResult<()> {
-        self.show.set_invert(ids, invert)?;
-        self.show_dirty = true;
-        self.apply_trims(ids);
-        Ok(())
-    }
-
-    /// Sends the listed tracks' trim and polarity to the player and the
-    /// play-track output.
-    fn apply_trims(&mut self, ids: &[u32]) {
+    /// Sends the listed tracks' device-output gains (FR-34: unity, or a
+    /// play track's send level) to the player and the play-track output.
+    pub(crate) fn apply_output_gains(&mut self, ids: &[u32]) {
         for &id in ids {
-            let Some(gain) = self.show.track(id).map(Track::playback_gain) else {
+            let Some(gain) = self.show.track(id).map(Track::output_gain) else {
                 continue;
             };
             if let Some(p) = &mut self.player {
-                let _ = p.set_trim(id, gain);
+                let _ = p.set_output_gain(id, gain);
             }
             if let Some(r) = &self.recorder {
-                r.set_play_trim(id, gain);
+                r.set_send_gain(id, gain);
             }
         }
+    }
+
+    /// Sets the mix level of every listed track (FR-38; the stereo mix
+    /// only, never the device outputs or any file).
+    pub fn set_mix_level(&mut self, ids: &[u32], db: f64) -> AppResult<()> {
+        self.show.set_mix_level(ids, db)?;
+        self.show_dirty = true;
+        Ok(())
+    }
+
+    /// Moves the mix level of every listed track by `delta_db`, keeping
+    /// their offsets (a group fader move, FR-38).
+    pub fn move_mix_level(&mut self, ids: &[u32], delta_db: f64) -> AppResult<()> {
+        self.show.move_mix_level(ids, delta_db)?;
+        self.show_dirty = true;
+        Ok(())
+    }
+
+    /// Sets the mix pan of every listed track (FR-38).
+    pub fn set_pan(&mut self, ids: &[u32], pan: f64) -> AppResult<()> {
+        self.show.set_pan(ids, pan)?;
+        self.show_dirty = true;
+        Ok(())
+    }
+
+    /// Sets the mix mute of every listed track (FR-38; the stereo mix only,
+    /// unlike the lane M).
+    pub fn set_mix_mute(&mut self, ids: &[u32], mute: bool) -> AppResult<()> {
+        self.show.set_mix_mute(ids, mute)?;
+        self.show_dirty = true;
+        Ok(())
+    }
+
+    /// Sets the mix polarity of every listed track (FR-38; the stereo mix
+    /// only).
+    pub fn set_mix_invert(&mut self, ids: &[u32], invert: bool) -> AppResult<()> {
+        self.show.set_mix_invert(ids, invert)?;
+        self.show_dirty = true;
+        Ok(())
+    }
+
+    /// Sets the stereo mix's master level (FR-38).
+    pub fn set_master_db(&mut self, db: f64) {
+        self.show.set_master_db(db);
+        self.show_dirty = true;
     }
 
     /// Arms or disarms a track (not while recording; unavailable tracks

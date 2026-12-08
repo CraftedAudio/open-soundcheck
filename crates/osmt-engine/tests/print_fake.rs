@@ -421,10 +421,12 @@ fn without_a_play_output_nothing_is_printed() {
 }
 
 #[test]
-fn play_track_trims_are_sent_and_printed() {
-    // FR-34: a play track's trim and polarity apply before the lane
-    // limiter, so the printed file (FR-33) holds what was sent.
-    let dir = TestDir::new("trim");
+fn play_tracks_send_their_level_whatever_the_mix() {
+    // FR-34 v0.6: a play track's send level applies before the lane
+    // limiter, so the printed file (FR-33) holds what was sent; 0 dB is
+    // sample-exact. The mix (FR-38) changes neither the device outputs nor
+    // the recorded and printed files (NFR-12).
+    let dir = TestDir::new("send");
     let a: Vec<f32> = (0..2000).map(|i| ramp(i, 1.0)).collect();
     let mut sh = show();
     let fa = media(&dir, "a.wav", &a);
@@ -432,24 +434,32 @@ fn play_track_trims_are_sent_and_printed() {
         sh.add_segment(id, &fa, Anchor::Fixed { time_s: 0.0 })
             .unwrap();
     }
-    sh.set_invert(&[3], true).unwrap();
-    sh.set_trim(&[4], -6.0).unwrap();
-    let g = sh.track(4).unwrap().playback_gain();
+    // Every kind of mix setting on every track.
+    sh.set_mix_level(&[1, 2, 3, 4], -20.0).unwrap();
+    sh.set_pan(&[1, 3], -1.0).unwrap();
+    sh.set_mix_mute(&[2, 4], true).unwrap();
+    sh.set_mix_invert(&[1, 3], true).unwrap();
+    sh.set_master_db(-30.0);
+    sh.set_send(&[4], -6.0).unwrap();
+    let g = sh.track(4).unwrap().output_gain();
     let dev = device();
     let mut rec = open(&dir, &dev, &sh);
     let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
+    let start = rec.input().stats().frames();
     rec.record(folder.clone(), session(&dir, &folder, sh))
         .unwrap();
     let out = step(&mut rec, 40);
     let s = rec.stop().unwrap();
-    let inverted: Vec<f32> = a.iter().map(|v| -v).collect();
-    let trimmed: Vec<f32> = a.iter().map(|v| v * g).collect();
-    assert_eq!(&channel(&out, 2)[..2000], &inverted[..]);
-    assert_eq!(&channel(&out, 3)[..2000], &trimmed[..]);
-    assert_eq!(&joined(folder.root(), &s, 3).0[..2000], &inverted[..]);
-    assert_eq!(&joined(folder.root(), &s, 4).0[..2000], &trimmed[..]);
+    let sent: Vec<f32> = a.iter().map(|v| v * g).collect();
+    assert_eq!(&channel(&out, 2)[..2000], &a[..], "0 dB send is exact");
+    assert_eq!(&channel(&out, 3)[..2000], &sent[..]);
+    assert_eq!(&joined(folder.root(), &s, 3).0[..2000], &a[..]);
+    assert_eq!(&joined(folder.root(), &s, 4).0[..2000], &sent[..]);
+    for id in [1, 2] {
+        check_counter(&joined(folder.root(), &s, id).0, id, start);
+    }
 
     // Changed live: back to 0 dB within one block.
-    assert!(rec.set_play_trim(4, 1.0));
-    assert!(!rec.set_play_trim(1, 1.0), "record tracks have no lane");
+    assert!(rec.set_send_gain(4, 1.0));
+    assert!(!rec.set_send_gain(1, 1.0), "record tracks have no lane");
 }

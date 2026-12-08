@@ -109,7 +109,8 @@ pub struct Player {
     routes: Vec<Route>,
     muted: Vec<bool>,
     solo: Vec<bool>,
-    /// Linear trim and polarity per route (FR-34).
+    /// Linear gain per route on its device output (FR-34, v0.6): 1.0 for
+    /// record tracks, the send level for play tracks.
     trims: Vec<f32>,
     range: (u64, u64),
     loop_range: Option<(u64, u64)>,
@@ -176,7 +177,7 @@ impl Player {
             .collect();
         let trims: Vec<f32> = routes
             .iter()
-            .map(|r| track(r).map_or(1.0, osmt_core::Track::playback_gain))
+            .map(|r| track(r).map_or(1.0, osmt_core::Track::output_gain))
             .collect();
         // Before the processor reads them, so the first block is not ramped.
         store_gains(&shared.gains, &muted, &solo, &trims);
@@ -421,10 +422,10 @@ impl Player {
         Ok(())
     }
 
-    /// Sets a track's playback trim and polarity as a linear gain (FR-34,
-    /// see [`osmt_core::Track::playback_gain`]). Takes effect within one
-    /// buffer, ramped.
-    pub fn set_trim(&mut self, track_id: u32, gain: f32) -> Result<()> {
+    /// Sets a track's gain on its device output (FR-34, see
+    /// [`osmt_core::Track::output_gain`]: the send level of a play track).
+    /// Takes effect within one buffer, ramped.
+    pub fn set_output_gain(&mut self, track_id: u32, gain: f32) -> Result<()> {
         let i = self.route_index(track_id)?;
         self.trims[i] = gain;
         self.update_gains();
@@ -785,7 +786,7 @@ impl Reader {
     }
 }
 
-/// Each route's output gain: its trim and polarity (FR-34), or 0 when muted
+/// Each route's output gain: unity or its send level (FR-34), or 0 when muted
 /// or another track is soloed (FR-08).
 fn store_gains(gains: &[AtomicU32], muted: &[bool], solo: &[bool], trims: &[f32]) {
     let any_solo = solo.iter().any(|&s| s);

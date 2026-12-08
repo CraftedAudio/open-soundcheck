@@ -310,6 +310,8 @@ impl Controller {
             return msg("Change track modes before recording.");
         }
         self.edit_show(|s| s.set_mode(id, mode))?;
+        // Back to a record track: unity on its output (FR-34).
+        self.apply_output_gains(&[id]);
         Ok(())
     }
 

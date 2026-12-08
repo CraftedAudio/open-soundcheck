@@ -12,7 +12,7 @@
   >
   <TRACK
     NAME 'Vocal "Lead"'
-    VOLPAN 1.9952623149688795 0 -1 -1 1
+    VOLPAN 1 0 -1 -1 1
     IPHASE 1
     NCHAN 2
     <ITEM
@@ -40,7 +40,7 @@
   <TRACK
     NAME "Snare"
     PEAKCOL 16810239
-    VOLPAN 0.6683439175686147 0 -1 -1 1
+    VOLPAN 1 0 -1 -1 1
     NCHAN 2
     <ITEM
       POSITION 0

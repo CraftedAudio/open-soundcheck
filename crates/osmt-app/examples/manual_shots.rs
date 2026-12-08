@@ -575,7 +575,8 @@ const STEM: u32 = 20;
 
 /// Turns the opened recording's show into a fuller one: a setlist with
 /// targets and tempos, a click and a keys stem on play tracks (top lanes),
-/// trims and a polarity flip, pre-roll, auto-markers and a backup copy.
+/// a base mix, a send level on the stem, pre-roll, auto-markers and a
+/// backup copy.
 fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
     ctl.edit_show(|s| {
         s.set_track_count(20).unwrap();
@@ -583,15 +584,18 @@ fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
         s.rename(STEM, "Keys Stem").unwrap();
         s.set_color(&[CLICK], Some("#8D8D8D")).unwrap();
         s.set_color(&[STEM], Some("#12A594")).unwrap();
-        s.set_trim(&[1], 2.5).unwrap();
-        s.set_trim(&[4], -3.0).unwrap();
-        s.set_invert(&[4], true).unwrap();
-        s.set_trim(&[16], 1.5).unwrap();
+        s.set_mix_level(&[1, 2], -4.0).unwrap();
+        s.set_mix_level(&[4], -8.5).unwrap();
+        s.set_mix_invert(&[4], true).unwrap();
+        s.set_pan(&[5], -0.4).unwrap();
+        s.set_pan(&[6], 0.4).unwrap();
+        s.set_mix_level(&[16], -12.0).unwrap();
         s.move_lanes(&[CLICK, STEM], Some(1)).unwrap();
     });
     for id in [CLICK, STEM] {
         ctl.set_track_mode(id, TrackMode::Play).unwrap();
     }
+    ctl.set_send(&[STEM], -3.0).unwrap();
     ctl.edit_setlist(|l| {
         l.paste("Opener\nBallad\nCloser\nEncore");
         for (song, (target, bpm)) in
@@ -697,10 +701,16 @@ impl Shots {
                 }
             }
             4 => {
+                use osmt_app::app::View;
                 self.app.setlist.open = false;
-                self.app.main_view = osmt_app::app::View::MeterBridge;
-                if t > 1.5 {
+                if t < 1.5 {
+                    self.app.main_view = View::MeterBridge;
+                } else if self.app.main_view == View::MeterBridge {
                     self.shoot(ctx, "readme-meters");
+                    // The mixer (FR-38), with the Kicks selected as a group.
+                    self.app.main_view = View::Mixer;
+                } else if t > 3.0 {
+                    self.shoot(ctx, "readme-mixer");
                     self.next();
                 }
             }

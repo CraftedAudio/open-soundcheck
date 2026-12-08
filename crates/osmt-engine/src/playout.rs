@@ -357,9 +357,9 @@ pub(crate) struct PlayoutShared {
     click: Arc<ClickShared>,
     /// Target gain per lane (f32 bits): mute.
     gains: Box<[AtomicU32]>,
-    /// Target trim per lane (f32 bits): playback trim and polarity (FR-34),
+    /// Target send gain per lane (f32 bits): the send level (FR-34),
     /// applied before the lane limiter, so printing includes it.
-    trims: Box<[AtomicU32]>,
+    sends: Box<[AtomicU32]>,
     /// Lanes printed while recording (FR-33).
     print: Box<[AtomicBool]>,
     /// Printed frames dropped because the print ring was full.
@@ -415,7 +415,7 @@ pub(crate) struct PlayoutProcessor {
     /// 0-based output channel per lane.
     route: Box<[usize]>,
     last_gain: Box<[f32]>,
-    last_trim: Box<[f32]>,
+    last_send: Box<[f32]>,
     /// Lanes before gain, `MIX_FRAMES × lanes`.
     lane_buf: Box<[f32]>,
     mix: Box<[f32]>,
@@ -660,9 +660,9 @@ impl PlayoutProcessor {
         }
     }
 
-    /// Lanes → outputs: trim each lane's sum (FR-34) and limit it, apply its
-    /// gain (both ramped over the block), meter it, sum into its output
-    /// channel, limit that.
+    /// Lanes → outputs: apply each lane's send level (FR-34) and limit
+    /// it, apply its gain (both ramped over the block), meter it, sum into
+    /// its output channel, limit that.
     fn mix_out(&mut self, n: usize) {
         let oc = self.out_channels;
         let lanes = self.lanes;
@@ -674,9 +674,9 @@ impl PlayoutProcessor {
             let target = f32::from_bits(self.shared.gains[l].load(Ordering::Relaxed));
             let from = self.last_gain[l];
             let step = (target - from) / n as f32;
-            let trim = f32::from_bits(self.shared.trims[l].load(Ordering::Relaxed));
-            let trim_from = self.last_trim[l];
-            let trim_step = (trim - trim_from) / n as f32;
+            let send = f32::from_bits(self.shared.sends[l].load(Ordering::Relaxed));
+            let send_from = self.last_send[l];
+            let send_step = (send - send_from) / n as f32;
             let ch = self.route[l];
             let mut peak = 0.0f32;
             let print = self.print_on[l].then(|| {
@@ -684,7 +684,7 @@ impl PlayoutProcessor {
                 printed - 1
             });
             for j in 0..n {
-                let mut s = self.lane_buf[j * lanes + l] * (trim_from + trim_step * (j + 1) as f32);
+                let mut s = self.lane_buf[j * lanes + l] * (send_from + send_step * (j + 1) as f32);
                 if s.abs() > 1.0 {
                     s = s.clamp(-1.0, 1.0);
                     limited += 1;
@@ -699,7 +699,7 @@ impl PlayoutProcessor {
             }
             self.shared.meters.record(l, peak);
             self.last_gain[l] = target;
-            self.last_trim[l] = trim;
+            self.last_send[l] = send;
         }
         // Lanes that share an output channel are summed: limit and count.
         for s in &mut self.mix[..n * oc] {
@@ -1573,7 +1573,7 @@ impl Playout {
             voices: (0..VOICES).map(|_| VoiceSlot::default()).collect(),
             click: click.clone(),
             gains: (0..n).map(|_| AtomicU32::new(1f32.to_bits())).collect(),
-            trims: (0..n).map(|_| AtomicU32::new(1f32.to_bits())).collect(),
+            sends: (0..n).map(|_| AtomicU32::new(1f32.to_bits())).collect(),
             print: (0..n).map(|_| AtomicBool::new(false)).collect(),
             print_dropped: AtomicU64::new(0),
             meters: Arc::new(Meters::new(n)),
@@ -1606,7 +1606,7 @@ impl Playout {
                 .map(|l| (l.channel as usize).clamp(1, oc) - 1)
                 .collect(),
             last_gain: vec![1.0; n].into_boxed_slice(),
-            last_trim: vec![1.0; n].into_boxed_slice(),
+            last_send: vec![1.0; n].into_boxed_slice(),
             lane_buf: vec![0.0; MIX_FRAMES * n].into_boxed_slice(),
             mix: vec![0.0; MIX_FRAMES * oc].into_boxed_slice(),
             epoch: 0,
@@ -1794,13 +1794,13 @@ impl Playout {
         found
     }
 
-    /// Sets a play track's trim and polarity as a linear gain (FR-34);
+    /// Sets a play track's send level as a linear gain (FR-34);
     /// returns whether it has a lane. Takes effect within one buffer.
-    pub(crate) fn set_trim(&self, track_id: u32, gain: f32) -> bool {
+    pub(crate) fn set_send_gain(&self, track_id: u32, gain: f32) -> bool {
         let mut found = false;
         for (i, l) in self.lanes.iter().enumerate() {
             if l.track_id == track_id {
-                self.shared.trims[i].store(gain.to_bits(), Ordering::Release);
+                self.shared.sends[i].store(gain.to_bits(), Ordering::Release);
                 found = true;
             }
         }

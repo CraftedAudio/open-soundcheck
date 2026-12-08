@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use osmt_core::{RecordingFolder, Session, ShowConfig};
+use osmt_core::{RecordingFolder, Session, ShowConfig, MIX_OFF_DB};
 use osmt_engine::*;
 use osmt_wav::peaks::{peaks_from_wav, read_peaks};
 
@@ -655,10 +655,11 @@ fn missing_play_media_is_reported_and_silent() {
 }
 
 #[test]
-fn trims_and_polarity_scale_the_output_only() {
-    // FR-34: from the first sample, exact for 0 dB and invert; changes ramp
-    // over one block; the recorded files are not touched.
-    let dir = TestDir::new("trim");
+fn record_tracks_play_at_unity_whatever_their_mix() {
+    // FR-34/FR-38 v0.6: the mix never reaches the device outputs; record
+    // tracks play sample-exact from the first sample. An output gain set
+    // on a route ramps over one block; the recorded files are not touched.
+    let dir = TestDir::new("unity");
     let (folder, mut s) = record(&dir, 3, 40, 0);
     let wav = std::fs::read(
         folder
@@ -667,30 +668,29 @@ fn trims_and_polarity_scale_the_output_only() {
             .join(&s.takes[0].files[0].file),
     )
     .unwrap();
-    s.show.set_trim(&[1], -6.0).unwrap();
-    s.show.set_invert(&[2], true).unwrap();
+    s.show.set_mix_level(&[1], -6.0).unwrap();
+    s.show.set_mix_invert(&[2], true).unwrap();
+    s.show.set_mix_mute(&[3], true).unwrap();
+    s.show.set_pan(&[1, 2], 1.0).unwrap();
+    s.show.set_master_db(MIX_OFF_DB);
+    // A record track never has a send level.
+    s.show.set_send(&[1], -6.0).unwrap();
     let mut p = open_player(3, &folder, &s, PlayerOptions::default());
     wait_buffered(&p);
     p.play();
     let out = p.step(4).unwrap();
-    let g = osmt_core::trim_gain(-6.0, false);
-    for (i, &v) in channel(&out, 3, 1).iter().enumerate() {
-        assert_eq!(v, counter_sample(1, i as u64) * g, "trimmed sample {i}");
+    for id in 1..=3 {
+        expect_counter(&channel(&out, 3, id), id as u16, 0);
     }
-    for (i, &v) in channel(&out, 3, 2).iter().enumerate() {
-        assert_eq!(v, -counter_sample(2, i as u64), "inverted sample {i}");
-    }
-    expect_counter(&channel(&out, 3, 3), 3, 0);
 
-    p.set_trim(3, osmt_core::trim_gain(0.0, true)).unwrap();
-    p.set_trim(1, 1.0).unwrap();
+    p.set_output_gain(3, 0.5).unwrap();
     p.step(1).unwrap(); // the ramp
     let out = p.step(2).unwrap();
     expect_counter(&channel(&out, 3, 1), 1, 5 * B as u64);
     for (i, &v) in channel(&out, 3, 3).iter().enumerate() {
-        assert_eq!(v, -counter_sample(3, 5 * B as u64 + i as u64));
+        assert_eq!(v, counter_sample(3, 5 * B as u64 + i as u64) * 0.5);
     }
-    assert!(p.set_trim(99, 1.0).is_err());
+    assert!(p.set_output_gain(99, 1.0).is_err());
     drop(p);
     let after = std::fs::read(
         folder

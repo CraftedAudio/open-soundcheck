@@ -213,22 +213,30 @@ fn use_case_2_virtual_soundcheck() {
     assert!(channel(&out, 8, 6).iter().all(|&v| v == 0.0));
     ctl.set_muted(id[0], false);
 
-    // Trim and polarity (FR-34): the Kick comes back 6 dB down, inverted,
-    // within one block; the show remembers it.
-    ctl.set_trim(&[id[0]], -6.0).unwrap();
-    ctl.set_invert(&[id[0]], true).unwrap();
+    // The mix (FR-38) never reaches the device outputs: whatever the
+    // Kick's mix, it plays at unity (FR-34 v0.6); the show remembers it.
+    ctl.set_mix_level(&[id[0]], -6.0).unwrap();
+    ctl.move_mix_level(&[id[0], id[1]], -3.0).unwrap();
+    ctl.set_mix_invert(&[id[0]], true).unwrap();
+    ctl.set_mix_mute(&[id[0]], true).unwrap();
+    ctl.set_pan(&[id[0]], -1.0).unwrap();
+    ctl.set_master_db(-20.0);
+    ctl.set_send(&[id[0]], -6.0).unwrap();
     ctl.step_output(1).unwrap();
     let out = ctl.step_output(2).unwrap();
-    let g = osmt_core::trim_gain(-6.0, true);
     let kick: Vec<f32> = channel(&out, 8, 6);
     let want: Vec<f32> = (8 * B as u64..10 * B as u64)
-        .map(|p| counter_sample(1, p) * g)
+        .map(|p| counter_sample(1, p))
         .collect();
-    assert_eq!(kick, want, "trimmed and inverted");
-    assert_eq!(ctl.show().track(id[0]).unwrap().trim_db, -6.0);
-    assert!(ctl.set_trim(&[999], 0.0).is_err());
-    ctl.set_trim(&[id[0]], 0.0).unwrap();
-    ctl.set_invert(&[id[0]], false).unwrap();
+    assert_eq!(kick, want, "unity whatever the mix");
+    let k = ctl.show().track(id[0]).unwrap();
+    assert_eq!(k.mix.level_db, -9.0);
+    assert!(k.mix.invert && k.mix.mute);
+    assert_eq!(k.send_db, 0.0, "no send level on a record track");
+    assert_eq!(ctl.show().track(id[1]).unwrap().mix.level_db, -3.0);
+    assert!(ctl.show_dirty());
+    assert!(ctl.set_mix_level(&[999], 0.0).is_err());
+    ctl.set_mix_mute(&[id[0]], false).unwrap();
 
     // Next marker, then loop the section between markers (one song).
     ctl.next_marker();
