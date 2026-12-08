@@ -462,7 +462,10 @@ impl OsmtApp {
             .names
             .entry(id)
             .or_insert_with(|| song.name.clone());
-        let r = ui.add(egui::TextEdit::singleline(text).desired_width(200.0));
+        // Sized explicitly: in a grid, `desired_width` is capped by the
+        // column's width from the last frame, so the column never grows.
+        let h = ui.spacing().interact_size.y;
+        let r = ui.add_sized([200.0, h], egui::TextEdit::singleline(text));
         if r.lost_focus() {
             let name = self.setlist.names.remove(&id).unwrap_or_default();
             if name != song.name {

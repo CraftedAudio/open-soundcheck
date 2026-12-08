@@ -2694,7 +2694,7 @@ Click to switch on or off; right-click for the length.",
                 Dialog::ExportDaw => {
                     ui.heading("Export for DAW");
                     ui.label(
-                        "Writes a project into Exports/ with every take of every track in place,                          in lane order, with names, colors, trims, markers and the tempo map.                          The audio is referenced where it is, not copied, so keep the recording                          folder together.",
+                        "Writes a project into Exports/ with every take of every track in place, in lane order, with names, colors, trims, markers and the tempo map. The audio is referenced where it is, not copied, so keep the recording folder together.",
                     );
                     let mut d = self.ctl.daw_settings();
                     for f in osmt_core::DawFormat::ALL {
@@ -2702,7 +2702,7 @@ Click to switch on or off; right-click for the length.",
                     }
                     self.ctl.set_daw_settings(d);
                     ui.weak(
-                        "DAWproject opens in Bitwig Studio, Studio One, Cubase and Nuendo, among others.                          Pro Tools and Logic: import the WAVs; they line up by their BWF time stamp.",
+                        "DAWproject opens in Bitwig Studio, Studio One, Cubase and Nuendo, among others. Pro Tools and Logic: import the WAVs; they line up by their BWF time stamp.",
                     );
                     ui.horizontal(|ui| {
                         if ui
