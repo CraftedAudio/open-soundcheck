@@ -21,6 +21,11 @@ pub enum ConsoleError {
     #[error("unexpected reply from the console: {0}")]
     Protocol(String),
 
+    /// The console does not support this read (FR-41: no mix grab from
+    /// Allen & Heath consoles).
+    #[error("{0}")]
+    NotSupported(String),
+
     /// The read was cancelled.
     #[error("cancelled")]
     Cancelled,

@@ -29,6 +29,9 @@ pub struct SimState {
     pub scenes: HashMap<u32, String>,
     /// The loaded scene.
     pub active: i32,
+    /// Replies to mix queries by address (FR-41); a missing address is
+    /// not answered.
+    pub mix: HashMap<String, Vec<OscType>>,
 }
 
 type Reply = dyn Fn(&OscMessage, &SimState) -> Option<Vec<OscType>> + Send;
@@ -70,8 +73,10 @@ impl OscSim {
                 }
                 st.client = Some(from);
                 // Some unrelated traffic first, as a live console sends.
-                send(&sock2, from, "/ch/05/mix/fader", vec![OscType::Float(0.75)]);
-                if let Some(args) = reply(&m, &st) {
+                send(&sock2, from, "/-stat/selidx", vec![OscType::Int(4)]);
+                if let Some(args) = st.mix.get(&m.addr) {
+                    send(&sock2, from, &m.addr, args.clone());
+                } else if let Some(args) = reply(&m, &st) {
                     send(&sock2, from, &m.addr, args);
                 }
             }
@@ -236,6 +241,9 @@ pub struct YamahaOptions {
     pub silent: bool,
     /// Scene names by number as written (`"5"`, `"1.00"`).
     pub scenes: Vec<(&'static str, &'static str)>,
+    /// Mix values by input channel index from 0 (FR-41): fader level
+    /// (0.01 dB), on, pan; `None` never answers.
+    pub mix: Vec<Option<(i32, i32, i32)>>,
 }
 
 impl Default for YamahaOptions {
@@ -248,6 +256,7 @@ impl Default for YamahaOptions {
             notify_noise: false,
             silent: false,
             scenes: Vec::new(),
+            mix: Vec::new(),
         }
     }
 }
@@ -351,14 +360,38 @@ fn serve(stream: TcpStream, o: &Mutex<YamahaOptions>, log: &Log<String>, stop: &
         if o.notify_noise {
             let _ = w.write_all(b"NOTIFY set MIXER:Current/InCh/Fader/Level 2 0 -1000\n");
         }
-        let reply = answer(&req, &o);
+        let Some(reply) = answer(&req, &o) else {
+            continue;
+        };
         if w.write_all(format!("{reply}\n").as_bytes()).is_err() {
             return;
         }
     }
 }
 
-fn answer(req: &str, o: &YamahaOptions) -> String {
+fn answer(req: &str, o: &YamahaOptions) -> Option<String> {
+    if let ["get", path, x, "0"] = req.split(' ').collect::<Vec<_>>().as_slice() {
+        let i: usize = x.parse().ok()?;
+        let pick = match *path {
+            "MIXER:Current/InCh/Fader/Level" => Some(0),
+            "MIXER:Current/InCh/Fader/On" => Some(1),
+            "MIXER:Current/InCh/ToSt/Pan" => Some(2),
+            _ => None,
+        };
+        if let Some(k) = pick {
+            if i >= o.channels.len() {
+                return Some(format!("ERROR {req} InvalidArgument"));
+            }
+            let (l, on, pan) = o.mix.get(i).copied().flatten()?;
+            let v = [l, on, pan][k];
+            let get = if o.reply_with_get { "get " } else { "" };
+            return Some(format!("OK {get}{path} {x} 0 {v}"));
+        }
+    }
+    Some(answer_names(req, o))
+}
+
+fn answer_names(req: &str, o: &YamahaOptions) -> String {
     if req == "devinfo productname" {
         return match o.model {
             Some(m) => format!("OK devinfo productname \"{m}\""),

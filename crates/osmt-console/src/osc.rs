@@ -12,6 +12,13 @@
 //!   `/ch/01…32/config/color` → `,i` 0–15.
 //! - Wing: `/ch/1…40/name` → `,s` (16 characters max);
 //!   `/ch/1…40/col` → `,sfi` (text, raw, value 0–15 from firmware 3.1).
+//!
+//! Mix grab (FR-41, v0.6), sent once per channel when the user grabs:
+//!
+//! - X32: `/ch/NN/mix/fader` → `,f` 0.0–1.0 on the X32 fader law;
+//!   `/ch/NN/mix/on` → `,i` (0 = muted); `/ch/NN/mix/pan` → `,f` 0.0–1.0.
+//! - Wing: `/ch/N/fdr` → `,sff` (text, raw, dB; `-oo` / −144 = off);
+//!   `/ch/N/mute` → `,sfi` (1 = muted); `/ch/N/pan` → `,sff` (−100…100).
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, UdpSocket};
@@ -20,6 +27,9 @@ use std::time::{Duration, Instant};
 use rosc::{OscMessage, OscPacket, OscType};
 
 use crate::colors::{wing_color, x32_color};
+use crate::mix::{
+    wing_fader_db, wing_pan, x32_fader_db, x32_pan, ChannelMix, ConsoleFader, ConsoleMixRead,
+};
 use crate::read::ConsoleRead;
 use crate::{ConsoleChannel, ConsoleError};
 
@@ -45,6 +55,12 @@ pub enum X32Query {
     XRemote,
     /// `/-show/showfile/scene/NNN/name` for scene 0–99.
     SceneName(u32),
+    /// `/ch/NN/mix/fader` for channel 1–32 (mix grab, FR-41).
+    Fader(u32),
+    /// `/ch/NN/mix/on` for channel 1–32 (mix grab, FR-41).
+    On(u32),
+    /// `/ch/NN/mix/pan` for channel 1–32 (mix grab, FR-41).
+    Pan(u32),
 }
 
 impl X32Query {
@@ -56,6 +72,9 @@ impl X32Query {
             X32Query::ChannelColor(n) => format!("/ch/{n:02}/config/color"),
             X32Query::XRemote => "/xremote".to_owned(),
             X32Query::SceneName(n) => format!("/-show/showfile/scene/{n:03}/name"),
+            X32Query::Fader(n) => format!("/ch/{n:02}/mix/fader"),
+            X32Query::On(n) => format!("/ch/{n:02}/mix/on"),
+            X32Query::Pan(n) => format!("/ch/{n:02}/mix/pan"),
         }
     }
 
@@ -65,6 +84,7 @@ impl X32Query {
         for n in 1..=X32_CHANNELS {
             v.push(X32Query::ChannelName(n));
             v.push(X32Query::ChannelColor(n));
+            v.extend([X32Query::Fader(n), X32Query::On(n), X32Query::Pan(n)]);
         }
         v.extend((0..X32_SCENES).map(X32Query::SceneName));
         v
@@ -85,6 +105,12 @@ pub enum WingQuery {
     ActiveScene,
     /// `/$ctl/lib/$active`: name of the loaded scene, e.g. `I:SHOW2/scene_1.snap`.
     ActiveSceneName,
+    /// `/ch/N/fdr` for channel 1–40 (mix grab, FR-41).
+    Fader(u32),
+    /// `/ch/N/mute` for channel 1–40 (mix grab, FR-41).
+    Mute(u32),
+    /// `/ch/N/pan` for channel 1–40 (mix grab, FR-41).
+    Pan(u32),
 }
 
 impl WingQuery {
@@ -96,6 +122,9 @@ impl WingQuery {
             WingQuery::Subscribe => "/*s".to_owned(),
             WingQuery::ActiveScene => "/$ctl/lib/$actidx".to_owned(),
             WingQuery::ActiveSceneName => "/$ctl/lib/$active".to_owned(),
+            WingQuery::Fader(n) => format!("/ch/{n}/fdr"),
+            WingQuery::Mute(n) => format!("/ch/{n}/mute"),
+            WingQuery::Pan(n) => format!("/ch/{n}/pan"),
         }
     }
 
@@ -106,10 +135,15 @@ impl WingQuery {
             WingQuery::ActiveScene,
             WingQuery::ActiveSceneName,
         ];
-        v.extend(
-            (1..=WING_CHANNELS)
-                .flat_map(|n| [WingQuery::ChannelName(n), WingQuery::ChannelColor(n)]),
-        );
+        v.extend((1..=WING_CHANNELS).flat_map(|n| {
+            [
+                WingQuery::ChannelName(n),
+                WingQuery::ChannelColor(n),
+                WingQuery::Fader(n),
+                WingQuery::Mute(n),
+                WingQuery::Pan(n),
+            ]
+        }));
         v
     }
 }
@@ -171,8 +205,18 @@ impl OscLink {
     /// Sends the query `address` (no arguments) and returns the arguments of
     /// the reply with the same address; asks twice before giving up.
     fn ask(&mut self, address: &str) -> Result<Option<Vec<OscType>>, ConsoleError> {
+        self.ask_tries(address, 2)
+    }
+
+    /// Sends the query `address` up to `tries` times, waiting for the reply
+    /// each time.
+    fn ask_tries(
+        &mut self,
+        address: &str,
+        tries: usize,
+    ) -> Result<Option<Vec<OscType>>, ConsoleError> {
         let bytes = query_bytes(address)?;
-        for _ in 0..2 {
+        for _ in 0..tries {
             self.sock.send(&bytes)?;
             if let Some(args) = self.wait_for(address)? {
                 return Ok(Some(args));
@@ -230,6 +274,30 @@ pub(crate) fn string_arg(args: &[OscType]) -> Option<String> {
         OscType::String(s) => Some(s.trim().to_owned()),
         _ => None,
     })
+}
+
+/// A numeric value: the last float (Wing sends `,sff`: text, raw, value),
+/// else an int, else the text (`-oo` is −∞).
+pub(crate) fn number_arg(args: &[OscType]) -> Option<f64> {
+    let last_float = args.iter().rev().find_map(|a| match a {
+        OscType::Float(f) => Some(f64::from(*f)),
+        OscType::Double(d) => Some(*d),
+        _ => None,
+    });
+    if let Some(f) = last_float {
+        return Some(f);
+    }
+    if let Some(i) = args.iter().find_map(|a| match a {
+        OscType::Int(i) => Some(*i),
+        _ => None,
+    }) {
+        return Some(f64::from(i));
+    }
+    let s = string_arg(args)?;
+    if s == "-oo" {
+        return Some(f64::NEG_INFINITY);
+    }
+    s.parse().ok()
 }
 
 pub(crate) fn int_arg(args: &[OscType]) -> Option<i32> {
@@ -311,6 +379,93 @@ pub(crate) fn read_wing(
     })
 }
 
+/// One channel's fader, on/mute and pan replies, asked once each
+/// (FR-41): `None` if any of them did not come.
+fn ask_mix(
+    link: &mut OscLink,
+    queries: [String; 3],
+) -> Result<Option<[Vec<OscType>; 3]>, ConsoleError> {
+    let mut out: [Vec<OscType>; 3] = Default::default();
+    for (slot, q) in out.iter_mut().zip(queries) {
+        match link.ask_tries(&q, 1)? {
+            Some(args) => *slot = args,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(out))
+}
+
+/// Reads every input channel's fader, mute and pan from an X32/M32
+/// (FR-41). A channel that does not answer within `timeout` is `None`.
+pub(crate) fn read_x32_mix(
+    addr: SocketAddr,
+    timeout: Duration,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<ConsoleMixRead, ConsoleError> {
+    let mut link = OscLink::open(addr, timeout)?;
+    let info = link
+        .ask(&X32Query::Info.address())?
+        .ok_or_else(|| link.no_reply())?;
+    let model = match info.as_slice() {
+        [_, _, OscType::String(m), ..] => Some(m.trim().to_owned()),
+        _ => None,
+    };
+    let total = X32_CHANNELS as usize;
+    let mut channels = Vec::with_capacity(total);
+    for n in 1..=X32_CHANNELS {
+        if !progress(channels.len(), total) {
+            return Err(ConsoleError::Cancelled);
+        }
+        let q = [X32Query::Fader(n), X32Query::On(n), X32Query::Pan(n)].map(X32Query::address);
+        let mix = ask_mix(&mut link, q)?.and_then(|[f, on, pan]| {
+            ConsoleFader::new(
+                x32_fader_db(number_arg(&f)?),
+                x32_pan(number_arg(&pan)?),
+                int_arg(&on)? == 0,
+            )
+        });
+        channels.push(ChannelMix { channel: n, mix });
+    }
+    progress(total, total);
+    Ok(ConsoleMixRead { model, channels })
+}
+
+/// Reads every input channel's fader, mute and pan from a Wing (FR-41).
+/// A channel that does not answer within `timeout` is `None`; no answer
+/// at all is an error.
+pub(crate) fn read_wing_mix(
+    addr: SocketAddr,
+    timeout: Duration,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<ConsoleMixRead, ConsoleError> {
+    let mut link = OscLink::open(addr, timeout)?;
+    let total = WING_CHANNELS as usize;
+    let mut channels = Vec::with_capacity(total);
+    for n in 1..=WING_CHANNELS {
+        if !progress(channels.len(), total) {
+            return Err(ConsoleError::Cancelled);
+        }
+        let q =
+            [WingQuery::Fader(n), WingQuery::Mute(n), WingQuery::Pan(n)].map(WingQuery::address);
+        let mix = ask_mix(&mut link, q)?.and_then(|[f, mute, pan]| {
+            ConsoleFader::new(
+                wing_fader_db(number_arg(&f)?),
+                wing_pan(number_arg(&pan)?),
+                int_arg(&mute)? != 0,
+            )
+        });
+        channels.push(ChannelMix { channel: n, mix });
+    }
+    if channels.iter().all(|c| c.mix.is_none()) {
+        return Err(link.no_reply());
+    }
+    progress(total, total);
+    Ok(ConsoleMixRead {
+        model: Some("Wing".to_owned()),
+        channels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,8 +480,14 @@ mod tests {
             X32Query::SceneName(7).address(),
             "/-show/showfile/scene/007/name"
         );
-        assert_eq!(X32Query::all().len(), 166);
-        assert_eq!(WingQuery::all().len(), 83);
+        assert_eq!(X32Query::Fader(3).address(), "/ch/03/mix/fader");
+        assert_eq!(X32Query::On(12).address(), "/ch/12/mix/on");
+        assert_eq!(X32Query::Pan(32).address(), "/ch/32/mix/pan");
+        assert_eq!(WingQuery::Fader(1).address(), "/ch/1/fdr");
+        assert_eq!(WingQuery::Mute(40).address(), "/ch/40/mute");
+        assert_eq!(WingQuery::Pan(7).address(), "/ch/7/pan");
+        assert_eq!(X32Query::all().len(), 262);
+        assert_eq!(WingQuery::all().len(), 203);
     }
 
     #[test]

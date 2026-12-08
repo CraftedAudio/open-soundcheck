@@ -13,6 +13,9 @@
 //!   and reconnects when the console drops off (FR-28, Milestone 16).
 //! - [`ImportPlan`]: the preview of what an import changes in a show, and
 //!   applying it under the track rules (FR-18 to FR-22).
+//! - [`read_console_mix`] and [`MixPlan`]: grabbing the fader levels,
+//!   mutes and pans of an X32/M32, Wing or Yamaha console for the mixer
+//!   (FR-41, v0.6), read-only.
 //!
 //! Console colors map to the nearest FR-25 preset ([`colors`]).
 //!
@@ -23,6 +26,7 @@ pub mod colors;
 mod csv;
 mod error;
 mod import;
+mod mix;
 mod osc;
 mod read;
 mod watch;
@@ -32,6 +36,11 @@ pub use allen_heath::{ah_channel_count, AhQuery, AVANTIS_CHANNELS, DLIVE_CHANNEL
 pub use csv::{parse_channel_list, CsvProblem, CsvResult};
 pub use error::ConsoleError;
 pub use import::{ImportOptions, ImportPlan, ImportRow, Mapping};
+pub use mix::{
+    read_console_mix, supports_mix_grab, wing_fader_db, wing_pan, x32_fader_db, x32_pan,
+    yamaha_fader_db, yamaha_pan, ChannelMix, ConsoleFader, ConsoleMixRead, MixPlan, MixRow,
+    MIX_TIMEOUT,
+};
 pub use osc::{WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS, X32_SCENES};
 pub use read::{read_channels, read_console, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
 pub use watch::{scene_marker_name, SceneWatch, WatchEvent, WatchTiming};

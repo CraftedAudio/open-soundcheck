@@ -14,6 +14,15 @@
 //! - `get MIXER:Current/InCh/Label/Color 0 0` → `… "Blue"`
 //! - Errors start with `ERROR`; `NOTIFY` lines are ignored.
 //!
+//! Mix grab (FR-41, v0.6), sent once per channel when the user grabs;
+//! paths and ranges are the same on TF, CL/QL, DM3 and DM7 (Companion
+//! parameter lists, docs/decisions.md):
+//!
+//! - `get MIXER:Current/InCh/Fader/Level <ch> 0` → 0.01 dB, −32768 (off)
+//!   to 1000 (+10 dB)
+//! - `get MIXER:Current/InCh/Fader/On <ch> 0` → 0 (muted) or 1
+//! - `get MIXER:Current/InCh/ToSt/Pan <ch> 0` → −63 (L) to 63 (R)
+//!
 //! The input channel count differs by model (TF 40, QL up to 64, CL up to
 //! 72, DM3 16, DM7 120): channels are read until the console answers
 //! `ERROR`, up to a limit from the model name.
@@ -23,6 +32,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::colors::yamaha_color;
+use crate::mix::{yamaha_fader_db, yamaha_pan, ChannelMix, ConsoleFader, ConsoleMixRead};
 use crate::read::ConsoleRead;
 use crate::{ConsoleChannel, ConsoleError};
 
@@ -32,6 +42,9 @@ pub const YAMAHA_MAX_CHANNELS: u32 = 256;
 const LABEL_NAME: &str = "MIXER:Current/InCh/Label/Name";
 const FADER_NAME: &str = "MIXER:Current/InCh/Fader/Name";
 const LABEL_COLOR: &str = "MIXER:Current/InCh/Label/Color";
+const FADER_LEVEL: &str = "MIXER:Current/InCh/Fader/Level";
+const FADER_ON: &str = "MIXER:Current/InCh/Fader/On";
+const TO_ST_PAN: &str = "MIXER:Current/InCh/ToSt/Pan";
 
 /// The scene memory a scene number belongs to, as the console names it in
 /// its scene notifications.
@@ -128,6 +141,12 @@ pub enum YamahaQuery {
     FaderName(u32),
     /// `get MIXER:Current/InCh/Label/Color <ch-1> 0`.
     LabelColor(u32),
+    /// `get MIXER:Current/InCh/Fader/Level <ch-1> 0` (mix grab, FR-41).
+    FaderLevel(u32),
+    /// `get MIXER:Current/InCh/Fader/On <ch-1> 0` (mix grab, FR-41).
+    FaderOn(u32),
+    /// `get MIXER:Current/InCh/ToSt/Pan <ch-1> 0` (mix grab, FR-41).
+    ToStPan(u32),
 }
 
 impl YamahaQuery {
@@ -148,6 +167,9 @@ impl YamahaQuery {
             YamahaQuery::LabelName(n) => get_line(LABEL_NAME, n),
             YamahaQuery::FaderName(n) => get_line(FADER_NAME, n),
             YamahaQuery::LabelColor(n) => get_line(LABEL_COLOR, n),
+            YamahaQuery::FaderLevel(n) => get_line(FADER_LEVEL, n),
+            YamahaQuery::FaderOn(n) => get_line(FADER_ON, n),
+            YamahaQuery::ToStPan(n) => get_line(TO_ST_PAN, n),
         }
     }
 
@@ -161,6 +183,9 @@ impl YamahaQuery {
                 YamahaQuery::LabelName(n),
                 YamahaQuery::FaderName(n),
                 YamahaQuery::LabelColor(n),
+                YamahaQuery::FaderLevel(n),
+                YamahaQuery::FaderOn(n),
+                YamahaQuery::ToStPan(n),
             ]);
         }
         v
@@ -187,6 +212,9 @@ impl YamahaQuery {
                     LABEL_NAME => YamahaQuery::LabelName(n),
                     FADER_NAME => YamahaQuery::FaderName(n),
                     LABEL_COLOR => YamahaQuery::LabelColor(n),
+                    FADER_LEVEL => YamahaQuery::FaderLevel(n),
+                    FADER_ON => YamahaQuery::FaderOn(n),
+                    TO_ST_PAN => YamahaQuery::ToStPan(n),
                     _ => return None,
                 }
             }
@@ -200,6 +228,9 @@ impl YamahaQuery {
             YamahaQuery::LabelName(n) => Some((LABEL_NAME, n - 1)),
             YamahaQuery::FaderName(n) => Some((FADER_NAME, n - 1)),
             YamahaQuery::LabelColor(n) => Some((LABEL_COLOR, n - 1)),
+            YamahaQuery::FaderLevel(n) => Some((FADER_LEVEL, n - 1)),
+            YamahaQuery::FaderOn(n) => Some((FADER_ON, n - 1)),
+            YamahaQuery::ToStPan(n) => Some((TO_ST_PAN, n - 1)),
             _ => None,
         }
     }
@@ -476,6 +507,70 @@ pub(crate) fn read_yamaha(
     Ok(ConsoleRead { model, channels })
 }
 
+/// Reads every input channel's fader, on and pan from a Yamaha console
+/// (FR-41), until the console answers `ERROR` past its last channel. A
+/// channel that does not answer within `timeout` is `None`.
+pub(crate) fn read_yamaha_mix(
+    addr: SocketAddr,
+    timeout: Duration,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<ConsoleMixRead, ConsoleError> {
+    let mut link = YamahaLink::open(addr, timeout)?;
+    let model = match link.ask(YamahaQuery::ProductName)? {
+        Some(Reply::Ok(m)) if !m.trim().is_empty() => Some(m.trim().to_owned()),
+        Some(_) => None,
+        None => return Err(link.no_reply()),
+    };
+    let limit = yamaha_channel_limit(model.as_deref());
+    let total = limit as usize;
+    let mut channels = Vec::new();
+    for n in 1..=limit {
+        if !progress(channels.len(), total) {
+            return Err(ConsoleError::Cancelled);
+        }
+        let level = match link.ask(YamahaQuery::FaderLevel(n))? {
+            Some(Reply::Ok(v)) => v,
+            Some(Reply::Error(e)) if n == 1 => {
+                return Err(ConsoleError::Protocol(format!(
+                    "the console does not report fader levels ({e})"
+                )))
+            }
+            // Past the last input channel.
+            Some(Reply::Error(_)) => break,
+            None => {
+                channels.push(ChannelMix {
+                    channel: n,
+                    mix: None,
+                });
+                continue;
+            }
+        };
+        let mut value = |q| -> Result<Option<i64>, ConsoleError> {
+            Ok(match link.ask(q)? {
+                Some(Reply::Ok(v)) => v.trim().parse().ok(),
+                _ => None,
+            })
+        };
+        let on = value(YamahaQuery::FaderOn(n))?;
+        let pan = if on.is_some() {
+            value(YamahaQuery::ToStPan(n))?
+        } else {
+            None
+        };
+        let mix = level
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .zip(on.zip(pan))
+            .and_then(|(l, (on, pan))| {
+                ConsoleFader::new(yamaha_fader_db(l), yamaha_pan(pan), on == 0)
+            });
+        channels.push(ChannelMix { channel: n, mix });
+    }
+    progress(channels.len(), channels.len());
+    Ok(ConsoleMixRead { model, channels })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -495,6 +590,18 @@ mod tests {
             "get MIXER:Current/InCh/Fader/Name 2 0"
         );
         assert_eq!(YamahaQuery::ProductName.line(), "devinfo productname");
+        assert_eq!(
+            YamahaQuery::FaderLevel(1).line(),
+            "get MIXER:Current/InCh/Fader/Level 0 0"
+        );
+        assert_eq!(
+            YamahaQuery::FaderOn(40).line(),
+            "get MIXER:Current/InCh/Fader/On 39 0"
+        );
+        assert_eq!(
+            YamahaQuery::ToStPan(2).line(),
+            "get MIXER:Current/InCh/ToSt/Pan 1 0"
+        );
         let q = YamahaQuery::SceneInfo {
             timed: true,
             book: SceneBook::A,
@@ -512,7 +619,9 @@ mod tests {
             "set MIXER:Current/InCh/Label/Name 0 0 \"x\"",
             "ssrecall_ex MIXER:Lib/Scene 5",
             "scpmode keepalive 10000",
-            "get MIXER:Current/InCh/Fader/Level 0 0",
+            "set MIXER:Current/InCh/Fader/Level 0 0 0",
+            "get MIXER:Current/InCh/Fader/Level 0 1",
+            "get MIXER:Current/StInCh/Fader/Level 0 0",
             "get MIXER:Current/InCh/Label/Name 256 0",
             "ssinfo_ex MIXER:Lib/Scene 5 extra",
             "devinfo productname ",
