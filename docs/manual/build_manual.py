@@ -554,20 +554,22 @@ def content():
          "the right opens <i>About</i>."),
         (2, "Device bar", "Audio host, device, sample rate and buffer size, and how many "
          "tracks the device can serve (chapter 5)."),
-        (3, "Transport", "Record, Stop, Splice, Marker, navigation, Play and Loop; the "
-         "position, current take, recording time, disk time left (and the backup's, "
-         "when on) and the dropout counter."),
-        (4, "Lanes toolbar", "The row above the lanes: arm all, lane selection and color, "
+        (3, "Transport", "Record (with pre-roll), Stop, Splice, Marker and auto-markers, "
+         "navigation, Play and Loop; the position, current take, recording time, disk "
+         "time left (and the backup's, when on) and the dropout counter."),
+        (4, "Setlist bar", "The setlist, Go, the current song with its time against the "
+         "target and ahead/behind, tap tempo, Set section, and the click (chapter 8)."),
+        (5, "Lanes toolbar", "The row above the lanes: arm all, lane selection and color, "
          "zoom, Follow and Snap, the time selection and the export buttons."),
-        (5, "Ruler", "Time, markers (yellow flags; auto-markers in cyan) and the time selection. Click to move "
+        (6, "Ruler", "Time, markers (yellow flags; auto-markers in cyan) and the time selection. Click to move "
          "the playhead; drag to select."),
-        (6, "Lane headers", "Track number, name, channel, record arm (R), mute (M), "
-         "solo (S) and a meter for every track."),
-        (7, "Track lanes", "One waveform lane per track on a shared timeline. Takes line "
+        (7, "Lane headers", "Track number, name, channel, record arm (R), mute (M), "
+         "solo (S), playback trim and polarity (Ø), and a meter for every track."),
+        (8, "Track lanes", "One waveform lane per track on a shared timeline. Takes line "
          "up end to end; thin lines mark splices."),
-        (8, "Takes and markers", "Pick which take plays, name takes, and jump to, rename "
+        (9, "Takes and markers", "Pick which take plays, name takes, and jump to, rename "
          "or delete markers."),
-        (9, "Status bar", "The recording folder and the latest message. Export progress "
+        (10, "Status bar", "The recording folder and the latest message. Export progress "
          "appears here too."),
     ]))
 
@@ -628,7 +630,7 @@ def content():
     # 5 ----------------------------------------------------------------
     chapter(s, 5, "Setting up", "Before the show")
     h2(s, "Choose the audio device")
-    s.append(picture("bars", "Device bar (top) and transport."))
+    s.append(picture("bars", "Menu bar, device bar, transport and setlist bar."))
     s += bullets([
         "<b>Host</b>: the audio system. On Windows choose <b>ASIO</b> (the default when "
         "an ASIO driver is installed); WASAPI is a fallback. <b>Fake</b> is a 64-channel "

@@ -24,30 +24,31 @@ CREAM = (245, 239, 230)
 
 # Crops (left, top, right, bottom) in screenshot pixels.
 CROPS = {
-    "bars": ("hero", (0, 0, 2000, 104)),
-    "transport": ("hero", (0, 62, 1440, 104)),
-    "lane-headers": ("soundcheck", (0, 172, 430, 482)),
-    "selection": ("soundcheck", (420, 100, 1625, 640)),
-    "takes-panel": ("soundcheck", (1626, 100, 2000, 390)),
-    "meter-bridge": ("meter-bridge", (0, 100, 1440, 470)),
-    "show-editor": ("show-editor", (14, 22, 800, 718)),
-    "export-selection": ("export-selection", (700, 516, 1300, 732)),
-    "export-sections": ("export-sections", (700, 494, 1300, 752)),
-    "about": ("about", (812, 18, 1346, 384)),
-    "remote": ("remote", (18, 24, 596, 738)),
+    "bars": ("hero", (0, 0, 2000, 134)),
+    "transport": ("hero", (0, 62, 1660, 134)),
+    "lane-headers": ("soundcheck", (0, 175, 425, 508)),
+    "selection": ("soundcheck", (470, 140, 1615, 660)),
+    "takes-panel": ("soundcheck", (1620, 135, 2000, 420)),
+    "meter-bridge": ("meter-bridge", (0, 140, 1410, 495)),
+    "show-editor": ("show-editor", (14, 22, 798, 718)),
+    "export-selection": ("export-selection", (704, 506, 1294, 746)),
+    "export-sections": ("export-sections", (704, 484, 1294, 768)),
+    "about": ("about", (812, 18, 1342, 382)),
+    "remote": ("remote", (16, 22, 598, 736)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
 CALLOUTS = {
-    1: (640, 16),
+    1: (760, 16),
     2: (1462, 46),
-    3: (1462, 82),
-    4: (300, 156),
-    5: (1530, 156),
-    6: (330, 206),
-    7: (1500, 600),
-    8: (1960, 118),
-    9: (1700, 1222),
+    3: (1690, 82),
+    4: (420, 117),
+    5: (1388, 157),
+    6: (1520, 186),
+    7: (330, 222),
+    8: (1500, 600),
+    9: (1960, 150),
+    10: (1700, 1222),
 }
 
 
@@ -83,12 +84,12 @@ def main(shots: Path, fonts: Path):
         badge(d, xy, n, font)
     tour.resize((1600, 1000), Image.LANCZOS).save(OUT / "tour.png", optimize=True)
 
-    # The phone page (FR-17), shot separately from the remote demo:
-    #   cargo run -p osmt-remote --example remote_demo -- 0427 --local
-    # then Record from the page, and a 500 x 640 px browser window at 2x.
-    phone = shots / "phone.png"
+    # The phone page (FR-17): the Show page while recording, shot separately
+    # as phone-show.png (see assets/screenshots/make_readme_images.py).
+    phone = shots / "phone-show.png"
     if phone.exists():
-        Image.open(phone).convert("RGB").save(OUT / "phone.png", optimize=True)
+        img = Image.open(phone).convert("RGB").crop((0, 0, 1000, 1500))
+        img.resize((500, 750), Image.LANCZOS).save(OUT / "phone.png", optimize=True)
 
     print("images written to", OUT)
 
