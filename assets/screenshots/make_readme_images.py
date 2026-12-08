@@ -10,16 +10,25 @@ backing track, trims), which saves 2000 x 1250 px shots:
     <repo>/target/release/examples/manual_shots Shows shots readme
     python <repo>/assets/screenshots/make_readme_images.py shots
 
+The two phone pages are browser shots of the real page, served by the
+remote demo, saved into the same folder as phone-show.png and
+phone-playback.png (500 x 1000 CSS px at 2x, headless Edge or Chrome):
+
+    cargo run -p osmt-remote --example remote_demo -- 0427 --local
+    cargo run -p osmt-remote --example osc_send -- --to 127.0.0.1:9010 /osmt/play
+    msedge --headless=new --window-size=500,1000 --force-device-scale-factor=2
+        --virtual-time-budget=4000 --screenshot=shots/phone-playback.png
+        "http://127.0.0.1:8010/#pin=0427&page=playback"
+    (then /osmt/record, and the same with page=show into phone-show.png)
+
 Writes the PNGs next to this script. Needs Pillow.
 """
-import shutil
 import sys
 from pathlib import Path
 
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-REPO = HERE.parent.parent
 
 # name -> (shot, crop box in shot pixels or None for the whole window,
 #          width to scale to or None)
@@ -32,6 +41,8 @@ IMAGES = {
     "meter-bridge": ("readme-meters", (0, 140, 1482, 490), 1200),
     "soundcheck": ("readme-soundcheck", None, 1600),
     "export-daw": ("readme-export-daw", (704, 490, 1296, 760), None),
+    "phone-show": ("phone-show", (0, 0, 1000, 1500), 500),
+    "phone-playback": ("phone-playback", (0, 0, 1000, 1500), 500),
 }
 
 
@@ -53,9 +64,6 @@ def main(shots: Path):
             img = img.resize((width, round(img.height * width / img.width)), Image.LANCZOS)
         img.save(HERE / f"{out}.png", optimize=True)
         print("wrote", out, img.size)
-    # The phone page comes from the manual (a browser shot of the real page).
-    shutil.copy(REPO / "docs" / "manual" / "images" / "phone.png", HERE / "phone.png")
-    print("wrote phone")
 
 
 if __name__ == "__main__":

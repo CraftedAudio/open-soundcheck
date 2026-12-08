@@ -71,6 +71,8 @@ cd <empty folder>
 python <repo>/assets/screenshots/make_readme_images.py shots
 ```
 
+The two phone pages are headless-browser shots of the real page served by `remote_demo`, saved into the same `shots` folder; the steps are at the top of [`make_readme_images.py`](../assets/screenshots/make_readme_images.py). The page opens on a given tab with `#page=show` or `#page=playback` in its address.
+
 ## Checks run in CI
 
 ```sh

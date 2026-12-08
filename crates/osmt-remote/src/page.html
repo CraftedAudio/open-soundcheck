@@ -266,8 +266,9 @@
 
   // PIN from the link (#pin=1234, as in the app's QR code), else remembered.
   // The part after # never reaches the server; it is removed from the
-  // address bar at once.
-  const m = /(?:^#|&)pin=(\d{4})(?:&|$)/.exec(location.hash);
+  // address bar at once (a #page= is read later, from this copy).
+  const linkHash = location.hash;
+  const m = /(?:^#|&)pin=(\d{4})(?:&|$)/.exec(linkHash);
   if (m) {
     pin = m[1];
     try { localStorage.setItem(KEY, pin); } catch (e) {}
@@ -416,6 +417,9 @@
   document.querySelectorAll(".pages button").forEach((b) => {
     b.addEventListener("click", () => showPage(b.dataset.page));
   });
+  // A link can open a page: #page=playback (with #pin=, joined by &).
+  const startPage = /(?:^#|&)page=(show|playback)(?:&|$)/.exec(linkHash);
+  if (startPage) showPage(startPage[1]);
 
   // A sheet over the page: a title, an optional text box and buttons
   // ({label, cls, run}); a tap outside the box cancels. Nothing is sent

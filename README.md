@@ -84,13 +84,25 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Trims and polarity** per track fix channels whose gain changed since the show, without touching the files.
 - **Loop** a song or any selection seamlessly, even across a splice. Mute, solo and markers work as you'd expect.
 
-### Control it from the stage
+### Run it from your phone
 
-<p align="center"><img alt="The phone remote: transport, record, Go and the setlist, markers, click, and a separate tap pad" src="assets/screenshots/phone.png" width="300"></p>
+Walk the room during soundcheck, stand at the monitor desk, or hand the transport to the stage manager. The phone remote is a web page served by the app: no app to install, and it works on any phone on the same network.
 
-- **Phone remote**: scan the QR code in *Options → Remote* and the phone is connected. Record, Splice, Go, markers, tap tempo and the playback transport, from the stage or the monitor desk. The phone page asks for a PIN, and stopping a recording needs a 1-second hold.
+<table>
+  <tr>
+    <td align="center" width="50%"><img alt="Phone remote, Show page: recording status, the current song with its time against the target and ahead/behind, Go for the next song, Marker with rename, Record, Splice and Stop, the click and auto-markers, and a separate tap pad" src="assets/screenshots/phone-show.png" width="330"></td>
+    <td align="center" width="50%"><img alt="Phone remote, Playback page: start, previous and next marker, play/pause and loop, add a marker, and the marker list with each section's tempo" src="assets/screenshots/phone-playback.png" width="330"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Show</b>: record, splice and stop, Go, markers, the setlist with pacing, the click, and a tap pad set apart from every other button.</td>
+    <td align="center"><b>Playback</b>: the virtual soundcheck transport, loop, and every marker to jump to, rename or delete.</td>
+  </tr>
+</table>
+
+- **Connect in seconds**: scan the QR code in *Options → Remote*, which carries the 4-digit PIN. Five wrong PINs lock it for a minute.
+- **Show-safe**: stopping a recording needs a 1-second hold, and the tap pad is on its own so a stray tap never hits a button. Taps are timed on the phone, so network lag doesn't change the tempo.
 - **OSC** over UDP for TouchOSC, Bitfocus Companion or a show controller: `/osmt/record`, `/osmt/marker "Chorus"`, `/osmt/go` and [many more](docs/CLI.md#remote-control).
-- The remote is off until you switch it on.
+- The remote is off until you switch it on, and every remote action is logged with the sender's address.
 
 ### Take it to the mix
 
@@ -107,6 +119,7 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Your files, in open formats.** Broadcast WAV, RF64 and JSON, documented in [`SPEC.md`](SPEC.md). Nothing proprietary sits between you and your recordings.
 - **Free, open source, every platform.** GPL-licensed, no account, no license manager, no subscription. The same app on Windows, macOS and Linux.
 - **Engineered for zero dropouts.** The audio thread only copies samples into lock-free ring buffers holding at least 2 seconds of audio. It never allocates, locks or touches the disk. Writing, waveforms, the backup copy and level detection all run on other threads. Recording, splicing, playback and export are tested sample by sample against a deterministic test device.
+- **The whole show in your pocket.** The phone remote needs no app, no account and no extra hardware: Record, Splice, Go, markers and playback from anywhere in the room.
 - **It only reads from your console.** All it ever sends a desk is a fixed list of read queries (names, colors, scene changes) and the subscriptions that keep them coming. It never sends a command that changes the console, and it never sends MIDI.
 
 ## Documentation
