@@ -382,7 +382,10 @@ def keep_headings_with_pictures(story):
     into one block."""
     out, run = [], []
     for f in story:
-        if getattr(f, "keepWithNext", False) and not isinstance(f, KeepTogether):
+        # Headings carry keepWithNext on their style, not on themselves.
+        kwn = getattr(f, "keepWithNext", None) or getattr(
+            getattr(f, "style", None), "keepWithNext", False)
+        if kwn and not isinstance(f, KeepTogether):
             run.append(f)
             continue
         if run and isinstance(f, KeepTogether):
@@ -404,8 +407,9 @@ def content():
             "so you can soundcheck without the band.")
     s += [p("It is a multitrack recorder and player for live sound, made for the front-of-"
             "house or monitor engineer with a laptop connected to the console over Dante, "
-            "MADI or USB. It is not a DAW: there is no editing, mixing or plug-ins. It "
-            "does two jobs and is built to do them reliably at the desk:")]
+            "MADI or USB. It is not a DAW: there is no editing or plug-ins, and its mixer "
+            "only feeds a stereo mix for your headphones. It does two jobs and is built "
+            "to do them reliably at the desk:")]
     s += bullets([
         "<b>Capture the show.</b> Pick the device, arm all tracks, press Record. Every "
         "armed track is written to its own mono WAV file, and nothing that was recorded "
@@ -431,9 +435,12 @@ def content():
         "QL, CL, DM3 and DM7, Allen &amp; Heath dLive and Avantis) or from a CSV file, "
         "read-only.",
         "A meter bridge for the line check, labeled with each track's name and channel.",
+        "A mixer with a stereo mix for headphones or a second output: check the "
+        "recording while it runs, or listen to the playback without the PA. Section "
+        "mixes per song, and the console's faders, mutes and pans read in with one click.",
         "Select a song (or any range), loop it, and export it as stems: one file per "
         "track, sample-exact, ready for a mix or for the artist. Or export a Reaper or "
-        "DAWproject session with every take in place.",
+        "DAWproject session with every take in place and the rough mix.",
         "Built not to lose audio: file headers are updated every 5 seconds, the session "
         "is autosaved every 10 seconds, and after a crash the recording is recovered. "
         "A backup copy can be written to a second drive at the same time.",
@@ -446,10 +453,30 @@ def content():
         "and splice from the stage or the monitor desk.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
     ])
+    h2(s, "New in version 0.6")
+    s += bullets([
+        "<b>Mixer</b>: a strip per track with level, pan, mute and polarity, group "
+        "moves and meters. It feeds only the stereo mix: the device outputs, the "
+        "recording and the files never change (chapter 12).",
+        "<b>Stereo mix</b> to headphones or a second output: the live inputs while "
+        "recording, or the playback without sending anything to the console, with a "
+        "safety limiter and clock correction (chapter 12).",
+        "<b>Section mixes</b>: a mix per setlist song or marker section, switched at "
+        "each marker's exact sample in playback (chapter 12).",
+        "<b>Grab mix</b> reads every input's fader, mute and pan from an X32/M32, Wing "
+        "or Yamaha console, with a preview; read-only as always (chapter 10).",
+        "The playback <b>trims are gone</b>: record tracks always play to the console at "
+        "unity, and play tracks have a <b>send level</b> instead. A 0.5 show keeps its "
+        "play tracks' trims as send levels and its polarity in the mix.",
+        "<b>Export for DAW</b> includes the mix: volume, pan, mute and polarity, and in "
+        "Reaper the section mixes as envelopes (chapter 14).",
+        "Files saved by 0.6 are still format version 2, and version 0.5 opens them "
+        "(without the mix and section mixes, which it ignores).",
+    ])
     h2(s, "New in version 0.5")
     s += bullets([
         "<b>Playback trims and polarity</b> per track, for channels whose gain changed "
-        "since the show; files are never changed (chapter 11).",
+        "since the show; files are never changed (replaced in 0.6 by the mixer and send levels).",
         "<b>Pre-roll</b>: Record starts up to 60 seconds earlier, so a late press still "
         "has the downbeat; after Stop it fills again for the next take (chapter 6).",
         "<b>Marker edits while recording</b>: rename and delete markers during the "
@@ -459,9 +486,9 @@ def content():
         "<b>MIDI program changes</b> place markers, song starts or Go; MIDI is only "
         "read, never sent (chapter 10).",
         "<b>Export for DAW</b>: a Reaper or DAWproject session with every take in "
-        "place, track names, colors, trims, markers and the tempo map (chapter 13).",
+        "place, track names, colors, trims, markers and the tempo map (chapter 14).",
         "The phone page has pages: <i>Show</i> and <i>Playback</i>, with the tap pad "
-        "on its own (chapter 14).",
+        "on its own (chapter 15).",
         "Files saved by 0.5 are still format version 2, and version 0.4 opens them "
         "(without the trims, pre-roll and marker tempos, which it ignores).",
     ])
@@ -494,8 +521,9 @@ def content():
                "built on (shows, recording folders, takes). Chapters 5 to 7 follow a "
                "typical day: set up, record the show, line check. Chapters 8 to 10 add "
                "the setlist, backing tracks and click, and the console connection; "
-               "chapters 11 to 13 cover the virtual soundcheck and exporting songs, and "
-               "chapter 14 the remote. The rest is reference."))
+               "chapters 11 to 14 cover the virtual soundcheck, the mixer and stereo mix, "
+               "and exporting songs, and "
+               "chapter 15 the remote. The rest is reference."))
     s.append(note("The screenshots were made with the app's built-in <b>Fake</b> test "
                   "device playing a synthesized 18-track band, so the device bar reads "
                   "<i>Fake</i> where yours shows your interface or Dante Virtual "
@@ -516,7 +544,7 @@ def content():
     s.append(p("Record to a fast internal or USB 3 SSD with plenty of free space. One "
                "track at 48 kHz, 24-bit uses about 0.52 GB per hour, so 32 tracks need "
                "about 17 GB per hour and 64 tracks about 33 GB per hour (see "
-               "chapter 16)."))
+               "chapter 17)."))
     h2(s, "Install")
     s.append(Paragraph("Windows", ST["h3"]))
     s += steps([
@@ -540,7 +568,7 @@ def content():
         "<i>audio</i> group).",
     ])
     s.append(p("Each package also contains <b>osmt-cli</b>, the command-line tool "
-               "(chapter 17), this manual, and the license files. The manual opens from "
+               "(chapter 18), this manual, and the license files. The manual opens from "
                "<b>Help → User manual (PDF)</b>."))
 
     # 3 ----------------------------------------------------------------
@@ -549,8 +577,9 @@ def content():
     s.append(picture("tour", "The main window while recording the third song of a set."))
     s.append(callouts([
         (1, "Menu bar", "<i>File</i> (shows, recording folders, export), <i>View</i>, "
-         "<i>Options</i> (auto-splice, auto-markers, console, remote, backup) and <i>Help</i>. The buttons switch between the "
-         "track lanes, the meter bridge and the show editor. The Crafted Audio mark at "
+         "<i>Options</i> (auto-splice, auto-markers, console, remote, backup, MIDI, "
+         "stereo mix) and <i>Help</i>. The buttons switch between the track lanes, the "
+         "meter bridge, the mixer and the show editor. The Crafted Audio mark at "
          "the right opens <i>About</i>."),
         (2, "Device bar", "Audio host, device, sample rate and buffer size, and how many "
          "tracks the device can serve (chapter 5)."),
@@ -564,7 +593,7 @@ def content():
         (6, "Ruler", "Time, markers (yellow flags; auto-markers in cyan) and the time selection. Click to move "
          "the playhead; drag to select."),
         (7, "Lane headers", "Track number, name, channel, record arm (R), mute (M), "
-         "solo (S), playback trim and polarity (Ø), and a meter for every track."),
+         "solo (S) and a meter for every track."),
         (8, "Track lanes", "One waveform lane per track on a shared timeline. Takes line "
          "up end to end; thin lines mark splices."),
         (9, "Takes and markers", "Pick which take plays, name takes, and jump to, rename "
@@ -714,7 +743,7 @@ def content():
         "changes in the session only, since finished files are never reopened.",
         "<b>Dropouts</b> counts audio frames the computer could not take from the device "
         "in time. It should stay 0. If it does not, the missing frames are filled with "
-        "silence so every track stays in sync; see chapter 18.",
+        "silence so every track stays in sync; see chapter 19.",
         "Quitting while recording asks first, then stops cleanly.",
     ])
     h2(s, "Pre-roll")
@@ -931,6 +960,11 @@ def content():
         "song's planned start. Fixed segments that overlap show a warning: their audio "
         "is summed, and a sum that clips is limited to full scale and counted "
         "(<i>Play limited</i> in the transport).",
+        "<b>Send level.</b> Each play track has a send level (−24 to +24 dB, default "
+        "0 dB): what the console gets on its output. Set it on the strip in the "
+        "<i>Mixer</i> (chapter 12) or in the show editor; double-click to type a value, "
+        "right-click for 0 dB. It is never read from the console and is not part of a "
+        "section mix. A 0.5 show's playback trim on a play track becomes its send level.",
         "<b>Moving segments.</b> Drag a segment; the tooltip shows the change, e.g. "
         "<i>offset +0.120 s (was +0.000 s)</i>. Click one and nudge it with "
         + key("Left") + " / " + key("Right") + " (10 ms, with " + key("Shift") + " 1 ms). "
@@ -989,8 +1023,8 @@ def content():
                "header, or tick <i>Print</i> next to its mode in the show editor. It is "
                "saved in the show and is off until you switch it on."))
     s += bullets([
-        "The file is what the track sends: its segments and the click, after the "
-        "limiter and <b>before mute</b>, so muting the click in the room still prints "
+        "The file is what the track sends: its segments and the click at its send "
+        "level, after the limiter and <b>before mute</b>, so muting the click in the room still prints "
         "it. Silence the track sent (a play underrun) is printed as silence.",
         "Each printed sample sits on the same sample as the recorded tracks around it, "
         "through splices; the file is <i>&lt;track name&gt;_&lt;take&gt;.wav</i> in the "
@@ -1009,7 +1043,7 @@ def content():
 
     # 10 ---------------------------------------------------------------
     chapter(s, 10, "Console connection", "Show time",
-            "Read the track names and colors from the console, and mark each scene "
+            "Read the track names, colors and mix from the console, and mark each scene "
             "recall while recording. The app only reads: it never changes anything on "
             "the console.")
     h2(s, "Track names from the console")
@@ -1069,6 +1103,30 @@ def content():
         "A scene recall at a song start counts as the start of that song for "
         "auto-markers.",
     ])
+    h2(s, "Grab the mix")
+    s.append(p("<b>Grab mix</b> in the Mixer (chapter 12) reads every input channel's "
+               "fader, mute and pan from an X32/M32, Wing or Yamaha console set up under "
+               "<i>Options → Console…</i>, and shows what would change before anything "
+               "does."))
+    s.append(picture("grab", "A grab preview: old → new for each track; channel 9 did "
+                     "not answer.", width=4.6 * inch))
+    s += bullets([
+        "It goes into the base mix, or with section mixes on into the section you are "
+        "editing. <b>Grab</b> in the Setlist window's Mix column fills one song's mix: "
+        "recall that song's scene on the console first, since the app never recalls a "
+        "scene.",
+        "Channels map to tracks as in the name import: the track on that channel, or "
+        "tracks in order. The preview lists each track's level, pan and mute as old → "
+        "new, channels that did not answer (left unchanged) and channels without a "
+        "track. Nothing changes until you click <b>Apply</b>; <b>Read again</b> reads "
+        "once more.",
+        "Only level, pan and mute are read. Polarity, DCAs and the main-LR assignment "
+        "are not; play tracks keep their send level.",
+        "Faders below −90 dB count as off and above +10 dB as +10 dB. The faders are read "
+        "once per grab, never on a timer. Allen &amp; Heath consoles have no "
+        "documented fader queries, so they cannot be grabbed.",
+        "While recording, a section's grab goes into <i>session.json</i> only.",
+    ])
     h2(s, "Markers from MIDI program changes")
     s.append(p("Many consoles, playback rigs and foot controllers send a MIDI program change "
                "at each song or scene. In <i>Options → MIDI…</i> tick <b>MIDI markers on</b>, "
@@ -1113,12 +1171,12 @@ def content():
         + key("PgUp") + " / " + key("PgDn") + " jump between markers.",
         "Use <b>M</b> and <b>S</b> on the lanes to mute or solo tracks. They act "
         "instantly and only affect playback.",
-        "A channel that came in hotter or quieter than at the show? Drag its "
-        "<b>trim</b> (−24 to +24 dB; right-click for 0 dB) in the lane header, or press "
-        "<b>Ø</b> to invert its polarity. Select several lanes first to set them all at "
-        "once. Trims only change what is played back, never the recorded files or "
-        "exported stems, and are saved in the show. The show editor has them too.",
-        "Loop a song to work on it (chapter 12).",
+        "Every record track plays to the console at unity, exactly as it was recorded: "
+        "fix level differences on the console, as you would with the band. Play tracks "
+        "play at their <b>send level</b> (chapter 9).",
+        "No PA, or working on headphones? Switch on the <b>stereo mix</b> (chapter 12): "
+        "the playback goes to your headphones instead of the console.",
+        "Loop a song to work on it (chapter 13).",
     ])
     h2(s, "Takes and markers panel")
     s.append(picture("takes-panel", "Takes named after the songs; markers with their "
@@ -1135,7 +1193,81 @@ def content():
                   "tracks show N/A, like unavailable inputs."))
 
     # 12 ---------------------------------------------------------------
-    chapter(s, 12, "Selecting and looping", "Working with songs")
+    chapter(s, 12, "Mixer and stereo mix", "Listening",
+            "A rough mix of every track, for your headphones or a second output: check "
+            "the recording while it runs, or listen to the playback without the PA.")
+    s.append(picture("mixer", "The Mixer view: a strip per track, the master and the "
+                     "stereo mix switch."))
+    s.append(p("Press <b>Mixer</b> in the menu bar (or <i>View → Mixer</i>). Each track "
+               "has a strip, in lane order and in its color:"))
+    s += bullets([
+        "<b>Fader</b>: off, −60 to +10 dB, finer near 0 dB like a console. Drag, "
+        "hold " + key("Shift") + " for fine moves, double-click for 0 dB, or type a "
+        "value. With several strips selected, the faders move together and keep "
+        "their offsets.",
+        "<b>Pan</b> (constant power, −3 dB in the centre; double-click to centre), "
+        "<b>mute</b>, <b>Ø</b> polarity and <b>S</b> solo (the same as the lane's S).",
+        "A meter after the fader. Play tracks also have their <b>send level</b> "
+        "(chapter 9).",
+        "The <b>master</b> fader and meters, with a <b>LIMIT</b> light when the safety "
+        "limiter turns the stereo mix down. <b>Reset clips</b> clears the clip lights.",
+    ])
+    s.append(note("The mix feeds <b>only the stereo mix</b>. Record tracks always play to "
+                  "the device outputs at unity and play tracks at their send level, "
+                  "whatever the faders say; the recording and the files never change. "
+                  "The mix is saved in the show."))
+    h2(s, "Stereo mix output")
+    s.append(picture("stereo", "Options → Stereo mix.", width=3.9 * inch))
+    s += steps([
+        "<i>Options → Stereo mix…</i>: pick <b>another output device</b> (e.g. the "
+        "computer's headphone jack) or <b>a pair of the main device's outputs</b>, and "
+        "the channels. On Windows with an ASIO interface, pick a WASAPI device or a "
+        "pair of the interface's own outputs: only one ASIO driver runs at a time.",
+        "Press <b>Stereo mix</b> in the transport or in the Mixer. It is off each time "
+        "the app starts.",
+    ])
+    s += bullets([
+        "<b>While recording</b> you hear the live inputs and the play tracks. The device "
+        "outputs are never muted: the band still gets the click and the backing "
+        "tracks. Live inputs arrive about 20 to 50 ms late, fine for checking a "
+        "recording, not for performing to.",
+        "<b>In playback</b> the recording plays to the stereo mix <i>instead of</i> the "
+        "console: work on headphones without the PA.",
+        "A second device runs on its own clock; the app corrects the drift and the "
+        "rate. The Stereo mix window shows the latency and the correction.",
+        "If the stereo-mix device stops, is unplugged or cannot keep up, only the stereo "
+        "mix stops, with a warning, and it starts again when the device returns. "
+        "Recording, the device outputs and the files are not affected.",
+        "Lane M and S are listening switches: with the stereo mix on they act on it; "
+        "the strip's mute belongs to the mix itself. The stereo mix is never recorded.",
+    ])
+    h2(s, "Section mixes")
+    s.append(p("A song often needs its own balance. Tick <b>Section mixes</b> in the "
+               "Mixer: each marker can then carry a mix, and in playback the stereo mix "
+               "switches at each such marker, on its exact sample."))
+    s += bullets([
+        "The Mixer shows which section you are editing: the base mix before the first "
+        "marker, or <i>section \"Ballad\"</i> from that marker on. A change to a section "
+        "without its own mix first copies the mix in effect, then changes it; later "
+        "sections without a mix follow the one before.",
+        "Setlist songs can have a mix too (the <i>Mix</i> column in the Setlist "
+        "window). A song start, by Go, auto-marker, MIDI or hand, copies its song's mix "
+        "to the marker.",
+        "<b>Save to song</b> copies the current section's mix to its setlist song in "
+        "the show, so the next show starts from it. Nothing else changes the setlist.",
+        "Edits while recording go into <i>session.json</i> only; no recording file is "
+        "ever touched.",
+        "Off, the base mix applies everywhere, and the section mixes are kept for "
+        "later.",
+    ])
+    h2(s, "Grab the mix from the console")
+    s.append(p("<b>Grab mix</b> in the Mixer reads the console's input faders, mutes and "
+               "pans (chapter 10) into the base mix, or into the current section with "
+               "section mixes on. <b>Grab</b> in the Setlist window's Mix column fills "
+               "that song's mix: recall the song's scene on the console first."))
+
+    # 13 ---------------------------------------------------------------
+    chapter(s, 13, "Selecting and looping", "Working with songs")
     s.append(picture("selection", "A selection from the Ballad marker to the Closer "
                      "marker, looping. The white line is the playhead."))
     s += bullets([
@@ -1155,13 +1287,13 @@ def content():
                "adjusting the selection moves the loop with it. Loops are seamless and "
                "may span splices."))
 
-    # 13 ---------------------------------------------------------------
-    chapter(s, 13, "Exporting stems", "Working with songs",
+    # 14 ---------------------------------------------------------------
+    chapter(s, 14, "Exporting stems", "Working with songs",
             "Export a song, or every song at once, as a set of stems for a mix, a "
             "release or the artist.")
     h2(s, "Export the selection")
     s += steps([
-        "Select the range (chapter 12), e.g. double-click between two markers.",
+        "Select the range (chapter 13), e.g. double-click between two markers.",
         "Click <b>Export…</b> in the toolbar (or <i>File → Export selection…</i>).",
         "Check the name: it defaults to the marker at the selection start, otherwise "
         "<i>Export 001</i>, <i>Export 002</i>…",
@@ -1208,9 +1340,16 @@ def content():
     s.append(picture("export-daw", "Export for DAW.", width=3.9 * inch))
     s += bullets([
         "One track per track with audio, recorded and printed play tracks, in your lane "
-        "order, with its name and color. The trim becomes the track volume; polarity "
-        "invert is set in Reaper (DAWproject has no polarity switch, so the track's "
-        "comment says it).",
+        "order, with its name and color.",
+        "<b>Include the mix</b> (on by default, remembered) sets each track's volume, "
+        "pan, mute and polarity from the base mix (chapter 12). Polarity is set in "
+        "Reaper; DAWproject has no polarity switch, so the track's comment says it. "
+        "Play tracks' send levels are not part of the mix and are not written.",
+        "In Reaper, with section mixes on, a level, pan or mute that changes between "
+        "sections becomes an envelope that steps at each marker with a mix, on its "
+        "exact time. DAWproject gets the base mix only.",
+        "Untick <b>Include the mix</b> for a flat session: every track at 0 dB, "
+        "centred, unmuted, with no envelopes.",
         "Every take sits at its exact sample, splices end to end, so the songs play "
         "straight through.",
         "Markers keep their names. In Reaper, a song start with its song end also "
@@ -1222,14 +1361,14 @@ def content():
         "move or copy the whole recording folder, never the project alone.",
         "In <i>Export…</i> and <i>Export sections…</i>, tick <b>Also write a DAW "
         "project</b> for a project next to each set of stems, with the stems at the "
-        "start and the markers and tempo of that range.",
+        "start and the markers, tempo and section mixes of that range.",
         "A project never overwrites a file: a second export gets <i>2</i> added to its "
         "name. Pro Tools and Logic have no open session format: import the WAVs, which "
         "line up by their time stamps.",
     ])
 
-    # 14 ---------------------------------------------------------------
-    chapter(s, 14, "Remote control", "From the stage",
+    # 15 ---------------------------------------------------------------
+    chapter(s, 15, "Remote control", "From the stage",
             "Run the transport, drop markers, record and splice from a phone or an OSC "
             "controller, e.g. while you walk the room or stand at the monitor desk.")
     s.append(p("The remote is <b>off</b> until you switch it on, and while it is off the "
@@ -1354,8 +1493,8 @@ def content():
         "in use, the status bar shows <i>Remote: error</i>; the app keeps working.",
     ])
 
-    # 15 ---------------------------------------------------------------
-    chapter(s, 15, "Keyboard shortcuts", "Reference")
+    # 16 ---------------------------------------------------------------
+    chapter(s, 16, "Keyboard shortcuts", "Reference")
     s.append(p("Shortcuts work whenever no text field is being edited.", "body", keep=True))
     s.append(table([
         ["Key", "Action"],
@@ -1378,8 +1517,8 @@ def content():
         ["Hold Stop 1 s, or double-click", "Stop recording"],
     ], [2.1 * inch, W - 2.1 * inch]))
 
-    # 16 ---------------------------------------------------------------
-    chapter(s, 16, "Files and formats", "Reference")
+    # 17 ---------------------------------------------------------------
+    chapter(s, 17, "Files and formats", "Reference")
     h2(s, "The recording folder")
     s.append(code("""
 2026-12-05 Riverside Hall/
@@ -1406,7 +1545,9 @@ Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same l
         "A printed play track (chapter 9) records like any track, e.g. "
         "<i>Click_001.wav</i>.",
         "<i>session.json</i> and <i>.osmt</i> show files are plain JSON, format "
-        "version 2 since 0.3 (older files open and are saved as version 2). The "
+        "version 2 since 0.3 (older files open and are saved as version 2). The show "
+        "holds the mix and the songs' mixes; <i>session.json</i> holds the markers' "
+        "section mixes. The "
         "<i>Peaks</i> folder only speeds up waveforms and can be deleted.",
         "Play-track media lives next to the show file in <i>&lt;show name&gt; Media/</i> "
         "(mono 32-bit float WAVs, with its own <i>Peaks</i> cache). The show refers to "
@@ -1426,15 +1567,15 @@ Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same l
                "the armed tracks."))
     h2(s, "Settings and log")
     s.append(p("Settings (last device, recent shows and folders, auto-splice, remote, "
-               "backup folder) are kept "
+               "backup folder, MIDI, stereo-mix output, DAW export choices) are kept "
                "in your user configuration folder under <i>Open Soundcheck MT</i>. The "
                "log of the last run is <i>osmt.log</i> in the app's local data folder: on "
                "Windows <i>%LOCALAPPDATA%\\CraftedAudio\\Open Soundcheck MT\\data</i>, on "
                "macOS under <i>~/Library/Application Support</i>, on Linux under "
                "<i>~/.local/share</i>."))
 
-    # 17 ---------------------------------------------------------------
-    chapter(s, 17, "Command-line tool", "Reference",
+    # 18 ---------------------------------------------------------------
+    chapter(s, 18, "Command-line tool", "Reference",
             "osmt-cli does the same jobs without a window, for scripts, headless "
             "machines and quick checks.")
     s.append(code("""
@@ -1446,9 +1587,13 @@ osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --pre-roll 10
 osmt-cli midi-inputs                      MIDI input ports
 osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --midi-in "USB MIDI" --midi-action go
 osmt-cli play --folder "D:/Shows/2026-12-05" --loop 1:00-2:30
+osmt-cli play --folder "D:/Shows/2026-12-05" --stereo-out default
+osmt-cli record --show MyTour.osmt --out "D:/Shows/2026-12-05" --stereo-out main:31
 osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
 osmt-cli export --folder "D:/Shows/2026-12-05" --daw reaper
+osmt-cli export --folder "D:/Shows/2026-12-05" --daw dawproject --no-mix
+osmt-cli console-mix --kind yamaha --address 192.168.1.60 --show MyTour.osmt --save
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 osmt-cli console-watch --kind yamaha --address 192.168.1.60
 osmt-cli console-names --kind avantis --address 192.168.1.70 --midi-channel 12
@@ -1474,7 +1619,17 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<b>export</b>: <i>--range A-B</i>, <i>--take N</i> or <i>--sections</i>, with "
         "<i>--name</i> for the folder. <i>--daw reaper</i> or <i>--daw dawproject</i> "
         "alone writes a project for the whole recording; with a range, take or sections "
-        "it also writes one next to each set of stems.",
+        "it also writes one next to each set of stems. The mix is included unless "
+        "<i>--no-mix</i> is given.",
+        "<b>--stereo-out DEVICE[:LEFT]</b> on <b>play</b> and <b>record</b>: the stereo "
+        "mix of the show's mix on another device (a number or name), <i>default</i> "
+        "(the computer's output) or <i>main</i> (a pair of the main device's outputs). "
+        "In play it replaces the device outputs; in record it is a headphone mix next "
+        "to them. With section mixes on in the show, it switches at each marker.",
+        "<b>console-mix</b>: reads every input's fader, mute and pan from an X32/M32, "
+        "Wing or Yamaha console. With <i>--show</i> it lists what would change in the "
+        "show's base mix (<i>--track-order</i> for tracks in order), and <i>--save</i> "
+        "applies it.",
         "<b>console-watch</b>: prints each scene recall, and when the console drops "
         "off and comes back, until Enter.",
         "<b>media-convert</b>: converts a file for a play track into the show's media "
@@ -1493,8 +1648,8 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<i>osmt-cli help &lt;command&gt;</i> lists all options.",
     ])
 
-    # 18 ---------------------------------------------------------------
-    chapter(s, 18, "Troubleshooting", "Reference")
+    # 19 ---------------------------------------------------------------
+    chapter(s, 19, "Troubleshooting", "Reference")
     rows = [
         ["Problem", "What to do"],
         ["No ASIO device in the list", "Install the interface's ASIO driver and click "
@@ -1540,15 +1695,25 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
          "(network cable, Wi-Fi, console restarted). The app retries every few seconds "
          "and reconnects by itself; recordings are not affected. X32/M32: only four "
          "programs can follow its changes at once; close another remote app."],
+        ["The stereo mix stopped", "The stereo-mix device stopped, was unplugged or "
+         "could not keep up; the app starts it again when the device returns. Recording "
+         "and the console outputs are not affected. On Windows with ASIO, use a WASAPI "
+         "device or a pair of the interface's outputs."],
+        ["No sound in the stereo mix", "Check that <b>Stereo mix</b> is on in the "
+         "transport (it is off at each start), the master fader and the strips' mutes, "
+         "and the output pair under <i>Options → Stereo mix</i>."],
+        ["Grab mix: <i>no answer</i> from channels", "The console did not answer for "
+         "those channels within a second; they keep their mix. <b>Read again</b>, or "
+         "check the network. Channels beyond the console's inputs never answer."],
         ["<i>Remote: error</i> in the status bar", "Another program uses the port. "
          "Change it under <i>Options → Remote control → Ports</i>."],
     ]
     s.append(table(rows, [1.9 * inch, W - 1.9 * inch]))
-    s.append(p("If something else goes wrong, the log (chapter 16) usually says why. "
+    s.append(p("If something else goes wrong, the log (chapter 17) usually says why. "
                "Please report problems at github.com/CraftedAudio/open-soundcheck."))
 
-    # 19 ---------------------------------------------------------------
-    chapter(s, 19, "About", "Reference")
+    # 20 ---------------------------------------------------------------
+    chapter(s, 20, "About", "Reference")
     s.append(picture("about", None, width=3.4 * inch))
     s.append(p(f"<b>Open Soundcheck MT</b> version {VERSION}, by Crafted Audio. "
                "Copyright © Crafted Audio and contributors."))

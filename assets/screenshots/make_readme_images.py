@@ -3,7 +3,7 @@
 
 The app is driven by the manual's screenshot script in its README scenario
 (a fuller show: setlist, Go, pre-roll, auto-markers, backup, click and a
-backing track, trims), which saves 2000 x 1250 px shots:
+backing track, a base mix and section mixes), which saves 2000 x 1250 px shots:
 
     cargo build --release -p osmt-app --example manual_shots
     cd <empty work dir>          # the status bar shows the folder path
@@ -37,10 +37,11 @@ IMAGES = {
     "toolbar": ("readme-hero", (0, 62, 2000, 134), None),
     "play-tracks": ("readme-hero", (0, 170, 1540, 360), 1200),
     "lane-headers": ("readme-soundcheck", (0, 205, 425, 665), None),
-    "setlist": ("readme-setlist", (20, 22, 820, 302), None),
+    "setlist": ("readme-setlist", (20, 22, 1060, 302), None),
     "meter-bridge": ("readme-meters", (0, 140, 1482, 490), 1200),
     "soundcheck": ("readme-soundcheck", None, 1600),
-    "export-daw": ("readme-export-daw", (704, 490, 1296, 760), None),
+    "export-daw": ("readme-export-daw", (704, 482, 1296, 768), None),
+    "mixer": ("readme-mixer", (0, 140, 1536, 1012), 1200),
     "phone-show": ("phone-show", (0, 0, 1000, 1500), 500),
     "phone-playback": ("phone-playback", (0, 0, 1000, 1500), 500),
 }
@@ -57,6 +58,11 @@ def load(shots: Path, name: str) -> Image.Image:
 def main(shots: Path):
     cache = {}
     for out, (shot, box, width) in IMAGES.items():
+        if shot.startswith("phone-") and not any(
+            (shots / f"{shot}.{e}").exists() for e in ("png", "ppm")
+        ):
+            print("kept", out, "(no browser shot)")
+            continue
         img = cache.setdefault(shot, load(shots, shot))
         if box:
             img = img.crop(box)

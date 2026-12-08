@@ -43,17 +43,20 @@ CROPS = {
     "about": ("about", (812, 18, 1342, 382)),
     "remote": ("remote", (16, 22, 598, 736)),
     # From the README scenario's shots.
-    "setlist": ("readme-setlist", (16, 20, 880, 306)),
+    "setlist": ("readme-setlist", (18, 20, 1062, 306)),
     "setlist-bar": ("readme-hero", (0, 98, 1545, 136)),
     "play-tracks": ("readme-hero", (0, 170, 1540, 360)),
-    "export-daw": ("readme-export-daw", (704, 490, 1296, 760)),
+    "export-daw": ("readme-export-daw", (704, 482, 1296, 768)),
+    "mixer": ("readme-mixer", (0, 140, 1536, 1012)),
+    "stereo": ("readme-stereo", (18, 26, 572, 430)),
+    "grab": ("readme-grab", (18, 448, 798, 1100)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
 CALLOUTS = {
-    1: (760, 16),
+    1: (790, 16),
     2: (1462, 46),
-    3: (1690, 82),
+    3: (1822, 82),
     4: (420, 117),
     5: (1388, 157),
     6: (1520, 186),
@@ -76,7 +79,8 @@ def main(shots: Path, fonts: Path):
     full = {}
     for name in ["hero", "soundcheck", "meter-bridge", "show-editor",
                  "export-selection", "export-sections", "about", "remote",
-                 "readme-hero", "readme-setlist", "readme-export-daw"]:
+                 "readme-hero", "readme-setlist", "readme-export-daw", "readme-mixer",
+                 "readme-stereo", "readme-grab"]:
         src = shots / f"{name}.png"
         if not src.exists():
             src = shots / f"{name}.ppm"
@@ -98,7 +102,11 @@ def main(shots: Path, fonts: Path):
     tour.resize((1600, 1000), Image.LANCZOS).save(OUT / "tour.png", optimize=True)
 
     # The phone pages (FR-17): Show while recording, and Playback.
+    # Without new browser shots, the committed images are kept.
     for src, out in [("phone-show", "phone"), ("phone-playback", "phone-playback")]:
+        if not (shots / f"{src}.png").exists():
+            print("kept", out, "(no", src + ".png)")
+            continue
         img = Image.open(shots / f"{src}.png").convert("RGB").crop((0, 0, 1000, 1500))
         img.resize((500, 750), Image.LANCZOS).save(OUT / f"{out}.png", optimize=True)
 

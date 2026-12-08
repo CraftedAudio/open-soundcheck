@@ -49,7 +49,7 @@ Anything your computer sees as a multichannel interface works: console USB inter
 
 ### See every channel
 
-<p align="center"><img alt="Lane headers with track number, name, channel, arm, mute, solo, playback trim and polarity, and a meter" src="assets/screenshots/lane-headers.png" width="360"></p>
+<p align="center"><img alt="Lane headers with track number, name, channel, arm, mute, solo and a meter" src="assets/screenshots/lane-headers.png" width="360"></p>
 
 - **A lane per track** with its waveform drawn live while recording, a marker ruler and a meter. Color tracks by group and drag lanes into the order you think in.
 - **Names and colors from the console**, read-only: Behringer X32/M32 and Wing, Yamaha TF, QL, CL, DM3 and DM7, Allen & Heath dLive and Avantis, or a CSV or pasted list from any other desk. A preview shows what changes before anything does.
@@ -81,8 +81,17 @@ Anything your computer sees as a multichannel interface works: console USB inter
 
 - Every track plays back to the **output with the same channel number**: patch the interface outputs to the channel inputs and the desk can't tell the band isn't there.
 - **A different console tomorrow?** Open its show file: playback follows each track's current channel, matched by track, not by position.
-- **Trims and polarity** per track fix channels whose gain changed since the show, without touching the files.
+- **Exactly what was recorded**: every track goes back to the console at unity, so the desk sees the show as it came in. Play tracks go out at their own send level.
 - **Loop** a song or any selection seamlessly, even across a splice. Mute, solo and markers work as you'd expect.
+
+### Mix it on headphones
+
+![The mixer: a strip per track with fader, pan, mute, polarity and meter, the master with its limiter, Section mixes, Grab mix and the Stereo mix switch](assets/screenshots/mixer.png)
+
+- **A mixer for your ears**: level, pan, mute and polarity per track, group fader moves and a master with a safety limiter. It feeds only the stereo mix, never the console outputs or the files.
+- **Stereo mix** to headphones or a second output: check the recording while the show runs, or play back the whole show without the PA. A second device's clock drift is corrected; if it fails, only the stereo mix stops.
+- **Section mixes**: a mix per song or marker, switched on the marker's exact sample. Songs in the setlist carry their mix to the next show.
+- **Grab mix** reads every input's fader, mute and pan from an X32/M32, Wing or Yamaha console, with a preview, read-only like everything else.
 
 ### Run it from your phone
 
@@ -109,7 +118,7 @@ Walk the room during soundcheck, stand at the monitor desk, or hand the transpor
 <p align="center"><img alt="Export for DAW: Reaper or DAWproject" src="assets/screenshots/export-daw.png" width="520"></p>
 
 - **Stems per song**: select a song (double-click between two markers) or export every marker-to-marker section at once. Each folder has one file per track, sample-exact, time stamped at its original position.
-- **Export for DAW** writes a **Reaper** project or a **DAWproject** file (Bitwig Studio, Studio One, Cubase, Nuendo and others). Every take is in place on the timeline, with track names, colors, trims, markers, song regions and the tempo map. The audio is referenced, not copied.
+- **Export for DAW** writes a **Reaper** project or a **DAWproject** file (Bitwig Studio, Studio One, Cubase, Nuendo and others). Every take is in place on the timeline, with track names, colors, the rough mix (with section mixes as Reaper envelopes), markers, song regions and the tempo map. The audio is referenced, not copied.
 - **Pro Tools and Logic**: import the WAVs; they line up by their time stamps.
 - The recording folder is plain files (`Audio/T001/Kick In_001.wav` and a readable `session.json`), so you can copy it, archive it or open it anywhere without this app.
 
@@ -120,7 +129,7 @@ Walk the room during soundcheck, stand at the monitor desk, or hand the transpor
 - **Free, open source, every platform.** GPL-licensed, no account, no license manager, no subscription. The same app on Windows, macOS and Linux.
 - **Engineered for zero dropouts.** The audio thread only copies samples into lock-free ring buffers holding at least 2 seconds of audio. It never allocates, locks or touches the disk. Writing, waveforms, the backup copy and level detection all run on other threads. Recording, splicing, playback and export are tested sample by sample against a deterministic test device.
 - **The whole show in your pocket.** The phone remote needs no app, no account and no extra hardware: Record, Splice, Go, markers and playback from anywhere in the room.
-- **It only reads from your console.** All it ever sends a desk is a fixed list of read queries (names, colors, scene changes) and the subscriptions that keep them coming. It never sends a command that changes the console, and it never sends MIDI.
+- **It only reads from your console.** All it ever sends a desk is a fixed list of read queries (names, colors, scene changes, and faders when you grab the mix) and the subscriptions that keep them coming. It never sends a command that changes the console, and it never sends MIDI.
 
 ## Documentation
 

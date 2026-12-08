@@ -67,7 +67,7 @@ Console channel N goes to the track on channel N (`--track-order`: the Nth chann
 
 ## Remote control
 
-Run the transport, add markers, record, splice and stop from a phone or an OSC controller (SPEC "Remote control", manual chapter 14). It is off until you switch it on:
+Run the transport, add markers, record, splice and stop from a phone or an OSC controller (SPEC "Remote control", manual chapter 15). It is off until you switch it on:
 
 1. In the app, choose **Options → Remote control…** and tick **Remote on**. The status bar shows *Remote on*.
 2. Scan the QR code with a phone on the same network. The code includes the 4-digit PIN, so the phone logs in at once. Or open the address shown (e.g. `http://192.168.1.20:8010`) and type the PIN.

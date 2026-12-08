@@ -62,7 +62,7 @@ python docs/manual/build_manual.py <font dir>                                   
 
 ## README screenshots
 
-The README's images come from the same script in its `readme` scenario: a fuller show with a setlist, Go, pre-roll, auto-markers, a backup copy, a click and a backing track on play tracks, and trims. Run it from an empty folder, since the status bar shows the recording folder's path:
+The README's images come from the same script in its `readme` scenario: a fuller show with a setlist, Go, pre-roll, auto-markers, a backup copy, a click and a backing track on play tracks, a base mix and section mixes; it also shoots the mixer, the stereo mix window and a grab preview. Run it from an empty folder, since the status bar shows the recording folder's path:
 
 ```sh
 cargo build --release -p osmt-app --example manual_shots
