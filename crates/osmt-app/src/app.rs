@@ -143,6 +143,8 @@ pub struct OsmtApp {
     export_name: String,
     /// Options → Remote control.
     pub remote: remote_window::RemoteWindow,
+    /// Hack added as a fallback font (arrows such as → and ←).
+    fonts_set: bool,
     remote_wake_set: bool,
     /// Options → Backup (FR-32).
     pub backup: backup_window::BackupWindow,
@@ -194,6 +196,7 @@ impl OsmtApp {
             export_name: String::new(),
             remote: remote_window::RemoteWindow::default(),
             remote_wake_set: false,
+            fonts_set: false,
             backup: backup_window::BackupWindow::default(),
             midi: midi_window::MidiWindow::default(),
             auto_markers_open: false,
@@ -215,6 +218,10 @@ impl OsmtApp {
             let c = ctx.clone();
             self.ctl.set_remote_wake(move || c.request_repaint());
             self.remote_wake_set = true;
+        }
+        if !self.fonts_set {
+            fallback_fonts(&ctx);
+            self.fonts_set = true;
         }
         self.handle_close(&ctx);
         self.hotkeys(&ctx);
@@ -2148,7 +2155,7 @@ Click to switch on or off; right-click for the length.",
                     // Its section mix (FR-40): shown, and can be cleared.
                     if m.mix.is_some() {
                         let r = ui
-                            .small_button(RichText::new("Mix ✕").color(MIX_MARK))
+                            .small_button(RichText::new("Mix ✖").color(MIX_MARK))
                             .on_hover_text(
                                 "This section has its own mix (FR-40). Click to clear it: the section continues the mix before it.",
                             );
@@ -2969,6 +2976,27 @@ fn draw_meter(
             Color32::from_gray(50)
         },
     );
+}
+
+/// Adds egui's monospace font (Hack) as the last fallback of the
+/// proportional font, which has no arrows: "old → new", "Options → Console",
+/// "←/→" draw instead of empty boxes.
+fn fallback_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mono = fonts
+        .families
+        .get(&egui::FontFamily::Monospace)
+        .and_then(|f| f.first())
+        .cloned();
+    if let (Some(mono), Some(prop)) = (
+        mono,
+        fonts.families.get_mut(&egui::FontFamily::Proportional),
+    ) {
+        if !prop.contains(&mono) {
+            prop.push(mono);
+        }
+    }
+    ctx.set_fonts(fonts);
 }
 
 /// The **Include the mix** checkbox of the DAW exports (FR-37).

@@ -379,8 +379,6 @@ struct Shots {
     marked: bool,
     /// The README scenario instead of the manual's.
     readme: bool,
-    /// The Stereo mix window was shot.
-    stereo_shot: bool,
 }
 
 fn save_ppm(path: &Path, img: &egui::ColorImage) {
@@ -420,7 +418,11 @@ impl Shots {
     fn script(&mut self, ctx: &egui::Context) {
         match &self.waiting {
             Some(done) if !done.load(Ordering::Acquire) => return,
-            Some(_) => self.waiting = None,
+            Some(_) => {
+                // Saving takes a moment: the next step's time starts now.
+                self.waiting = None;
+                self.since = Instant::now();
+            }
             None => {}
         }
         if self.readme {
@@ -577,8 +579,8 @@ const STEM: u32 = 20;
 
 /// Turns the opened recording's show into a fuller one: a setlist with
 /// targets and tempos, a click and a keys stem on play tracks (top lanes),
-/// a base mix, a send level on the stem, pre-roll, auto-markers and a
-/// backup copy.
+/// a base mix, a send level on the stem, section mixes with a mix on the
+/// Ballad, pre-roll, auto-markers and a backup copy.
 fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
     ctl.edit_show(|s| {
         s.set_track_count(20).unwrap();
@@ -609,6 +611,18 @@ fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
             song.bpm = Some(bpm);
         }
     });
+    // Section mixes (FR-40): the Ballad pulls the drums down and the
+    // vocal up.
+    ctl.set_section_mixes(true);
+    let ballad = ctl.setlist().unwrap().songs[1].id;
+    let show = ctl.show().clone();
+    let mut snap = osmt_core::MixSnapshot::of_show(&show).edited(
+        &show,
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+        osmt_core::MixEdit::Move(-6.0),
+    );
+    snap = snap.edited(&show, &[16], osmt_core::MixEdit::Level(-2.0));
+    ctl.set_song_mix(ballad, Some(snap)).unwrap();
     ctl.set_pre_roll(Some(10.0));
     ctl.set_auto_markers_on(true);
     ctl.set_click_settings(Some(ClickSettings {
@@ -658,6 +672,42 @@ fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
     ctl.save_show(None).unwrap();
 }
 
+/// A console read for the grab preview: 20 input channels of a Yamaha
+/// TF5, channel 9 not answering.
+fn grab_read() -> osmt_console::ConsoleMixRead {
+    use osmt_console::{ChannelMix, ConsoleFader};
+    let channels = (1..=20u32)
+        .map(|ch| {
+            let (level_db, pan) = match ch {
+                1 | 2 => (-5.5, 0.0),
+                3 => (-3.0, 0.0),
+                4 => (-9.0, 0.0),
+                5 => (-14.0, -0.4),
+                6 => (-14.0, 0.4),
+                9 | 10 => (-8.0, if ch == 9 { -1.0 } else { 1.0 }),
+                11 => (-2.0, 0.0),
+                12 => (-6.0, -0.6),
+                13 => (-6.0, 0.6),
+                16 => (1.5, 0.0),
+                17 => (-4.0, -0.25),
+                _ => (0.0, 0.0),
+            };
+            ChannelMix {
+                channel: ch,
+                mix: (ch != 9).then_some(ConsoleFader {
+                    level_db,
+                    pan,
+                    mute: ch == 18,
+                }),
+            }
+        })
+        .collect();
+    osmt_console::ConsoleMixRead {
+        model: Some("TF5".into()),
+        channels,
+    }
+}
+
 impl Shots {
     fn readme_script(&mut self, ctx: &egui::Context) {
         let t = self.elapsed();
@@ -703,16 +753,19 @@ impl Shots {
                 }
             }
             4 => {
-                use osmt_app::app::View;
                 self.app.setlist.open = false;
-                if t < 1.5 {
-                    self.app.main_view = View::MeterBridge;
-                } else if self.app.main_view == View::MeterBridge {
+                self.app.main_view = osmt_app::app::View::MeterBridge;
+                if t > 1.5 {
                     self.shoot(ctx, "readme-meters");
-                    // The mixer (FR-38), with the Kicks selected as a group,
-                    // and the stereo mix (FR-39) on a spare pair of the fake
-                    // device's outputs, so its master meters move.
-                    self.app.main_view = View::Mixer;
+                    self.step = 40;
+                    self.since = Instant::now();
+                }
+            }
+            // The mixer (FR-38) and the stereo mix (FR-39) on a spare pair
+            // of the fake device's outputs, so its master meters move.
+            40 => {
+                if t < 0.1 {
+                    self.app.main_view = osmt_app::app::View::Mixer;
                     self.app
                         .ctl
                         .set_stereo_settings(osmt_app::settings::StereoSettings {
@@ -721,17 +774,36 @@ impl Shots {
                             ..Default::default()
                         });
                     self.app.ctl.set_stereo_on(true);
-                } else if t > 3.0 && !self.app.stereo.open {
+                }
+                if t > 3.0 {
                     self.shoot(ctx, "readme-mixer");
-                    self.app.stereo.open = true;
-                } else if t > 4.0 && !self.stereo_shot {
-                    self.shoot(ctx, "readme-stereo");
-                    self.stereo_shot = true;
-                } else if t > 4.5 {
-                    self.app.stereo.open = false;
-                    self.app.ctl.set_stereo_on(false);
                     self.next();
                 }
+            }
+            41 => {
+                self.app.stereo.open = true;
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-stereo");
+                    self.next();
+                }
+            }
+            // A grab preview (FR-41) from a simulated Yamaha TF read.
+            42 => {
+                if t < 0.1 {
+                    self.app.stereo.open = false;
+                    self.app.ctl.set_stereo_on(false);
+                    self.app
+                        .open_grab_preview(osmt_app::controller::GrabTarget::Base, grab_read());
+                }
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-grab");
+                    self.next();
+                }
+            }
+            43 => {
+                self.app.close_grab();
+                self.step = 5;
+                self.since = Instant::now();
             }
             5 => {
                 self.app.main_view = osmt_app::app::View::Lanes;
@@ -780,6 +852,21 @@ impl Shots {
 }
 
 impl eframe::App for Shots {
+    /// The real mouse pointer is ignored, so no tooltip or hover shows
+    /// in the shots.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        raw_input.events.retain(|e| {
+            !matches!(
+                e,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::MouseMoved(_)
+                    | egui::Event::PointerButton { .. }
+                    | egui::Event::MouseWheel { .. }
+            )
+        });
+        raw_input.events.push(egui::Event::PointerGone);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.draw(ui);
         self.script(ui.ctx());
@@ -837,7 +924,6 @@ fn main() -> eframe::Result {
                 waiting: None,
                 marked: false,
                 readme,
-                stereo_shot: false,
             }))
         }),
     )

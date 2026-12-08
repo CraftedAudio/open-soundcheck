@@ -635,7 +635,7 @@ impl OsmtApp {
             }
         });
         if ui
-            .small_button("✕")
+            .small_button("✖")
             .on_hover_text("Remove from the setlist")
             .clicked()
         {

@@ -165,7 +165,8 @@ impl OsmtApp {
         }
     }
 
-    fn close_grab(&mut self) {
+    /// Closes the Grab mix window, stopping a running read.
+    pub fn close_grab(&mut self) {
         self.grab.cancel();
         self.grab = GrabWindow::default();
     }
