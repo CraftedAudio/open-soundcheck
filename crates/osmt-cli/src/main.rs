@@ -16,6 +16,9 @@
 //!   X32/M32, Wing, Yamaha or Allen & Heath dLive / Avantis console,
 //!   read-only (FR-28).
 //! - `osmt-cli console-watch`: print scene recalls and drop-outs (FR-28).
+//! - `osmt-cli console-mix`: grab fader levels, mutes and pans from an
+//!   X32/M32, Wing or Yamaha console, optionally into a show's base mix
+//!   (FR-41).
 //! - `osmt-cli media-info` / `media-convert`: media for play tracks
 //!   (FR-31). `record` and `play` play the show's play tracks.
 //! - `osmt-cli midi-inputs`: list MIDI input ports; `record --midi-in`
@@ -241,6 +244,32 @@ enum Command {
         #[arg(long, default_value_t = 1500)]
         timeout_ms: u64,
     },
+    /// Grab every input channel's fader level, mute and pan from an
+    /// X32/M32, Wing or Yamaha console (FR-41; read-only: only queries are
+    /// sent).
+    ConsoleMix {
+        /// Console: x32 (also M32), wing or yamaha (TF, QL, CL, DM3, DM7).
+        #[arg(long)]
+        kind: String,
+        /// Console IP address or host name, optionally with :port.
+        #[arg(long)]
+        address: String,
+        /// Show config (.osmt): print what would change in its base mix,
+        /// console channel N to the track on channel N.
+        #[arg(long)]
+        show: Option<PathBuf>,
+        /// With --show: the Nth console channel to track N instead.
+        #[arg(long, requires = "show")]
+        track_order: bool,
+        /// With --show: set the show's base mix and save the show (send
+        /// levels and polarity are not changed).
+        #[arg(long, requires = "show")]
+        save: bool,
+        /// Wait for each reply this long, in milliseconds; a channel that
+        /// does not answer is left unchanged.
+        #[arg(long, default_value_t = 1000)]
+        timeout_ms: u64,
+    },
     /// List MIDI input ports, for `record --midi-in` (FR-36).
     MidiInputs,
     /// Show an audio file's channels, sample rate and length.
@@ -401,6 +430,22 @@ fn main() -> Result<()> {
         } => console::console_names(
             &console::target(&kind, &address, midi_channel)?,
             csv,
+            Duration::from_millis(timeout_ms),
+        ),
+        Command::ConsoleMix {
+            kind,
+            address,
+            show,
+            track_order,
+            save,
+            timeout_ms,
+        } => console::console_mix(
+            &console::target(&kind, &address, None)?,
+            show.as_deref().map(|path| console::MixShow {
+                path,
+                track_order,
+                save,
+            }),
             Duration::from_millis(timeout_ms),
         ),
         Command::ConsoleWatch {

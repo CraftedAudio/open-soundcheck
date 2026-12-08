@@ -23,6 +23,7 @@
 pub mod automark_window;
 pub mod backup_window;
 pub mod console_window;
+mod grab_window;
 pub mod midi_window;
 mod mixer;
 pub mod play_lanes;
@@ -157,6 +158,8 @@ pub struct OsmtApp {
     pub play_lanes: play_lanes::PlayLanes,
     /// Options → Stereo mix (FR-39).
     pub stereo: stereo_window::StereoWindow,
+    /// The Grab mix window (FR-41).
+    grab: grab_window::GrabWindow,
 }
 
 impl OsmtApp {
@@ -198,6 +201,7 @@ impl OsmtApp {
             setlist: setlist_window::SetlistWindow::default(),
             play_lanes: play_lanes::PlayLanes::default(),
             stereo: stereo_window::StereoWindow::default(),
+            grab: grab_window::GrabWindow::default(),
         }
     }
 
@@ -242,6 +246,7 @@ impl OsmtApp {
         self.stereo_window(&ctx);
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
+        self.grab_window(&ctx);
         self.setlist_window(&ctx);
         self.add_media_window(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
@@ -871,7 +876,7 @@ impl OsmtApp {
             (None, _) => "Pre-roll off".to_owned(),
         };
         let mut hover = String::from(
-            "Pre-roll (FR-35): Record keeps the audio from before the press,              e.g. when it is pressed after the downbeat.",
+            "Pre-roll (FR-35): Record keeps the audio from before the press, e.g. when it is pressed after the downbeat.",
         );
         match (setting, info) {
             (Some(_), Some(i)) => hover.push_str(&format!(
@@ -2144,7 +2149,7 @@ Click to switch on or off; right-click for the length.",
                         let r = ui
                             .small_button(RichText::new("Mix ✕").color(MIX_MARK))
                             .on_hover_text(
-                                "This section has its own mix (FR-40). Click to clear it: the                                  section continues the mix before it.",
+                                "This section has its own mix (FR-40). Click to clear it: the section continues the mix before it.",
                             );
                         if r.clicked() {
                             clear_mix = Some(m.id);

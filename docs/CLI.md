@@ -52,6 +52,16 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --take 3
 cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --daw reaper                     # DAW project, whole recording
 ```
 
+Grab the console's mix (FR-41; read-only, X32/M32, Wing or Yamaha):
+
+```sh
+cargo run -p osmt-cli -- console-mix --kind yamaha --address 192.168.1.60                         # print every input's level, pan, mute
+cargo run -p osmt-cli -- console-mix --kind x32 --address 192.168.1.50 --show MyTour.osmt          # what would change in the show's base mix
+cargo run -p osmt-cli -- console-mix --kind wing --address 192.168.1.55 --show MyTour.osmt --save   # set the base mix and save the show
+```
+
+Console channel N goes to the track on channel N (`--track-order`: the Nth channel to track N). Only level, pan and mute change; polarity and play tracks' send levels are left alone. A channel that does not answer within `--timeout-ms` (default 1000) is left unchanged.
+
 ## Remote control
 
 Run the transport, add markers, record, splice and stop from a phone or an OSC controller (SPEC "Remote control", manual chapter 14). It is off until you switch it on:

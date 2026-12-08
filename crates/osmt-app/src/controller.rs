@@ -21,6 +21,7 @@
 mod automark;
 mod click;
 mod console;
+mod grab;
 mod midi;
 mod play;
 mod preroll;
@@ -29,6 +30,7 @@ mod section;
 mod setlist;
 mod stereo;
 pub use console::ConsoleLink;
+pub use grab::GrabTarget;
 pub use midi::MidiLink;
 pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;

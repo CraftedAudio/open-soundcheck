@@ -16,7 +16,7 @@ use osmt_core::setlist::{
 use osmt_core::{ClickSettings, ClickSound, Song};
 
 use super::OsmtApp;
-use crate::controller::GoResult;
+use crate::controller::{GoResult, GrabTarget};
 
 /// Go button fill.
 const GO_FILL: Color32 = Color32::from_rgb(40, 110, 60);
@@ -129,7 +129,7 @@ impl OsmtApp {
         let r = ui
             .add_enabled(problem.is_none() || on, Button::new(label).selected(on))
             .on_hover_text(
-                "The click on its play track (C): follows the BPM of each song started;                  plays while recording and while stopped",
+                "The click on its play track (C): follows the BPM of each song started; plays while recording and while stopped",
             )
             .on_disabled_hover_text(problem.unwrap_or_default());
         if r.clicked() {
@@ -588,11 +588,22 @@ impl OsmtApp {
             self.report(r);
         }
 
-        // The song's section mix (FR-40).
-        ui.horizontal(|ui| match &song.mix {
+        // The song's section mix (FR-40), and Grab (FR-41).
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("Grab")
+                .on_hover_text(
+                    "Grab mix: recall this song's scene on the console first, then read its faders, mutes and pans into the song's mix (with a preview)",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_grab(&ctx, GrabTarget::Song(id));
+            }
+            match &song.mix {
             Some(m) => {
                 ui.label(RichText::new("● Mix").color(AHEAD)).on_hover_text(format!(
-                    "This song has a mix of {} tracks; its start marker gets a copy, and with                      Section mixes on the stereo mix switches to it",
+                    "This song has a mix of {} tracks; its start marker gets a copy, and with Section mixes on the stereo mix switches to it",
                     m.0.len()
                 ));
                 if ui
@@ -608,6 +619,7 @@ impl OsmtApp {
                 ui.weak("–").on_hover_text(
                     "No mix: save one from the mixer with Save to song, in the song's section",
                 );
+            }
             }
         });
 

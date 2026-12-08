@@ -223,6 +223,8 @@ pub enum MixEdit {
     Mute(bool),
     /// Set the mix polarity.
     Invert(bool),
+    /// Set the whole mix (a console grab, FR-41).
+    Set(TrackMix),
 }
 
 impl MixEdit {
@@ -238,6 +240,10 @@ impl MixEdit {
             MixEdit::Pan(p) => m.pan = clean_pan(p),
             MixEdit::Mute(b) => m.mute = b,
             MixEdit::Invert(b) => m.invert = b,
+            MixEdit::Set(new) => {
+                *m = new;
+                m.repair();
+            }
         }
     }
 }

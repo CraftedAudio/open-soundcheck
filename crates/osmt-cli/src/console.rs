@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `osmt-cli console-names` and `console-watch`: read channel names from a
-//! console, and watch it for scene recalls (FR-28).
+//! `osmt-cli console-names`, `console-watch` and `console-mix`: read
+//! channel names from a console, watch it for scene recalls (FR-28), and
+//! grab its fader levels, mutes and pans (FR-41).
 
 use std::io::Write;
+use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use osmt_console::{
-    read_console, scene_marker_name, ConsoleKind, ConsoleSettings, SceneWatch, WatchEvent,
-    WatchTiming,
+    read_console, read_console_mix, scene_marker_name, ConsoleKind, ConsoleMixRead,
+    ConsoleSettings, Mapping, MixPlan, SceneWatch, WatchEvent, WatchTiming,
 };
+use osmt_core::{MixEdit, ShowConfig, TrackMix, MIX_OFF_DB};
 
 /// The console from the command line: kind, address and (Allen & Heath)
 /// base MIDI channel.
@@ -122,6 +125,144 @@ pub fn console_names(console: &ConsoleSettings, csv: bool, timeout: Duration) ->
     Ok(())
 }
 
+/// A level as text: `off` or a signed dB value.
+fn level_text(db: f64) -> String {
+    if db <= MIX_OFF_DB {
+        "off".into()
+    } else {
+        format!("{db:+.1} dB")
+    }
+}
+
+/// A pan as text: `C`, `L30` or `R100`.
+fn pan_text(pan: f64) -> String {
+    let p = (pan * 100.0).round() as i32;
+    match p {
+        0 => "C".into(),
+        p if p < 0 => format!("L{}", -p),
+        p => format!("R{p}"),
+    }
+}
+
+fn mix_text(m: &TrackMix) -> String {
+    format!(
+        "{:>9} {:>5}{}",
+        level_text(m.level_db),
+        pan_text(m.pan),
+        if m.mute { "  muted" } else { "" }
+    )
+}
+
+/// What `console-mix` does with a show.
+pub struct MixShow<'a> {
+    /// The show config (.osmt).
+    pub path: &'a Path,
+    /// Nth console channel to track N, instead of by channel number.
+    pub track_order: bool,
+    /// Save the grabbed values as the show's base mix.
+    pub save: bool,
+}
+
+/// Grabs the console's fader levels, mutes and pans (FR-41) and prints
+/// them; with a show, prints the preview mapped to its tracks and, with
+/// `save`, sets the show's base mix (send levels and polarity unchanged).
+pub fn console_mix(
+    console: &ConsoleSettings,
+    show: Option<MixShow<'_>>,
+    timeout: Duration,
+) -> Result<()> {
+    eprintln!("Grabbing the mix from {} (read-only)…", describe(console));
+    let mut last = 0;
+    let read = read_console_mix(console, timeout, &mut |done, total| {
+        if done >= last + 8 || done == total {
+            last = done;
+            eprint!("\r  {done}/{total} channels");
+            let _ = std::io::stderr().flush();
+        }
+        true
+    })?;
+    eprintln!();
+    if let Some(m) = &read.model {
+        eprintln!("Console model: {m}");
+    }
+    let Some(target) = show else {
+        print_console_mix(&read);
+        return Ok(());
+    };
+    let mut cfg = ShowConfig::load(target.path)
+        .with_context(|| format!("loading show {}", target.path.display()))?;
+    let mapping = if target.track_order {
+        Mapping::TrackOrder
+    } else {
+        Mapping::ByChannel
+    };
+    let plan = MixPlan::new(&cfg, &read, mapping, &|t| t.mix);
+    for r in &plan.rows {
+        let Some(n) = r.track_number else {
+            println!("{:>4}  (no track)", r.channel);
+            continue;
+        };
+        let play = if r.play { " (play)" } else { "" };
+        let track = format!("{n} {}{play}", r.track_name);
+        match (r.old, r.new) {
+            (_, None) => println!("{:>4}  {track:<24} no answer: unchanged", r.channel),
+            (Some(old), Some(new)) if old != new => println!(
+                "{:>4}  {track:<24} {} -> {}",
+                r.channel,
+                mix_text(&old),
+                mix_text(&new)
+            ),
+            (_, Some(new)) => println!("{:>4}  {track:<24} {}", r.channel, mix_text(&new)),
+        }
+    }
+    let changes = plan.changes();
+    if !target.save {
+        eprintln!(
+            "{} tracks would change. Add --save to set the show's base mix.",
+            changes.len()
+        );
+        return Ok(());
+    }
+    for (id, m) in &changes {
+        cfg.edit_mix(&[*id], MixEdit::Set(*m))?;
+    }
+    cfg.save(target.path)
+        .with_context(|| format!("saving show {}", target.path.display()))?;
+    eprintln!(
+        "{} tracks changed; saved the show's base mix.",
+        changes.len()
+    );
+    Ok(())
+}
+
+fn print_console_mix(read: &ConsoleMixRead) {
+    for c in &read.channels {
+        match &c.mix {
+            Some(f) => println!(
+                "{:>4}  {}",
+                c.channel,
+                mix_text(&TrackMix {
+                    level_db: f.level_db,
+                    pan: f.pan,
+                    mute: f.mute,
+                    invert: false,
+                })
+            ),
+            None => println!("{:>4}  no answer", c.channel),
+        }
+    }
+    let missing = read.channels.iter().filter(|c| c.mix.is_none()).count();
+    eprintln!(
+        "{} channels read{}.",
+        read.channels.len(),
+        if missing > 0 {
+            format!(", {missing} did not answer")
+        } else {
+            String::new()
+        }
+    );
+}
+
 /// Quotes a CSV field when needed.
 fn csv_field(s: &str) -> String {
     if s.contains([',', '"', ';', '\t']) {
@@ -151,6 +292,21 @@ mod tests {
             describe(&target("wing", "w", None).unwrap()),
             "Behringer Wing at w"
         );
+    }
+
+    #[test]
+    fn mix_texts() {
+        assert_eq!(level_text(-90.0), "off");
+        assert_eq!(level_text(-3.5), "-3.5 dB");
+        assert_eq!(pan_text(-0.3), "L30");
+        assert_eq!(pan_text(1.0), "R100");
+        let m = TrackMix {
+            level_db: 0.0,
+            pan: 0.0,
+            mute: true,
+            invert: false,
+        };
+        assert_eq!(mix_text(&m), "  +0.0 dB     C  muted");
     }
 
     #[test]

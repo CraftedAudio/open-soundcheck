@@ -274,7 +274,7 @@ impl OsmtApp {
                     let r = ui
                         .add(egui::DragValue::new(&mut ch).range(MIDI_CHANNELS))
                         .on_hover_text(
-                            "The console's base MIDI channel, set on the console under                              Utility / Control / MIDI.",
+                            "The console's base MIDI channel, set on the console under Utility / Control / MIDI.",
                         );
                     if r.changed() {
                         s.midi_channel = Some(ch);
@@ -288,7 +288,7 @@ impl OsmtApp {
         }
         let status = match s.kind {
             // Confirmed by the maintainer on a TF5, 2026-12-05.
-            ConsoleKind::Yamaha => "Yamaha: names and colors confirmed on a TF. QL, CL,                  DM3, DM7 and scene recalls are experimental until confirmed on a real console."
+            ConsoleKind::Yamaha => "Yamaha: names and colors confirmed on a TF. QL, CL, DM3, DM7 and scene recalls are experimental until confirmed on a real console."
                 .to_owned(),
             k => format!(
                 "{}: experimental until confirmed on a real console.",
@@ -309,7 +309,7 @@ impl OsmtApp {
             };
             ui.label(
                 RichText::new(format!(
-                    "{what} Port 51325 (unencrypted MIDI over TCP). Scene markers are named                      \"Scene N\": the console does not send scene names."
+                    "{what} Port 51325 (unencrypted MIDI over TCP). Scene markers are named \"Scene N\": the console does not send scene names."
                 ))
                 .weak(),
             );

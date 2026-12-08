@@ -96,6 +96,19 @@ impl OsmtApp {
             }
             ui.separator();
             self.stereo_switch(ui);
+            ui.separator();
+            let target = self.ctl.mixer_grab_target();
+            if ui
+                .button("Grab mix")
+                .on_hover_text(format!(
+                    "Read every input channel's fader, mute and pan from the console (FR-41) into {}, with a preview. Read-only: nothing on the console changes.",
+                    self.ctl.grab_target_text(target)
+                ))
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_grab(&ctx, target);
+            }
         });
         self.section_bar(ui);
         ui.separator();
@@ -143,7 +156,7 @@ impl OsmtApp {
             if ui
                 .checkbox(&mut on, "Section mixes")
                 .on_hover_text(
-                    "A mix per song or marker section (FR-40): mixer changes go to the current                      section, and playback switches mix at each marker. Off: one mix everywhere.",
+                    "A mix per song or marker section (FR-40): mixer changes go to the current section, and playback switches mix at each marker. Off: one mix everywhere.",
                 )
                 .changed()
             {
@@ -172,7 +185,7 @@ impl OsmtApp {
                 let r = ui
                     .add_enabled(self.ctl.can_save_to_song(), Button::new("Save to song"))
                     .on_hover_text(
-                        "Copy this section's mix to its setlist song, so the next show starts                          from it (the show only, never the recording)",
+                        "Copy this section's mix to its setlist song, so the next show starts from it (the show only, never the recording)",
                     );
                 if r.clicked() {
                     let res = self.ctl.save_section_to_song();
