@@ -48,7 +48,7 @@ open-soundcheck/
 - `osmt-core` and `osmt-wav` must **not** depend on `cpal`, `egui` or any audio/GUI crate.
 - `osmt-engine` must not depend on `egui`.
 - `osmt-remote` must not depend on `cpal`, `egui` or `osmt-engine`; the app connects it to its controller. Remote commands go through the same controller methods as the app's buttons.
-- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour.
+- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour. v0.6 adds, for the mix grab (FR-41) only, the fader, mute/on and pan reads listed in SPEC "Console connection" for X32/M32, Wing and Yamaha; no Allen & Heath level queries without asking.
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
 - v0.5: MIDI input (FR-36) lives in `osmt-remote` (with `midir`, behind a trait so tests use a simulated source) and is read-only: it never sends MIDI.
 
@@ -94,6 +94,14 @@ Breaking any of these is a bug, even if tests pass.
 - While recording, marker renames, deletes and tempo edits go through the disk writer (it owns the session). A closed take's WAV is never reopened: its markers change in `session.json` only.
 - Tapping never places a marker and never changes a stored tempo by itself, except to fill a section marker that has no BPM.
 - DAW export references audio by relative path, never copies or modifies sources, never overwrites a file, writes only in `Exports/`.
+
+### v0.6 mixer and stereo mix (FR-34, FR-37–FR-41)
+- Formats stay version 2; v0.6 only adds optional fields (track `mix`, `section_mixes`, `stereo_mix`, song and marker `mix`). A play track's `trim_db` is its **send level**; a record track's `trim_db` is dropped on load and `invert` migrates to `mix.invert`.
+- The mix (level, pan, mute, polarity) feeds **only** the stereo mix. Record tracks always play to the device outputs at unity; play tracks at their send level. The send level is never grabbed from a console and never part of a section mix.
+- Lane M/S are listening switches for the output that is playing; the mix mute affects the stereo mix only.
+- The callbacks may compute the stereo mix (gains from atomics, a section gain schedule prepared ahead), arithmetic only, and push it to a ring without waiting. Drift/rate correction (`rubato`) and the stereo device's stream run elsewhere. A failing stereo device stops only the stereo mix: recorded files, printed tracks and device outputs are identical with it on or off (NFR-12).
+- The stereo mix is never recorded or written to any file. While recording, the stereo switch never mutes the device outputs.
+- Section-mix edits while recording go through the disk writer into `session.json` only; never reopen a WAV. Nothing is copied back to the setlist except by Save to song.
 
 ### Waveforms (FR-12, NFR-10)
 - Peaks are computed on the disk-writer thread (recording) or a background thread (playback), **never in the audio callback**.
@@ -156,6 +164,7 @@ Breaking any of these is a bug, even if tests pass.
   - Peaks: peaks streamed while recording equal peaks rebuilt from the finished WAV; a partial or corrupt peak file is detected and rebuilt.
   - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
   - v0.4: backup copy identical to the main copy across splices; a failing backup never touches the main recording; printed files equal what was sent, sample-aligned; A&H client sends only the two Get queries.
+  - v0.6: record tracks at unity and play tracks at their send level on the device outputs whatever the mix; v0.5 trim/invert migration; v0.6 files load in 0.5.0; stereo mix correct against a fake stereo device with clock drift and a different rate, steady latency, device outputs and files identical with it on or off, 0 dropouts when the stereo device fails; section mixes switch at exact marker samples; grab sends only allowed queries and never touches send levels.
   - v0.5: trims and invert sample-exact on output, files untouched; marker rename/delete while recording lands in the open take's cues and `session.json`, closed takes in `session.json` only; tap fills an empty section once and never places a marker; pre-roll starts exactly N samples early, sample-exact, never on splices; MIDI simulated source with channel filter and nothing sent; DAW export golden files with every take at its exact sample; v0.5 files load in 0.4.0.
   - v0.3: v1 → v2 migration; auto-marker detector cases (FR-27); console clients against simulated consoles, sending only allowed queries; pacing; Go double-press; tied segments sample-exact at their marker, late starts skip exactly the elapsed samples; click beats on exact samples; a slow media reader never causes a recording dropout.
 
@@ -225,6 +234,17 @@ See SPEC "Section tempo", "Pre-roll", "MIDI markers", "DAW export" and "Remote c
 27. **MIDI program-change markers.** `midir` input, Options → MIDI, marker/song-start/Go actions, reconnect, CLI.
 28. **DAW export.** Reaper `.RPP` and DAWproject, whole recording and with selection exports, `export --daw`.
 29. **Release v0.5.** Version 0.5.0, manual, release candidate, human checks, draft release.
+
+### v0.6: mixer and stereo mix (FR-34 change, FR-38–FR-41, FR-37 addition; v0.5 shipped on 2026-12-07)
+
+See SPEC "Mixer and stereo mix", "Section mixes" and "Console connection". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
+
+30. **Mixer.** Base mix and send level in the model with migration, Mixer view, trims removed from lane headers, engine levels on the device outputs.
+31. **Stereo mix output.** Mix rings, stereo-mix thread with master, limiter and drift/rate correction, second device stream, Options → Stereo mix, transport switch, `--stereo-out`.
+32. **Section mixes.** Song and marker snapshots, switch, copy on song start, playback gain schedule, edits to the current section, Save to song.
+33. **Console mix grab.** Fader, mute and pan reads for X32/M32, Wing and Yamaha, preview, Grab mix in mixer and setlist, `console-mix`.
+34. **DAW export with the mix.** Base mix in both formats, Reaper envelopes for section mixes.
+35. **Release v0.6.** Version 0.6.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
 
