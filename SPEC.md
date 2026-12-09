@@ -787,6 +787,8 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
 
 **v0.8 (planned):** the preflight check with its report in the recording folder (FR-45), scheduled arming and recording from the show file, start on signal and stop after silence, keeping the computer awake (FR-46); milestones 41 to 43.
 
+**v0.9 (under consideration, not yet specified):** a built-in channel strip per track (high-pass filter, 4-band EQ, compressor, gate) for the stereo mix and bounces only, never the device outputs or files, built on the DSP of the maintainer's VST_Craft plugins (`craft_dsp`, MIT/Apache-2.0); the stereo-mix summing moves from the device callbacks to its own thread, fed per track, so the strip's processing stays out of the recording callback. Later, if users ask: hosting CLAP plugins (then VST3) in the strip, on that mix thread only, never the device callbacks, in playback and bounces only until plugins can run in a separate process.
+
 **Not yet planned:** recording or printing the live stereo mix (v0.7 bounces it offline from the files); reading DCA levels, main-LR assignment and polarity from the console; console channel-name import from DiGiCo and Allen & Heath SQ (other than CSV); AAF export for Pro Tools and Logic; an Ardour session export.
 
 **Open questions**
