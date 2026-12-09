@@ -232,7 +232,7 @@ fn decode(
 /// Streams mono audio through an FFT resampler (fixed ratio), trimming its
 /// start-up delay, so the output has `ceil(input × ratio)` frames lined
 /// up with the input.
-struct Resample {
+pub(crate) struct Resample {
     fft: Fft<f32>,
     pending: Vec<f32>,
     out_buf: Vec<f32>,
@@ -242,7 +242,7 @@ struct Resample {
 }
 
 impl Resample {
-    fn new(from: u32, to: u32) -> Result<Self> {
+    pub(crate) fn new(from: u32, to: u32) -> Result<Self> {
         let fft = Fft::<f32>::new(from as usize, to as usize, CHUNK, 1, FixedSync::Input)
             .map_err(|e| EngineError::Media(format!("resampler: {e}")))?;
         let to_trim = fft.output_delay();
@@ -289,7 +289,11 @@ impl Resample {
         Ok(produced - skip)
     }
 
-    fn push(&mut self, mono: &[f32], out: &mut impl FnMut(&[f32]) -> Result<()>) -> Result<()> {
+    pub(crate) fn push(
+        &mut self,
+        mono: &[f32],
+        out: &mut impl FnMut(&[f32]) -> Result<()>,
+    ) -> Result<()> {
         self.frames_in += mono.len() as u64;
         self.pending.extend_from_slice(mono);
         while self.pending.len() >= self.fft.input_frames_next() {
@@ -299,7 +303,11 @@ impl Resample {
     }
 
     /// Flushes the rest; returns the output length `ceil(input × ratio)`.
-    fn finish(&mut self, written: u64, out: &mut impl FnMut(&[f32]) -> Result<()>) -> Result<u64> {
+    pub(crate) fn finish(
+        &mut self,
+        written: u64,
+        out: &mut impl FnMut(&[f32]) -> Result<()>,
+    ) -> Result<u64> {
         let want = (self.frames_in as f64 * self.ratio).ceil() as u64;
         let mut written = written;
         let mut first = true;

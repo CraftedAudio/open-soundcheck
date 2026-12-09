@@ -49,6 +49,7 @@ use crate::error::{EngineError, Result};
 use crate::flac::FlacWriter;
 use crate::loudness::{db_to_gain, Meter, TruePeakLimiter};
 use crate::media::rename_new;
+use crate::mp3::Mp3Writer;
 use crate::playout::PlaySources;
 use crate::section_mix::{Schedule, SlotGains, RAMP_SECONDS};
 use crate::stereo::SafetyLimiter;
@@ -356,21 +357,29 @@ impl MixRenderer {
 
 // ---------------------------------------------------------------- output
 
+/// The file format and its options.
+#[derive(Debug, Clone, Copy)]
+struct Encoding {
+    format: BounceFormat,
+    mp3_kbps: u16,
+}
+
 /// A bounced file being written.
 enum Output {
     Wav(Box<WavWriter<File>>),
     Flac(Box<FlacWriter>),
+    Mp3(Box<Mp3Writer>),
 }
 
 impl Output {
     fn create(
         path: &Path,
-        format: BounceFormat,
+        enc: Encoding,
         rate: u32,
         item: &BounceItem,
         tags: &BounceTags,
     ) -> Result<Self> {
-        Ok(match format {
+        Ok(match enc.format {
             BounceFormat::Wav => {
                 let spec = WavSpec {
                     sample_rate: rate,
@@ -392,6 +401,12 @@ impl Output {
                 Output::Wav(Box::new(w))
             }
             BounceFormat::Flac => Output::Flac(Box::new(FlacWriter::create_new(path, rate, tags)?)),
+            BounceFormat::Mp3 => Output::Mp3(Box::new(Mp3Writer::create_new(
+                path,
+                rate,
+                enc.mp3_kbps,
+                tags,
+            )?)),
         })
     }
 
@@ -399,6 +414,7 @@ impl Output {
         match self {
             Output::Wav(w) => Ok(w.write_samples(frames)?),
             Output::Flac(w) => w.write(frames),
+            Output::Mp3(w) => w.write(frames),
         }
     }
 
@@ -406,6 +422,7 @@ impl Output {
         match self {
             Output::Wav(w) => w.finish().map(|_| ()).map_err(Into::into),
             Output::Flac(w) => w.finish(),
+            Output::Mp3(w) => w.finish(),
         }
     }
 }
@@ -577,19 +594,16 @@ fn bounce_item(
     progress: &mut dyn FnMut(u64),
 ) -> Result<BouncedFile> {
     let name = format!("{}.{}", item.stem, settings.format.extension());
+    let enc = Encoding {
+        format: settings.format,
+        mp3_kbps: settings.mp3_kbps,
+    };
     let path = dir.join(&name);
     let part = dir.join(format!("{name}.part"));
     let mix = dir.join(format!("{}.mix.part", item.stem));
     let r = match settings.normalize {
         None => plain(
-            renderer,
-            &part,
-            item,
-            tags,
-            settings.format,
-            master_db,
-            cancel,
-            progress,
+            renderer, &part, item, tags, enc, master_db, cancel, progress,
         ),
         Some(target) => normalized(
             renderer,
@@ -597,7 +611,7 @@ fn bounce_item(
             &mix,
             item,
             tags,
-            settings.format,
+            enc,
             clean_target_lufs(target),
             cancel,
             progress,
@@ -632,14 +646,14 @@ fn plain(
     part: &Path,
     item: &BounceItem,
     tags: &BounceTags,
-    format: BounceFormat,
+    enc: Encoding,
     master_db: f64,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<BouncedFile> {
     let rate = renderer.rate();
     let master = mix_level_gain(master_db);
-    let mut out = Output::create(part, format, rate, item, tags)?;
+    let mut out = Output::create(part, enc, rate, item, tags)?;
     let mut limiter = SafetyLimiter::with_master(rate, master);
     let mut meter = Meter::new(rate);
     let mut block = vec![0.0f32; 2 * BLOCK];
@@ -678,7 +692,7 @@ fn normalized(
     mix: &Path,
     item: &BounceItem,
     tags: &BounceTags,
-    format: BounceFormat,
+    enc: Encoding,
     target: f64,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
@@ -728,7 +742,7 @@ fn normalized(
             part,
             item,
             tags,
-            format,
+            enc,
             rate,
             gain_db,
             ceiling,
@@ -777,7 +791,7 @@ fn output_pass(
     part: &Path,
     item: &BounceItem,
     tags: &BounceTags,
-    format: BounceFormat,
+    enc: Encoding,
     rate: u32,
     gain_db: f64,
     ceiling_db: f64,
@@ -789,7 +803,7 @@ fn output_pass(
         1 << 20,
         File::open(mix).map_err(|e| EngineError::Io(mix.to_path_buf(), e))?,
     );
-    let mut out = Output::create(part, format, rate, item, tags)?;
+    let mut out = Output::create(part, enc, rate, item, tags)?;
     let mut limiter = TruePeakLimiter::new(rate, ceiling_db);
     let mut meter = Meter::new(rate);
     let mut bytes = vec![0u8; 8 * BLOCK];

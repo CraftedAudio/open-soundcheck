@@ -25,6 +25,7 @@ symphonia.workspace = true
 rubato.workspace = true
 flacenc.workspace = true
 ebur128.workspace = true
+mp3lame-encoder.workspace = true
 
 # FR-01: ASIO is required on Windows, so every Windows build has cpal's ASIO
 # host. Needs LLVM/Clang (libclang, or LIBCLANG_PATH) and the Steinberg ASIO

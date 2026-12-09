@@ -54,9 +54,14 @@ impl Drop for TestDir {
 /// Three record tracks (sines at 100, 200, 300 Hz) and, with `click`, a
 /// fourth, play track holding the click: 2 s, a splice, 2 s.
 fn record(dir: &TestDir, click: bool) -> (RecordingFolder, Session) {
+    record_at(dir, click, RATE as u32)
+}
+
+fn record_at(dir: &TestDir, click: bool, rate: u32) -> (RecordingFolder, Session) {
     let n = if click { 4 } else { 3 };
     let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
     let mut show = ShowConfig::new("Tour", n).unwrap();
+    show.sample_rate = rate;
     if click {
         show.set_mode(4, TrackMode::Play).unwrap();
         show.click = Some(ClickSettings::new(4));
@@ -64,6 +69,7 @@ fn record(dir: &TestDir, click: bool) -> (RecordingFolder, Session) {
     show.arm_all(None);
     let dev = Device::fake(FakeConfig {
         channels: 4,
+        sample_rate: rate,
         buffer_frames: B as u32,
         signal: FakeSignal::Sine { amplitude: 0.3 },
         speed: FakeSpeed::Manual,
@@ -73,12 +79,14 @@ fn record(dir: &TestDir, click: bool) -> (RecordingFolder, Session) {
         Recorder::open(&dev, &InputConfig::default(), RecorderOptions::default()).unwrap();
     rec.record(folder.clone(), Session::new(show, None))
         .unwrap();
-    rec.input_mut().step(1500).unwrap();
+    // 2 s, a splice, 2 s.
+    let blocks = 2 * rate as usize / B;
+    rec.input_mut().step(blocks).unwrap();
     rec.splice().unwrap();
-    rec.input_mut().step(1500).unwrap();
+    rec.input_mut().step(blocks).unwrap();
     let s = rec.stop().unwrap();
     assert_eq!(s.takes.len(), 2);
-    assert_eq!(s.timeline_length(), 4 * RATE);
+    assert_eq!(s.timeline_length(), 4 * u64::from(rate));
     (folder, s)
 }
 
@@ -187,6 +195,7 @@ fn settings(range: BounceRange, format: BounceFormat, normalize: Option<f64>) ->
     BounceSettings {
         range,
         format,
+        mp3_kbps: 256,
         normalize,
         include_click: false,
     }
@@ -630,4 +639,129 @@ fn the_click_is_its_printed_lane_and_only_when_asked_for() {
         &read_stereo(&off.files[0].path),
         0.0,
     );
+}
+
+/// Decodes one channel of an audio file with the media converter (which
+/// trims an MP3's encoder delay and padding from its LAME header).
+fn decode(path: &Path, channel: usize, rate: u32, dir: &Path) -> Vec<f32> {
+    let cancel = AtomicBool::new(false);
+    let out = convert(
+        &ConvertRequest {
+            source: path.to_path_buf(),
+            dir: dir.to_path_buf(),
+            stem: format!("ch{channel}"),
+            sample_rate: rate,
+            channels: ChannelChoice::Channel(channel),
+        },
+        &cancel,
+        |_, _| {},
+    )
+    .unwrap();
+    let mut r = WavReader::open(&out.path).unwrap();
+    let mut v = vec![0.0; r.info().num_samples as usize];
+    r.read_f32(&mut v).unwrap();
+    v
+}
+
+/// The lag (−40..=40) at which `got` best matches `want`, and the error
+/// level there in dB below `want`.
+fn best_lag(got: &[f32], want: &[f32]) -> (i64, f64) {
+    let score = |lag: i64| -> (f64, f64) {
+        let (mut num, mut err, mut pow) = (0.0, 0.0, 0.0);
+        for (i, &w) in want.iter().enumerate() {
+            let j = i as i64 + lag;
+            let g = if j >= 0 {
+                got.get(j as usize).copied().unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            num += f64::from(g * w);
+            err += f64::from(g - w).powi(2);
+            pow += f64::from(w).powi(2);
+        }
+        (num, 10.0 * (pow / err.max(1e-30)).log10())
+    };
+    let lag = (-40..=40)
+        .max_by(|&a, &b| score(a).0.total_cmp(&score(b).0))
+        .unwrap();
+    (lag, score(lag).1)
+}
+
+#[test]
+fn mp3_is_tagged_gapless_and_aligned_after_the_encoder_delay() {
+    let dir = TestDir::new("mp3");
+    let (folder, mut s) = record(&dir, false);
+    mix(&mut s, true);
+    let wav = run(
+        &folder,
+        &s,
+        settings(BounceRange::Whole, BounceFormat::Wav, Some(-16.0)),
+    )
+    .unwrap();
+    let mp3 = run(
+        &folder,
+        &s,
+        settings(BounceRange::Whole, BounceFormat::Mp3, Some(-16.0)),
+    )
+    .unwrap();
+    let f = &mp3.files[0];
+    assert_eq!(f.path.extension().unwrap(), "mp3");
+    let bytes = std::fs::read(&f.path).unwrap();
+    // ID3v2.3, then LAME's Info frame (CBR) with the encoder delay.
+    assert_eq!(&bytes[..4], b"ID3\x03");
+    let tag_len = 10
+        + ((usize::from(bytes[6]) << 21)
+            | (usize::from(bytes[7]) << 14)
+            | (usize::from(bytes[8]) << 7)
+            | usize::from(bytes[9]));
+    assert_eq!(bytes[tag_len], 0xFF, "a frame follows the tag");
+    let first = &bytes[tag_len..tag_len + 1000];
+    assert!(first.windows(4).any(|w| w == b"Info"), "Info header");
+    assert!(first.windows(4).any(|w| w == b"LAME"), "LAME extension");
+    for id in [&b"TIT2"[..], b"TALB", b"TYER", b"TSSE"] {
+        assert!(bytes[..tag_len].windows(4).any(|w| w == id));
+    }
+    // 256 kbps CBR: about 32 kB/s.
+    let kbps = (bytes.len() - tag_len) as f64 * 8.0 / 4.0 / 1000.0;
+    assert!((240.0..275.0).contains(&kbps), "{kbps} kbps");
+
+    let info = probe(&f.path).unwrap();
+    assert_eq!(info.sample_rate, RATE as u32);
+    assert_eq!(info.frames, Some(4 * RATE), "delay and padding removed");
+    let want = read_stereo(&wav.files[0].path);
+    for c in 0..2 {
+        let got = decode(&f.path, c, RATE as u32, &dir.0.join("decoded"));
+        assert_eq!(got.len() as u64, 4 * RATE);
+        let chan: Vec<f32> = want.iter().skip(c).step_by(2).copied().collect();
+        let (lag, snr) = best_lag(&got, &chan);
+        assert_eq!(lag, 0, "channel {c} is aligned");
+        assert!(snr > 20.0, "channel {c}: {snr:.1} dB");
+    }
+}
+
+#[test]
+fn mp3_above_48k_is_resampled_to_48k_and_stays_aligned() {
+    let dir = TestDir::new("mp3-96k");
+    let (folder, mut s) = record_at(&dir, false, 96_000);
+    mix(&mut s, false);
+    let wav = run(
+        &folder,
+        &s,
+        settings(BounceRange::Whole, BounceFormat::Wav, None),
+    )
+    .unwrap();
+    let mut st = settings(BounceRange::Whole, BounceFormat::Mp3, None);
+    st.mp3_kbps = 320;
+    let mp3 = run(&folder, &s, st).unwrap();
+    let f = &mp3.files[0];
+    let info = probe(&f.path).unwrap();
+    assert_eq!(info.sample_rate, 48_000);
+    assert_eq!(info.frames, Some(4 * 48_000));
+    // The 96 kHz WAV, every other frame: the sines are far below 24 kHz.
+    let want = read_stereo(&wav.files[0].path);
+    let got = decode(&f.path, 0, 48_000, &dir.0.join("decoded"));
+    let chan: Vec<f32> = want.iter().step_by(4).copied().collect();
+    let (lag, snr) = best_lag(&got, &chan);
+    assert_eq!(lag, 0);
+    assert!(snr > 20.0, "{snr:.1} dB");
 }

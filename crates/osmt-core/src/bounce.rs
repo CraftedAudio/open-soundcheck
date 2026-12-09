@@ -9,6 +9,7 @@
 //! song start, else to the end), or each marker-to-marker section.
 
 use chrono::{DateTime, Local, NaiveDateTime};
+use serde::{Deserialize, Serialize};
 
 use crate::naming::sanitize;
 use crate::{MarkerKind, Session};
@@ -21,6 +22,13 @@ pub const TARGET_LUFS_RANGE: (f64, f64) = (-23.0, -9.0);
 pub const MAX_TRUE_PEAK_DBTP: f64 = -1.0;
 /// The encoder named in the tags.
 pub const ENCODER: &str = "Open Soundcheck MT";
+/// MP3 bit rates offered (FR-42), kbps, constant bit rate.
+pub const MP3_BITRATES: [u16; 4] = [128, 192, 256, 320];
+/// Default MP3 bit rate (FR-42).
+pub const DEFAULT_MP3_KBPS: u16 = 256;
+/// Highest sample rate of an MP3 bounce: above it, the mix is resampled
+/// to this rate (FR-42).
+pub const MAX_MP3_RATE: u32 = 48_000;
 /// Longest file stem of a bounced file, so the full name stays under the
 /// 255-byte limit of common file systems with room for `.part`.
 const MAX_STEM_BYTES: usize = 200;
@@ -45,32 +53,67 @@ pub enum BounceRange {
 }
 
 /// File format of a bounce (FR-42).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum BounceFormat {
-    /// 24-bit stereo WAV with a BWF time reference.
+    /// MP3 (LAME), constant bit rate, joint stereo, with a LAME/Xing
+    /// header for gapless playback and ID3v2.3 tags.
     #[default]
-    Wav,
+    Mp3,
     /// 24-bit FLAC.
     Flac,
+    /// 24-bit stereo WAV with a BWF time reference.
+    Wav,
 }
 
 impl BounceFormat {
+    /// Every format, in menu order.
+    pub const ALL: [BounceFormat; 3] = [BounceFormat::Mp3, BounceFormat::Flac, BounceFormat::Wav];
+
     /// File extension, without the dot.
     pub fn extension(self) -> &'static str {
         match self {
+            BounceFormat::Mp3 => "mp3",
             BounceFormat::Wav => "wav",
             BounceFormat::Flac => "flac",
         }
     }
 
-    /// Parses `wav` or `flac` (any case).
+    /// Name for menus.
+    pub fn label(self) -> &'static str {
+        match self {
+            BounceFormat::Mp3 => "MP3",
+            BounceFormat::Flac => "FLAC (24-bit)",
+            BounceFormat::Wav => "WAV (24-bit)",
+        }
+    }
+
+    /// Parses `mp3`, `wav` or `flac` (any case).
     pub fn parse(s: &str) -> Option<Self> {
         match s.to_ascii_lowercase().as_str() {
+            "mp3" => Some(BounceFormat::Mp3),
             "wav" => Some(BounceFormat::Wav),
             "flac" => Some(BounceFormat::Flac),
             _ => None,
         }
     }
+
+    /// The sample rate a bounce of a `rate` recording is written at: kept,
+    /// except MP3 above [`MAX_MP3_RATE`].
+    pub fn output_rate(self, rate: u32) -> u32 {
+        match self {
+            BounceFormat::Mp3 if rate > MAX_MP3_RATE => MAX_MP3_RATE,
+            _ => rate,
+        }
+    }
+}
+
+/// The nearest offered MP3 bit rate.
+pub fn clean_mp3_kbps(kbps: u16) -> u16 {
+    MP3_BITRATES
+        .into_iter()
+        .min_by_key(|&b| b.abs_diff(kbps))
+        .unwrap_or(DEFAULT_MP3_KBPS)
 }
 
 /// How a bounce is made (FR-42).
@@ -80,6 +123,8 @@ pub struct BounceSettings {
     pub range: BounceRange,
     /// File format.
     pub format: BounceFormat,
+    /// MP3 bit rate in kbps, one of [`MP3_BITRATES`].
+    pub mp3_kbps: u16,
     /// Loudness target in LUFS when normalizing; `None`: the master level
     /// and the stereo mix's safety limiter instead.
     pub normalize: Option<f64>,
@@ -92,7 +137,8 @@ impl Default for BounceSettings {
     fn default() -> Self {
         BounceSettings {
             range: BounceRange::Whole,
-            format: BounceFormat::Wav,
+            format: BounceFormat::Mp3,
+            mp3_kbps: DEFAULT_MP3_KBPS,
             normalize: Some(DEFAULT_TARGET_LUFS),
             include_click: false,
         }
@@ -459,5 +505,15 @@ mod tests {
         assert_eq!(clean_target_lufs(-14.0), -14.0);
         assert_eq!(BounceFormat::parse("FLAC"), Some(BounceFormat::Flac));
         assert_eq!(BounceFormat::parse("mp4"), None);
+        assert_eq!(BounceFormat::parse("Mp3"), Some(BounceFormat::Mp3));
+        assert_eq!(BounceFormat::Mp3.output_rate(96_000), 48_000);
+        assert_eq!(BounceFormat::Mp3.output_rate(44_100), 44_100);
+        assert_eq!(BounceFormat::Flac.output_rate(96_000), 96_000);
+        assert_eq!(clean_mp3_kbps(250), 256);
+        assert_eq!(clean_mp3_kbps(0), 128);
+        assert_eq!(
+            serde_json::to_string(&BounceFormat::Mp3).unwrap(),
+            r#""mp3""#
+        );
     }
 }

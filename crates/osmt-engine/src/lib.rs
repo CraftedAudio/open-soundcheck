@@ -44,6 +44,7 @@ mod input;
 mod loudness;
 mod media;
 mod meters;
+mod mp3;
 mod output;
 mod peaks;
 mod player;
