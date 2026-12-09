@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `osmt-cli bounce`: bounce the stereo mix of a recording folder to WAV or
-//! FLAC files in `Exports/Mix <date time>/` (FR-42): the whole recording, a
+//! `osmt-cli bounce`: bounce the stereo mix of a recording folder to MP3,
+//! FLAC or WAV files in `Exports/Mix <date time>/` (FR-42): the whole recording, a
 //! range, each song or each section, normalized to a loudness target unless
 //! `--no-normalize`.
 
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{bail, Context, Result};
-use osmt_core::bounce::{clean_target_lufs, DEFAULT_TARGET_LUFS, TARGET_LUFS_RANGE};
+use osmt_core::bounce::{clean_target_lufs, DEFAULT_TARGET_LUFS, MP3_BITRATES, TARGET_LUFS_RANGE};
 use osmt_core::{BounceFormat, BounceRange, BounceSettings, RecordingFolder};
 use osmt_engine::{bounce, needs_recovery};
 
@@ -23,14 +23,24 @@ pub struct BounceArgs {
     pub sections: bool,
     pub range: Option<String>,
     pub format: BounceFormat,
+    pub bitrate: u16,
     pub lufs: Option<f64>,
     pub no_normalize: bool,
     pub click: bool,
 }
 
-/// `--format wav|flac`.
+/// `--format mp3|flac|wav`.
 pub fn parse_format(s: &str) -> Result<BounceFormat, String> {
-    BounceFormat::parse(s).ok_or_else(|| format!("\"{s}\": use wav or flac"))
+    BounceFormat::parse(s).ok_or_else(|| format!("\"{s}\": use mp3, flac or wav"))
+}
+
+/// `--bitrate 128|192|256|320`.
+pub fn parse_bitrate(s: &str) -> Result<u16, String> {
+    s.trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|b| MP3_BITRATES.contains(b))
+        .ok_or_else(|| format!("\"{s}\": use 128, 192, 256 or 320"))
 }
 
 /// `--lufs`, within the allowed targets.
@@ -85,6 +95,7 @@ pub fn run(args: BounceArgs) -> Result<()> {
     let settings = BounceSettings {
         range,
         format: args.format,
+        mp3_kbps: args.bitrate,
         normalize: (!args.no_normalize)
             .then(|| clean_target_lufs(args.lufs.unwrap_or(DEFAULT_TARGET_LUFS))),
         include_click: args.click,

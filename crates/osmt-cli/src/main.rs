@@ -247,9 +247,12 @@ enum Command {
         /// A time range on the session timeline, e.g. 1:00-2:30.
         #[arg(long)]
         range: Option<String>,
-        /// File format: wav (24-bit) or flac (24-bit).
-        #[arg(long, default_value = "wav", value_parser = bounce::parse_format)]
+        /// File format: mp3, flac (24-bit) or wav (24-bit).
+        #[arg(long, default_value = "mp3", value_parser = bounce::parse_format)]
         format: osmt_core::BounceFormat,
+        /// MP3 bit rate in kbps (constant): 128, 192, 256 or 320.
+        #[arg(long, default_value = "256", value_parser = bounce::parse_bitrate)]
+        bitrate: u16,
         /// Loudness target in LUFS, -23 to -9.
         #[arg(long, allow_hyphen_values = true, value_parser = bounce::parse_lufs)]
         lufs: Option<f64>,
@@ -468,6 +471,7 @@ fn main() -> Result<()> {
             sections,
             range,
             format,
+            bitrate,
             lufs,
             no_normalize,
             click,
@@ -477,6 +481,7 @@ fn main() -> Result<()> {
             sections,
             range,
             format,
+            bitrate,
             lufs,
             no_normalize,
             click,
@@ -763,6 +768,24 @@ mod tests {
         ]));
         assert!(!ok(&[
             "osmt-cli", "bounce", "--folder", "x", "--format", "mp4"
+        ]));
+        assert!(ok(&[
+            "osmt-cli",
+            "bounce",
+            "--folder",
+            "x",
+            "--format",
+            "mp3",
+            "--bitrate",
+            "320"
+        ]));
+        assert!(!ok(&[
+            "osmt-cli",
+            "bounce",
+            "--folder",
+            "x",
+            "--bitrate",
+            "300"
         ]));
     }
 
