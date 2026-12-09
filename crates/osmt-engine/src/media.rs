@@ -375,7 +375,7 @@ pub fn convert(
 }
 
 /// Renames without replacing an existing file.
-fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
     // hard_link fails if `to` exists; then the partial is removed.
     std::fs::hard_link(from, to)
         .and_then(|()| std::fs::remove_file(from))

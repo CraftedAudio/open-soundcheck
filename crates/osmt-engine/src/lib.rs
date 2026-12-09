@@ -31,6 +31,7 @@
 
 mod automark;
 mod backup;
+mod bounce;
 mod capture;
 mod click;
 mod device;
@@ -38,7 +39,9 @@ mod error;
 mod export;
 #[cfg(feature = "fake-device")]
 mod fake;
+mod flac;
 mod input;
+mod loudness;
 mod media;
 mod meters;
 mod output;
@@ -56,6 +59,7 @@ mod asio_panel;
 #[cfg(windows)]
 pub use asio_panel::open_asio_control_panel;
 pub use backup::{BackupHook, BackupOptions, BackupState};
+pub use bounce::{bounce, BounceEvent, BounceResult, BouncedFile, Bouncer, LOUDNESS_TOLERANCE_LU};
 pub use click::click_sound;
 #[cfg(windows)]
 pub use device::asio_has_drivers;

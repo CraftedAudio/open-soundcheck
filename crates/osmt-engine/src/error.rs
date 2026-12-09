@@ -82,6 +82,16 @@ pub enum EngineError {
     #[error("conversion cancelled")]
     MediaCancelled,
 
+    /// Nothing to bounce: no recording, no songs or sections, or an empty
+    /// selection (FR-42).
+    #[error("nothing to bounce: {0}")]
+    NothingToBounce(String),
+    /// The bounce was cancelled.
+    #[error("bounce cancelled")]
+    BounceCancelled,
+    /// An encoder failed (FR-42).
+    #[error("encoding {0}: {1}")]
+    Encode(std::path::PathBuf, String),
     /// The disk writer thread is gone or did not answer.
     #[error("disk writer thread is not responding")]
     WriterGone,

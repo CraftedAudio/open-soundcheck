@@ -543,6 +543,68 @@ fn copy_stereo(
     }
 }
 
+// ------------------------------------------------------ master, limiter
+
+/// The stereo mix's master level and safety limiter (FR-39), shared by the
+/// live stereo mix and bounces without normalizing (FR-42): the master
+/// gain ramps from the last block's over each block; the limiter has an
+/// instant attack (nothing leaves above full scale) and a 100 ms release.
+#[derive(Debug, Clone)]
+pub(crate) struct SafetyLimiter {
+    master_last: f32,
+    env: f32,
+    release: f32,
+}
+
+impl SafetyLimiter {
+    pub(crate) fn new(rate: u32) -> Self {
+        SafetyLimiter {
+            master_last: 1.0,
+            env: 1.0,
+            release: 1.0 - (-1.0 / (RELEASE_SECONDS * f64::from(rate.max(1)))).exp() as f32,
+        }
+    }
+
+    /// Starts at `master` without a ramp (a bounce's first block).
+    pub(crate) fn with_master(rate: u32, master: f32) -> Self {
+        SafetyLimiter {
+            master_last: master,
+            ..Self::new(rate)
+        }
+    }
+
+    /// Applies master and limiter to interleaved stereo `frames` in place.
+    /// Returns (frames limited, left peak, right peak).
+    pub(crate) fn process(&mut self, frames: &mut [f32], master: f32) -> (u64, f32, f32) {
+        let n = frames.len() / 2;
+        let from = self.master_last;
+        let step = (master - from) / n.max(1) as f32;
+        let mut limited = 0u64;
+        let (mut pl, mut pr) = (0.0f32, 0.0f32);
+        for f in 0..n {
+            let g = from + step * (f + 1) as f32;
+            let mut l = frames[2 * f] * g;
+            let mut r = frames[2 * f + 1] * g;
+            let peak = l.abs().max(r.abs());
+            if peak * self.env > CEILING {
+                self.env = CEILING / peak;
+                limited += 1;
+            }
+            l = (l * self.env).clamp(-1.0, 1.0);
+            r = (r * self.env).clamp(-1.0, 1.0);
+            self.env += (1.0 - self.env) * self.release;
+            frames[2 * f] = l;
+            frames[2 * f + 1] = r;
+            pl = pl.max(l.abs());
+            pr = pr.max(r.abs());
+        }
+        if n > 0 {
+            self.master_last = master;
+        }
+        (limited, pl, pr)
+    }
+}
+
 // ------------------------------------------------------- stereo device
 
 /// The stereo device's callback: two channels from the engine's ring onto
@@ -668,9 +730,7 @@ struct StereoEngine {
     pending: Vec<f32>,
     out: Vec<f32>,
     rs: Async<f32>,
-    master_last: f32,
-    env: f32,
-    release: f32,
+    limiter: SafetyLimiter,
     target: f64,
     fill: Option<f64>,
     integral: f64,
@@ -722,9 +782,7 @@ impl StereoEngine {
             pending: Vec::with_capacity(4 * TAP_FRAMES),
             out,
             rs,
-            master_last: 1.0,
-            env: 1.0,
-            release: 1.0 - (-1.0 / (RELEASE_SECONDS * f64::from(main_rate.max(1)))).exp() as f32,
+            limiter: SafetyLimiter::new(main_rate),
             target: latency_ms.max(1.0) / 1000.0 * f64::from(out_rate.max(1)),
             fill: None,
             integral: 0.0,
@@ -803,28 +861,7 @@ impl StereoEngine {
     /// leaves above full scale), meters.
     fn master_and_limit(&mut self, n: usize) {
         let master = f32::from_bits(self.shared.master.load(Ordering::Relaxed));
-        let from = self.master_last;
-        let step = (master - from) / n as f32;
-        let mut limited = 0u64;
-        let (mut pl, mut pr) = (0.0f32, 0.0f32);
-        for f in 0..n {
-            let g = from + step * (f + 1) as f32;
-            let mut l = self.sum[2 * f] * g;
-            let mut r = self.sum[2 * f + 1] * g;
-            let peak = l.abs().max(r.abs());
-            if peak * self.env > CEILING {
-                self.env = CEILING / peak;
-                limited += 1;
-            }
-            l = (l * self.env).clamp(-1.0, 1.0);
-            r = (r * self.env).clamp(-1.0, 1.0);
-            self.env += (1.0 - self.env) * self.release;
-            self.sum[2 * f] = l;
-            self.sum[2 * f + 1] = r;
-            pl = pl.max(l.abs());
-            pr = pr.max(r.abs());
-        }
-        self.master_last = master;
+        let (limited, pl, pr) = self.limiter.process(&mut self.sum[..2 * n], master);
         self.shared.meters.record(0, pl);
         self.shared.meters.record(1, pr);
         if limited > 0 {
