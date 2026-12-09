@@ -246,6 +246,8 @@ See SPEC "Mixer and stereo mix", "Section mixes" and "Console connection". The "
 34. **DAW export with the mix.** Base mix in both formats, Reaper envelopes for section mixes, Include the mix checkbox (default on) and `--no-mix`.
 35. **Release v0.6.** Version 0.6.0, manual, release candidate, human checks, draft release.
 
+v0.6 shipped on 2026-12-08. Nothing after v0.6 is planned yet: ask the human before starting new work.
+
 ## Ask the human before
 
 - Changing `SPEC.md`, the file formats, file naming or take-numbering rules.

@@ -682,7 +682,7 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
 
 **v0.5 (released 2026-12-07):** playback trims (FR-34), pre-roll (FR-35), MIDI program-change markers (FR-36), DAW project export to Reaper and DAWproject (FR-37), marker edits while recording (FR-10), section tempo on markers (FR-30) and the paged phone layout (FR-17); milestones 25 to 29.
 
-**v0.6 (planned):** mixer with a base mix per track (FR-38), stereo mix to headphones or a second output (FR-39), section mixes on setlist songs and markers (FR-40), grabbing the mix from the console (FR-41), the play tracks' send level replacing trims (FR-34), the mix in DAW exports (FR-37); milestones 30 to 35.
+**v0.6 (released 2026-12-08):** mixer with a base mix per track (FR-38), stereo mix to headphones or a second output (FR-39), section mixes on setlist songs and markers (FR-40), grabbing the mix from the console (FR-41), the play tracks' send level replacing trims (FR-34), the mix in DAW exports (FR-37), and pre-roll on by default at 30 s, waiting for a signal (FR-35); milestones 30 to 35.
 
 **Not yet planned:** recording or printing the stereo mix; reading DCA levels, main-LR assignment and polarity from the console; console channel-name import from DiGiCo and Allen & Heath SQ (other than CSV); AAF export for Pro Tools and Logic; an Ardour session export.
 
