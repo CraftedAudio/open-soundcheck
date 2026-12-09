@@ -45,6 +45,52 @@ pub struct Settings {
     pub daw: DawSettings,
     /// Stereo mix output (FR-39).
     pub stereo: StereoSettings,
+    /// Bounce choices (FR-42).
+    pub bounce: BounceChoices,
+}
+
+/// Bounce mix choices (FR-42), remembered for the next bounce.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BounceChoices {
+    /// File format (default MP3).
+    pub format: osmt_core::BounceFormat,
+    /// MP3 bit rate in kbps.
+    pub mp3_kbps: u16,
+    /// Normalize to `target_lufs` (on by default).
+    pub normalize: bool,
+    /// Loudness target in LUFS.
+    pub target_lufs: f64,
+    /// Include the click (off by default).
+    pub include_click: bool,
+}
+
+impl Default for BounceChoices {
+    fn default() -> Self {
+        BounceChoices {
+            format: osmt_core::BounceFormat::Mp3,
+            mp3_kbps: osmt_core::bounce::DEFAULT_MP3_KBPS,
+            normalize: true,
+            target_lufs: osmt_core::bounce::DEFAULT_TARGET_LUFS,
+            include_click: false,
+        }
+    }
+}
+
+impl BounceChoices {
+    /// The engine's settings for a bounce of `range`, with out-of-range
+    /// values (from a hand-edited settings file) cleaned.
+    pub fn settings(&self, range: osmt_core::BounceRange) -> osmt_core::BounceSettings {
+        osmt_core::BounceSettings {
+            range,
+            format: self.format,
+            mp3_kbps: osmt_core::bounce::clean_mp3_kbps(self.mp3_kbps),
+            normalize: self
+                .normalize
+                .then(|| osmt_core::bounce::clean_target_lufs(self.target_lufs)),
+            include_click: self.include_click,
+        }
+    }
 }
 
 /// Where the stereo mix plays (FR-39, SPEC "Mixer and stereo mix"). Kept

@@ -685,3 +685,110 @@ fn selection_loop_and_export_through_the_controller() {
     frame(&ctx, &mut app);
     assert_eq!(app.ctl.daw_settings().format, DawFormat::Reaper);
 }
+
+/// Every `.part` file under `dir`.
+fn part_files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(part_files(&p));
+        } else if p.extension().is_some_and(|x| x == "part") {
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn bounce_mix_through_the_controller() {
+    use osmt_core::{BounceFormat, BounceRange};
+    let dir = TestDir::new("bounce");
+    let rec = show_capture(&dir.0); // marker at 20 blocks, splice at 30, end at 50
+    let mut ctl = Controller::with_device(Settings::default(), fake(8, FakeSpeed::Manual)).unwrap();
+    ctl.open_folder(&rec).unwrap();
+    let b = B as u64;
+
+    // FR-42: MP3 at 256 kbps, normalized to −16 LUFS, without the click by
+    // default.
+    let mut c = ctl.bounce_choices();
+    assert_eq!(c.format, BounceFormat::Mp3);
+    assert_eq!(c.mp3_kbps, 256);
+    assert!(c.normalize && !c.include_click);
+    assert!(ctl.can_bounce());
+    assert_eq!(ctl.bounce_count(BounceRange::Whole), 1);
+    assert_eq!(ctl.bounce_count(BounceRange::Songs), 0, "no songs");
+
+    // The whole recording as WAV, not normalized: one file across the
+    // splice; the choices are kept.
+    c.format = BounceFormat::Wav;
+    c.normalize = false;
+    ctl.set_bounce_choices(c);
+    assert_eq!(ctl.bounce_choices(), c);
+    ctl.start_bounce(BounceRange::Whole).unwrap();
+    assert!(ctl.bounce_progress().is_some());
+    assert!(!ctl.can_bounce(), "one bounce at a time");
+    assert!(ctl.start_bounce(BounceRange::Whole).is_err());
+    assert!(ctl.wait_bounce(Duration::from_secs(30)), "bounce finished");
+    let done = ctl.take_finished_bounce().expect("a finished bounce");
+    assert!(ctl.take_finished_bounce().is_none(), "shown once");
+    assert_eq!(done.files.len(), 1);
+    let f = &done.files[0];
+    assert_eq!(f.frames, 50 * b);
+    assert!(
+        f.path.starts_with(rec.join("Exports")),
+        "{}",
+        f.path.display()
+    );
+    assert_eq!(f.path.extension().unwrap(), "wav");
+    let r = hound::WavReader::open(&f.path).unwrap();
+    assert_eq!(r.spec().channels, 2);
+    assert_eq!(u64::from(r.duration()), 50 * b);
+    assert!(part_files(&rec).is_empty());
+
+    // The selection as MP3.
+    c.format = BounceFormat::Mp3;
+    ctl.set_bounce_choices(c);
+    let sel = BounceRange::Selection {
+        start: 10 * b,
+        end: 40 * b,
+    };
+    assert_eq!(ctl.bounce_count(sel), 1);
+    ctl.start_bounce(sel).unwrap();
+    assert!(ctl.wait_bounce(Duration::from_secs(30)));
+    let done = ctl.take_finished_bounce().unwrap();
+    assert_eq!(done.files.len(), 1);
+    assert_eq!(done.files[0].frames, 30 * b);
+    assert!(done.files[0].path.extension().is_some_and(|x| x == "mp3"));
+    assert!(done.files[0].path.is_file());
+
+    // NFR-13: refused while recording, and Record cancels a running bounce,
+    // leaving no `.part` file.
+    ctl.arm_all();
+    ctl.start_bounce(BounceRange::Whole).unwrap();
+    ctl.record().unwrap();
+    assert!(ctl.bounce_progress().is_none(), "cancelled by Record");
+    assert!(part_files(&rec).is_empty(), "{:?}", part_files(&rec));
+    assert!(!ctl.can_bounce());
+    assert!(ctl.start_bounce(BounceRange::Whole).is_err());
+    ctl.step_input(5).unwrap();
+    ctl.stop_recording().unwrap();
+    assert!(ctl.can_bounce());
+
+    // The Bounce mix window and the finished window draw.
+    ctl.set_time_selection(Some((20 * b, 40 * b)));
+    let mut app = OsmtApp::new(ctl);
+    let ctx = egui::Context::default();
+    app.open_bounce_selection();
+    assert!(app.bounce_open());
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+    app.ctl.start_bounce(BounceRange::Whole).unwrap();
+    frame(&ctx, &mut app);
+    assert!(app.ctl.wait_bounce(Duration::from_secs(30)));
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+}

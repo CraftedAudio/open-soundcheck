@@ -13,7 +13,7 @@
 //!
 //! Time selection (FR-24): drag on the ruler, drag its edges, double-click
 //! between two markers. Export (FR-16) works on the selection or on every
-//! marker section.
+//! marker section; Bounce mix (FR-42) in [`bounce_window`].
 //!
 //! Options → Remote control (FR-17) is in [`remote_window`], Options →
 //! Backup (FR-32) in [`backup_window`], Options → MIDI (FR-36) in
@@ -22,6 +22,7 @@
 
 pub mod automark_window;
 pub mod backup_window;
+mod bounce_window;
 pub mod console_window;
 mod grab_window;
 pub mod midi_window;
@@ -162,6 +163,8 @@ pub struct OsmtApp {
     pub stereo: stereo_window::StereoWindow,
     /// The Grab mix window (FR-41).
     grab: grab_window::GrabWindow,
+    /// Bounce mix (FR-42).
+    bounce: bounce_window::BounceWindow,
 }
 
 impl OsmtApp {
@@ -205,6 +208,7 @@ impl OsmtApp {
             play_lanes: play_lanes::PlayLanes::default(),
             stereo: stereo_window::StereoWindow::default(),
             grab: grab_window::GrabWindow::default(),
+            bounce: bounce_window::BounceWindow::default(),
         }
     }
 
@@ -254,6 +258,7 @@ impl OsmtApp {
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.grab_window(&ctx);
+        self.bounce_windows(&ctx);
         self.setlist_window(&ctx);
         self.add_media_window(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
@@ -497,6 +502,13 @@ impl OsmtApp {
                     .clicked()
                 {
                     self.open_export_daw();
+                }
+                if ui
+                    .add_enabled(self.ctl.can_bounce(), Button::new("Bounce mix…"))
+                    .on_hover_text("Render the stereo mix to MP3, FLAC or WAV")
+                    .clicked()
+                {
+                    self.open_bounce_selection();
                 }
                 ui.separator();
                 if ui.button("Quit").clicked() {
@@ -1148,6 +1160,7 @@ Click to switch on or off; right-click for the length.",
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             self.media_progress(ui);
+            self.bounce_status(ui);
             if let Some((done, total)) = self.ctl.export_progress() {
                 let f = if total > 0 {
                     done as f32 / total as f32
@@ -1282,6 +1295,16 @@ Click to switch on or off; right-click for the length.",
                 .clicked()
             {
                 self.open_export_sections();
+            }
+            if ui
+                .add_enabled(
+                    self.ctl.can_bounce() && self.ctl.time_selection().is_some(),
+                    Button::new("Bounce…"),
+                )
+                .on_hover_text("Bounce the stereo mix of the selection")
+                .clicked()
+            {
+                self.open_bounce_selection();
             }
             ui.separator();
             let dups = self.ctl.show().duplicate_channels();

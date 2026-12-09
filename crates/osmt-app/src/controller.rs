@@ -19,6 +19,7 @@
 //!   output and the player through one mix bus.
 
 mod automark;
+mod bounce;
 mod click;
 mod console;
 mod grab;
@@ -180,6 +181,7 @@ pub struct Controller {
     set: setlist::SetlistCtl,
     console: console::ConsoleCtl,
     play: play::PlayCtl,
+    bounce: bounce::BounceState,
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
     stereo: stereo::StereoCtl,
@@ -273,6 +275,7 @@ impl Controller {
             set: setlist::SetlistCtl::default(),
             console: console::ConsoleCtl::default(),
             play: play::PlayCtl::default(),
+            bounce: bounce::BounceState::default(),
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
             stereo: stereo::StereoCtl::default(),
@@ -883,6 +886,7 @@ impl Controller {
             ex.cancel();
             self.warn("Export cancelled: recording started.");
         }
+        self.cancel_bounce_for_recording();
         let mut session = match &self.session {
             Some(s) => {
                 let mut s = s.clone();
@@ -1731,6 +1735,7 @@ impl Controller {
         self.drain_player();
         self.drain_peaks();
         self.drain_export();
+        self.drain_bounce();
         let mut input_errors = 0;
         if let Some(r) = &mut self.recorder {
             input_errors = r.input_mut().poll_errors();
@@ -2087,6 +2092,7 @@ impl Controller {
         }
         // Dropping the exporter cancels it; its unfinished section is removed.
         self.exporter = None;
+        self.drop_bounce();
         self.set_stereo_on(false);
         self.player = None;
         self.recorder = None;

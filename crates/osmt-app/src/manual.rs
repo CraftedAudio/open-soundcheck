@@ -52,7 +52,7 @@ pub fn open() -> Result<PathBuf, String> {
         .map_err(|e| format!("Could not open {}: {e}", path.display()))
 }
 
-fn open_with_default_app(path: &Path) -> std::io::Result<()> {
+pub(crate) fn open_with_default_app(path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let mut cmd = std::process::Command::new("explorer");
     #[cfg(target_os = "macos")]
