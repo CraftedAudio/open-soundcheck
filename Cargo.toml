@@ -82,6 +82,14 @@ midir = "0.11.2"
 # v0.5 DAWproject export: zip container (FR-37; approved 2026-12-06, MIT). The
 # project XML is small and stored uncompressed, so no codec features.
 zip = { version = "9.9.0", default-features = false }
+# v0.7 bounce (FR-42; maintainer-approved 2026-12-09): FLAC encoding
+# (Apache-2.0), streamed frame by frame; no thread pool, log or serde.
+flacenc = { version = "0.5.1", default-features = false }
+# v0.7 bounce: EBU R128 loudness and true peak (MIT).
+ebur128 = "0.1.11"
+# Local time for bounce folder names and tags (approved 2026-12-09, MIT OR
+# Apache-2.0); the v0.8 scheduler uses it too.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 

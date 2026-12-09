@@ -22,6 +22,7 @@
 //! This crate has no audio or GUI dependencies.
 
 pub mod automark;
+pub mod bounce;
 pub mod click;
 mod console;
 pub mod daw;
@@ -37,6 +38,7 @@ pub mod setlist;
 mod show;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
+pub use bounce::{BounceFormat, BounceItem, BounceRange, BounceSettings, BounceTags};
 pub use click::{ClickSettings, ClickSound, Tempo};
 pub use console::{ConsoleKind, ConsoleSettings, MIDI_CHANNELS};
 pub use daw::{write_daw_project, DawFormat, DawOptions, DawProject};
@@ -49,9 +51,9 @@ pub use folder::{
     PEAKS_DIR, RECOVERY_DIR, SESSION_FILE,
 };
 pub use mix::{
-    clean_mix_level, clean_pan, clean_send, listen_gains, listen_gains_in, mix_level_gain,
-    pan_gains, send_gain, GainSchedule, MixEdit, MixEntry, MixSnapshot, StereoMix, TrackGains,
-    TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
+    clean_mix_level, clean_pan, clean_send, listen_gains, listen_gains_in, mix_gains_in,
+    mix_level_gain, pan_gains, send_gain, GainSchedule, MixEdit, MixEntry, MixSnapshot, StereoMix,
+    TrackGains, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
 };
 pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{

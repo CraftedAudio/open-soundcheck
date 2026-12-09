@@ -118,6 +118,22 @@ pub fn listen_gains_in(
         .collect()
 }
 
+/// Each track's `(id, left, right)` gains in the mix itself, without the
+/// lane M/S (FR-42: a bounce ignores the listening switches): its entry in
+/// `snapshot`, else its base mix.
+pub fn mix_gains_in(
+    show: &crate::ShowConfig,
+    snapshot: Option<&MixSnapshot>,
+) -> Vec<(u32, f32, f32)> {
+    show.tracks()
+        .iter()
+        .map(|t| {
+            let (l, r) = snapshot.map_or(t.mix, |s| s.mix_for(t)).gains();
+            (t.id, l, r)
+        })
+        .collect()
+}
+
 /// One track's mix in a snapshot (FR-40): `track_id` plus the fields of
 /// [`TrackMix`], each omitted at its default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +289,29 @@ impl GainSchedule {
                 .into_iter()
                 .map(|(pos, snap)| (pos, listen_gains_in(show, Some(snap))))
                 .collect(),
+        }
+    }
+}
+
+impl GainSchedule {
+    /// [`of_session`](Self::of_session) without the lane M/S, for bounces
+    /// (FR-42). With `sections` false, the base mix everywhere.
+    pub fn of_session_mix(
+        session: &crate::Session,
+        show: &crate::ShowConfig,
+        sections: bool,
+    ) -> Self {
+        GainSchedule {
+            base: mix_gains_in(show, None),
+            sections: if sections {
+                session
+                    .mix_sections()
+                    .into_iter()
+                    .map(|(pos, snap)| (pos, mix_gains_in(show, Some(snap))))
+                    .collect()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
