@@ -107,8 +107,9 @@ Breaking any of these is a bug, even if tests pass.
 - Formats stay version 2; v0.7 only adds the optional take-file `stats`.
 - A bounce is rendered **offline** from the recorded files and play-track segments on a background thread, using the stereo mix's own gain, pan, section and ramp code; never through a device or callback, never while recording. Lane M/S are ignored; the click only with Include the click.
 - Bounces write only in `Exports/`, as `<name>.part` renamed when complete; Cancel removes only its own unfinished `.part`. Never overwrite, never change a source.
+- The Big clock (FR-47), in the app window and on the phone's Clock page, only shows state; it never sends or changes anything. Later features add their lines to it (v0.8: preflight, schedule).
 - Level statistics (peak, sum of squares, clipped runs, signal) are kept by the disk writer, never the callback; the report is written after the recording stops, into `Reports/`.
-- The Files page uses its own download-only share code, which opens no command or status. It serves only files from the app's own list, by index, never a path from the request; never `.part` files; refused while recording, and Record cuts off downloads.
+- The Files page uses its own download-only share code, which opens no command; besides the Files page it opens only the read-only Clock page (FR-47). It serves only files from the app's own list, by index, never a path from the request; never `.part` files; refused while recording, and Record cuts off downloads.
 
 ### v0.8 preflight and scheduled recording (FR-45, FR-46, NFR-14)
 - Formats stay version 2; v0.8 only adds the optional show `schedule`.
@@ -160,7 +161,7 @@ Breaking any of these is a bug, even if tests pass.
 - Logging with `tracing`, never from the audio callback.
 - Paths: use `std::path` / `directories`; never hard-code separators or user paths.
 - Keep public APIs small and documented (`///` on every public item).
-- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04); for v0.5 `midir` (MIDI input) and `zip` (DAWproject) (approved 2026-12-06); for v0.7 bounces `mp3lame-encoder` (LAME, LGPL-3.0, builds C), `flacenc` (Apache-2.0) and `ebur128` (MIT) (approved 2026-12-09). For v0.8, `sysinfo` (free memory), `keepawake` (MIT, keep the computer awake) and optionally `starship-battery` (ISC, on-battery check) are proposed: ask at the start of Milestone 41. Ask before adding others.
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04); for v0.5 `midir` (MIDI input) and `zip` (DAWproject) (approved 2026-12-06); for v0.7 bounces `mp3lame-encoder` (LAME, LGPL-3.0, builds C), `flacenc` (Apache-2.0) and `ebur128` (MIT) (approved 2026-12-09). For v0.8, `sysinfo` (free memory), `keepawake` (MIT, keep the computer awake) and optionally `starship-battery` (ISC, on-battery check) are proposed: ask at the start of Milestone 42. Ask before adding others.
 
 ## Testing
 
@@ -178,7 +179,7 @@ Breaking any of these is a bug, even if tests pass.
   - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
   - v0.4: backup copy identical to the main copy across splices; a failing backup never touches the main recording; printed files equal what was sent, sample-aligned; A&H client sends only the two Get queries.
   - v0.6: record tracks at unity and play tracks at their send level on the device outputs whatever the mix; v0.5 trim/invert migration; v0.6 files load in 0.5.0; stereo mix correct against a fake stereo device with clock drift and a different rate, steady latency, device outputs and files identical with it on or off, 0 dropouts when the stereo device fails; section mixes switch at exact marker samples; grab sends only allowed queries and never touches send levels.
-  - v0.7: a bounce equals the sum of the sources × gains and pans sample-exact before normalization, across splices and section switches; song files start and end on their markers' samples; loudness within 0.1 LU and true peak ≤ −1 dBTP; FLAC bit-exact to WAV; MP3 aligned after the encoder delay; writer stats equal stats measured from the WAVs; share code opens no command; only listed files served, path tricks refused, refused while recording; v0.7 files load in 0.6.0.
+  - v0.7: a bounce equals the sum of the sources × gains and pans sample-exact before normalization, across splices and section switches; song files start and end on their markers' samples; loudness within 0.1 LU and true peak ≤ −1 dBTP; FLAC bit-exact to WAV; MP3 aligned after the encoder delay; writer stats equal stats measured from the WAVs; share code opens no command (only the Files and Clock pages); Big clock lines per state; only listed files served, path tricks refused, refused while recording; v0.7 files load in 0.6.0.
   - v0.8: each preflight check's passed/warning/failed cases; the disk test leaves no file; scheduler cases with a simulated clock (arm, start on time or signal with pre-roll, latest start, silence stop, hand start/stop wins, Skip today, opening inside/after the window, midnight and DST); v0.8 shows load in 0.7.0.
   - v0.5: trims and invert sample-exact on output, files untouched; marker rename/delete while recording lands in the open take's cues and `session.json`, closed takes in `session.json` only; tap fills an empty section once and never places a marker; pre-roll starts exactly N samples early, sample-exact, never on splices; MIDI simulated source with channel filter and nothing sent; DAW export golden files with every take at its exact sample; v0.5 files load in 0.4.0.
   - v0.3: v1 → v2 migration; auto-marker detector cases (FR-27); console clients against simulated consoles, sending only allowed queries; pacing; Go double-press; tied segments sample-exact at their marker, late starts skip exactly the elapsed samples; click beats on exact samples; a slow media reader never causes a recording dropout.
@@ -263,23 +264,24 @@ See SPEC "Mixer and stereo mix", "Section mixes" and "Console connection". The "
 
 v0.6 shipped on 2026-12-08.
 
-### v0.7: share the show (FR-42–FR-44, NFR-13; v0.6 shipped on 2026-12-08)
+### v0.7: share the show (FR-42–FR-44, FR-47, NFR-13; v0.6 shipped on 2026-12-08)
 
-See SPEC "Bounce, sharing and show report". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
+See SPEC "Bounce, sharing and show report" and "Big clock". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
 
 36. **Bounce engine.** Offline renderer on the stereo mix's code, ranges (whole, selection, songs, sections), WAV and FLAC, loudness and true-peak limiter, tags, `.part` files, `osmt-cli bounce`.
 37. **MP3 and the app.** LAME, LAME/Xing header, ID3v2.3, resampling above 48 kHz; Bounce mix… dialog, progress, Cancel.
 38. **Show report.** Writer statistics and take-file `stats`, the HTML report in `Reports/` after stop, Make report, `osmt-cli report`.
 39. **Sharing to phones.** Share switch and code, Files page, zip of a bounce folder, QR code, refusal while recording.
-40. **Release v0.7.** Version 0.7.0, manual, release candidate, human checks, draft release.
+40. **Big clock.** Big clock window with switchable lines, the phone's read-only Clock page (PIN or share code), warnings line.
+41. **Release v0.7.** Version 0.7.0, manual, release candidate, human checks, draft release.
 
 ### v0.8: unattended show (FR-45, FR-46, NFR-14)
 
 See SPEC "Preflight and scheduled recording". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
 
-41. **Preflight.** Checks, panel, report in `Reports/`, phone status, `osmt-cli preflight`.
-42. **Scheduled recording.** Show `schedule`, scheduler state machine, arming with Preflight and pre-roll, start on time or signal, stop after silence, dated folder, keep awake, phone status and Skip today, `osmt-cli record --schedule`.
-43. **Release v0.8.** Version 0.8.0, manual, release candidate, human checks, draft release.
+42. **Preflight.** Checks, panel, report in `Reports/`, phone status, Big clock preflight line, `osmt-cli preflight`.
+43. **Scheduled recording.** Show `schedule`, scheduler state machine, arming with Preflight and pre-roll, start on time or signal, stop after silence, dated folder, keep awake, phone status and Skip today, Big clock schedule line, `osmt-cli record --schedule`.
+44. **Release v0.8.** Version 0.8.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
 
