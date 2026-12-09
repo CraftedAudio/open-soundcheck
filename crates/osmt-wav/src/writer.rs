@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Crash-safe mono WAV / BWF / RF64 writer.
+//! Crash-safe WAV / BWF / RF64 writer: mono for recordings, any channel
+//! count for bounces (FR-42).
 //!
 //! File layout, written at creation so the file is valid from the start:
 //!
@@ -11,6 +12,7 @@
 //! bext(602)       BWF v1: description, originator, date/time, time reference
 //! data            audio
 //! [pad] cue  LIST/adtl    markers, written by finish()
+//! LIST/INFO             tags (bounces), written by finish()
 //! ```
 //!
 //! Sizes are rewritten every [`WriterOptions::header_interval`] (NFR-04).
@@ -93,19 +95,22 @@ struct Layout {
     data_start: u64,
 }
 
-/// Writes one mono WAV file. See the module docs for the layout.
+/// Writes one WAV file, mono unless made with
+/// [`new_multi`](Self::new_multi). See the module docs for the layout.
 ///
 /// Call [`finish`](Self::finish) to close the file. If the writer is dropped
 /// without it, `Drop` finishes the file on a best-effort basis.
 pub struct WavWriter<W: WavSink> {
     out: Option<BufWriter<W>>,
     spec: WavSpec,
+    channels: u16,
     opts: WriterOptions,
     layout: Layout,
     samples: u64,
     data_bytes: u64,
     rf64: bool,
     markers: Vec<Marker>,
+    info: Vec<([u8; 4], String)>,
     last_update: Instant,
     scratch: Vec<u8>,
 }
@@ -132,27 +137,65 @@ impl WavWriter<File> {
             })?;
         Self::new(file, spec, bext, opts)
     }
+
+    /// [`create_new`](Self::create_new) for a file of `channels`
+    /// interleaved channels.
+    pub fn create_new_multi(
+        path: impl AsRef<Path>,
+        spec: WavSpec,
+        channels: u16,
+        bext: &Bext,
+        opts: WriterOptions,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::AlreadyExists => WavError::AlreadyExists(path.to_path_buf()),
+                _ => WavError::Io(e),
+            })?;
+        Self::new_multi(file, spec, channels, bext, opts)
+    }
 }
 
 impl<W: WavSink> WavWriter<W> {
     /// Starts a WAV stream on `sink` (positioned at its start) and writes the header.
     pub fn new(sink: W, spec: WavSpec, bext: &Bext, opts: WriterOptions) -> Result<Self> {
+        Self::new_multi(sink, spec, 1, bext, opts)
+    }
+
+    /// [`new`](Self::new) for `channels` interleaved channels (1 to 8):
+    /// [`write_samples`](Self::write_samples) then takes whole frames.
+    pub fn new_multi(
+        sink: W,
+        spec: WavSpec,
+        channels: u16,
+        bext: &Bext,
+        opts: WriterOptions,
+    ) -> Result<Self> {
         if spec.sample_rate == 0 {
             return Err(WavError::InvalidSpec("sample rate must be > 0"));
         }
-        let (header, layout) = build_header(spec, bext)?;
+        if !(1..=8).contains(&channels) {
+            return Err(WavError::InvalidSpec("channel count must be 1 to 8"));
+        }
+        let (header, layout) = build_header(spec, channels, bext)?;
         let mut out = BufWriter::with_capacity(opts.buffer_bytes.max(4096), sink);
         out.write_all(&header)?;
         out.flush()?;
         Ok(WavWriter {
             out: Some(out),
             spec,
+            channels,
             opts,
             layout,
             samples: 0,
             data_bytes: 0,
             rf64: false,
             markers: Vec::new(),
+            info: Vec::new(),
             last_update: Instant::now(),
             scratch: Vec::with_capacity(CONVERT_BATCH * 4),
         })
@@ -163,9 +206,30 @@ impl<W: WavSink> WavWriter<W> {
         self.spec
     }
 
-    /// Number of samples written so far.
+    /// Number of samples written so far (all channels).
     pub fn samples_written(&self) -> u64 {
         self.samples
+    }
+
+    /// Number of channels.
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// Number of frames written so far (samples per channel).
+    pub fn frames_written(&self) -> u64 {
+        self.samples / u64::from(self.channels)
+    }
+
+    /// Sets the tags written to a `LIST/INFO` chunk by
+    /// [`finish`](Self::finish), e.g. `(*b"INAM", title)`. Empty values are
+    /// left out.
+    pub fn set_info(&mut self, tags: &[([u8; 4], String)]) {
+        self.info = tags
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .cloned()
+            .collect();
     }
 
     /// Number of audio bytes written so far.
@@ -315,19 +379,22 @@ impl<W: WavSink> WavWriter<W> {
             out.write_all(&[0])?;
             end += 1;
         }
+        let mut chunks: Vec<(&[u8; 4], Vec<u8>)> = Vec::new();
         if !self.markers.is_empty() {
-            for (id, body) in [
-                (b"cue ", cue_body(&self.markers)),
-                (b"LIST", adtl_body(&self.markers)),
-            ] {
-                out.write_all(id)?;
-                out.write_all(&(body.len() as u32).to_le_bytes())?;
-                out.write_all(&body)?;
-                end += 8 + body.len() as u64;
-                if body.len() % 2 == 1 {
-                    out.write_all(&[0])?;
-                    end += 1;
-                }
+            chunks.push((b"cue ", cue_body(&self.markers)));
+            chunks.push((b"LIST", adtl_body(&self.markers)));
+        }
+        if !self.info.is_empty() {
+            chunks.push((b"LIST", info_body(&self.info)));
+        }
+        for (id, body) in chunks {
+            out.write_all(id)?;
+            out.write_all(&(body.len() as u32).to_le_bytes())?;
+            out.write_all(&body)?;
+            end += 8 + body.len() as u64;
+            if body.len() % 2 == 1 {
+                out.write_all(&[0])?;
+                end += 1;
             }
         }
         self.write_sizes(out, end - 8)?;
@@ -348,7 +415,7 @@ impl<W: WavSink> WavWriter<W> {
             // body is filled while the chunk is still named JUNK (ignored by
             // readers), then renamed, then the 32-bit sizes are set to the
             // "see ds64" marker and the RIFF ID is changed last.
-            write_ds64(sink, riff_size, self.data_bytes, self.samples)?;
+            write_ds64(sink, riff_size, self.data_bytes, self.frames_written())?;
             put(sink, DS64_ID_POS, b"ds64")?;
             put(
                 sink,
@@ -362,7 +429,7 @@ impl<W: WavSink> WavWriter<W> {
             put(sink, RIFF_SIZE_POS, &RF64_SIZE_MARKER.to_le_bytes())?;
             self.rf64 = true;
         } else if self.rf64 {
-            write_ds64(sink, riff_size, self.data_bytes, self.samples)?;
+            write_ds64(sink, riff_size, self.data_bytes, self.frames_written())?;
         } else {
             // Fits in 32 bits: checked above for riff_size, and the data and
             // sample counts are smaller than the RIFF payload.
@@ -373,7 +440,7 @@ impl<W: WavSink> WavWriter<W> {
                 &(self.data_bytes as u32).to_le_bytes(),
             )?;
             if let Some(pos) = self.layout.fact_value_pos {
-                put(sink, pos, &(self.samples as u32).to_le_bytes())?;
+                put(sink, pos, &(self.frames_written() as u32).to_le_bytes())?;
             }
         }
         sink.flush()?;
@@ -405,6 +472,24 @@ fn put<S: Write + Seek>(sink: &mut S, pos: u64, bytes: &[u8]) -> io::Result<()> 
     sink.write_all(bytes)
 }
 
+/// Body of a `LIST/INFO` chunk: `INFO`, then each tag as a chunk holding
+/// a NUL-terminated string, padded to an even size.
+fn info_body(tags: &[([u8; 4], String)]) -> Vec<u8> {
+    let mut b = b"INFO".to_vec();
+    for (id, value) in tags {
+        let mut v = value.replace('\0', "").into_bytes();
+        v.push(0);
+        b.extend_from_slice(id);
+        b.extend_from_slice(&(v.len() as u32).to_le_bytes());
+        let odd = v.len() % 2 == 1;
+        b.extend_from_slice(&v);
+        if odd {
+            b.push(0);
+        }
+    }
+    b
+}
+
 fn write_ds64<S: Write + Seek>(sink: &mut S, riff: u64, data: u64, samples: u64) -> io::Result<()> {
     let mut body = [0u8; DS64_SIZE as usize];
     body[0..8].copy_from_slice(&riff.to_le_bytes());
@@ -416,8 +501,8 @@ fn write_ds64<S: Write + Seek>(sink: &mut S, riff: u64, data: u64, samples: u64)
 
 /// Builds the initial header (zero-length data) and the offsets of its
 /// size fields.
-fn build_header(spec: WavSpec, bext: &Bext) -> Result<(Vec<u8>, Layout)> {
-    let bytes = spec.format.bytes_per_sample();
+fn build_header(spec: WavSpec, channels: u16, bext: &Bext) -> Result<(Vec<u8>, Layout)> {
+    let bytes = spec.format.bytes_per_sample() * channels;
     let byte_rate = spec
         .sample_rate
         .checked_mul(u32::from(bytes))
@@ -439,7 +524,7 @@ fn build_header(spec: WavSpec, bext: &Bext) -> Result<(Vec<u8>, Layout)> {
     h.extend_from_slice(b"fmt ");
     h.extend_from_slice(&fmt_size.to_le_bytes());
     h.extend_from_slice(&tag.to_le_bytes());
-    h.extend_from_slice(&1u16.to_le_bytes()); // mono
+    h.extend_from_slice(&channels.to_le_bytes());
     h.extend_from_slice(&spec.sample_rate.to_le_bytes());
     h.extend_from_slice(&byte_rate.to_le_bytes());
     h.extend_from_slice(&bytes.to_le_bytes()); // block align

@@ -551,3 +551,76 @@ fn bext_can_be_rewritten_in_place_after_writing() {
     let mut h = hound::WavReader::open(&path).unwrap();
     assert_eq!(h.samples::<i32>().count(), 3001);
 }
+
+#[test]
+fn stereo_file_with_info_tags_round_trips_through_hound() {
+    let dir = TestDir::new("stereo");
+    let path = dir.file("mix.wav");
+    let frames = 1001;
+    let sig = pcm24_signal(2 * frames);
+    let mut w = WavWriter::create_new_multi(&path, spec(SampleFormat::Pcm24), 2, &bext(), manual())
+        .unwrap();
+    w.set_info(&[
+        (*b"INAM", "Opener".into()),
+        (*b"IPRD", "Tour 2026-12-09".into()),
+        (*b"ICMT", String::new()),
+    ]);
+    w.write_samples(&sig).unwrap();
+    assert_eq!(w.frames_written(), frames as u64);
+    w.finish().unwrap();
+
+    let mut r = hound::WavReader::open(&path).unwrap();
+    assert_eq!(r.spec().channels, 2);
+    assert_eq!(r.spec().bits_per_sample, 24);
+    assert_eq!(r.duration(), frames as u32);
+    let got: Vec<f32> = r
+        .samples::<i32>()
+        .map(|s| pcm24_to_f32(s.unwrap()))
+        .collect();
+    assert_eq!(got, sig);
+
+    // The INFO list holds the non-empty tags, NUL-terminated and padded.
+    let bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(4).position(|w| w == b"INFO").unwrap();
+    let list_size = u32::from_le_bytes(bytes[at - 4..at].try_into().unwrap()) as usize;
+    let body = &bytes[at..at + list_size];
+    assert_eq!(&body[4..8], b"INAM");
+    assert_eq!(u32::from_le_bytes(body[8..12].try_into().unwrap()), 7);
+    assert_eq!(&body[12..19], b"Opener\0");
+    assert_eq!(body[19], 0, "padded to an even size");
+    assert_eq!(&body[20..24], b"IPRD");
+    assert!(
+        !body.windows(4).any(|w| w == b"ICMT"),
+        "empty tags left out"
+    );
+    // The RIFF size covers the whole file.
+    let riff = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    assert_eq!(riff + 8, bytes.len());
+}
+
+#[test]
+fn f32_stereo_fact_counts_frames() {
+    let mut w = WavWriter::new_multi(
+        Cursor::new(Vec::new()),
+        spec(SampleFormat::F32),
+        2,
+        &bext(),
+        manual(),
+    )
+    .unwrap();
+    w.write_samples(&f32_signal(200)).unwrap();
+    let bytes = w.finish().unwrap().into_inner();
+    let at = bytes.windows(4).position(|w| w == b"fact").unwrap();
+    assert_eq!(
+        u32::from_le_bytes(bytes[at + 8..at + 12].try_into().unwrap()),
+        100
+    );
+    assert!(WavWriter::new_multi(
+        Cursor::new(Vec::new()),
+        spec(SampleFormat::F32),
+        0,
+        &bext(),
+        manual()
+    )
+    .is_err());
+}
