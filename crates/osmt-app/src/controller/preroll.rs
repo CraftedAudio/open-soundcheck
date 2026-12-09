@@ -43,6 +43,12 @@ impl Controller {
         self.pre_roll.info
     }
 
+    /// Whether the pre-roll is on but nothing is kept yet because no kept
+    /// input has had a signal (FR-35): no cable, or the wrong device.
+    pub fn pre_roll_waiting(&self) -> bool {
+        self.pre_roll.info.is_some() && self.recorder.as_ref().is_some_and(|r| r.pre_roll_waiting())
+    }
+
     /// Sends the pre-roll to the recorder when the setting, the track
     /// channels or the recorder changed.
     pub(super) fn sync_pre_roll(&mut self) {

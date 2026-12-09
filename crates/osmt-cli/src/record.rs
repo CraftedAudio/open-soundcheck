@@ -393,6 +393,9 @@ pub fn record(args: RecordArgs) -> Result<()> {
                         Ok(_) => eprintln!("Not recording yet: press Enter to record."),
                     }
                 }
+                if rec.pre_roll_waiting() {
+                    eprintln!("Pre-roll: no input had a signal yet, so nothing is pre-rolled.");
+                }
             }
             None => eprintln!("Pre-roll: no available record track, nothing is kept."),
         }

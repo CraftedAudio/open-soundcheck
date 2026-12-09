@@ -221,8 +221,8 @@ pub const MAX_PLAY_OFFSET_MS: i32 = 2000;
 pub const MIN_PRE_ROLL_S: f64 = 1.0;
 /// Longest pre-roll in seconds (FR-35).
 pub const MAX_PRE_ROLL_S: f64 = 60.0;
-/// Pre-roll length when it is switched on (FR-35).
-pub const DEFAULT_PRE_ROLL_S: f64 = 10.0;
+/// Pre-roll length of a new show, and when it is switched on (FR-35).
+pub const DEFAULT_PRE_ROLL_S: f64 = 30.0;
 
 /// A pre-roll length as stored (FR-35): `None` stays off; a length is
 /// clamped to 1–60 s and rounded to 0.1 s; a non-finite one switches it off.
@@ -243,7 +243,7 @@ pub fn default_track_name(position: usize, count: usize) -> String {
 
 impl ShowConfig {
     /// A new show with `track_count` tracks named `Track-01`… on channels
-    /// 1…n, disarmed, at 48 kHz / 24-bit.
+    /// 1…n, disarmed, at 48 kHz / 24-bit, with a 30 s pre-roll (FR-35).
     pub fn new(name: impl Into<String>, track_count: usize) -> Result<Self> {
         check_count(track_count)?;
         let mut show = ShowConfig {
@@ -261,7 +261,7 @@ impl ShowConfig {
             click: None,
             segments: Vec::new(),
             play_offset_ms: 0,
-            pre_roll_s: None,
+            pre_roll_s: Some(DEFAULT_PRE_ROLL_S),
             stereo_mix: StereoMix::default(),
             section_mixes: false,
         };

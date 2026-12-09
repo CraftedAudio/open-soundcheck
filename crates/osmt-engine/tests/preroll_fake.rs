@@ -424,8 +424,11 @@ fn a_long_pre_roll_goes_to_disk_without_dropouts() {
 fn auto_markers_find_a_song_start_inside_the_pre_roll() {
     const R: u32 = 8_000;
     let dir = TestDir::new("automark");
-    // Channel 1: 12 s of silence, then a song.
-    let mut clip = vec![0.0; 12 * R as usize];
+    // Channel 1: 12 s of silence (a -60 dBFS noise floor, so the pre-roll
+    // has a signal), then a song.
+    let mut clip: Vec<f32> = (0..12 * R as usize)
+        .map(|i| if i % 2 == 0 { 0.001 } else { -0.001 })
+        .collect();
     clip.extend((0..30 * R as usize).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }));
     let dev = device(2, R, FakeSignal::Clips(Arc::new(vec![clip])));
     let mut sh = ShowConfig::new("test", 2).unwrap();
@@ -462,6 +465,51 @@ fn auto_markers_find_a_song_start_inside_the_pre_roll() {
     );
     // 12 s into the device's audio is 7 s into the take.
     assert_eq!(s.marker_timeline_position(&marker), Some(u64::from(7 * R)));
+}
+
+#[test]
+fn the_pre_roll_waits_for_a_signal() {
+    const R: u32 = 8_000;
+    let dir = TestDir::new("waits");
+    // Channel 1: 20 s of digital silence (no cable), then a signal.
+    let mut clip = vec![0.0; 20 * R as usize];
+    clip.extend((0..10 * R as usize).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }));
+    let dev = device(2, R, FakeSignal::Clips(Arc::new(vec![clip])));
+    let mut sh = ShowConfig::new("test", 2).unwrap();
+    sh.arm_all(None);
+    sh.sample_rate = R;
+    let mut rec = open(&dev);
+    pre_roll(&rec, Some(10.0), &sh).unwrap();
+    step_in(&mut rec, 15 * R as usize / B);
+    assert!(rec.pre_roll_waiting(), "silence is not kept");
+    // The signal starts at 20 s; Record is pressed at 22 s: the take
+    // starts at the first sample with a signal, 2 s early.
+    step_in(&mut rec, 7 * R as usize / B);
+    let deadline = Instant::now() + WAIT;
+    while rec.pre_roll_waiting() {
+        assert!(Instant::now() < deadline, "the signal opens the pre-roll");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let folder = RecordingFolder::create(dir.0.join("Rec")).unwrap();
+    rec.record(folder.clone(), Session::new(sh.clone(), None))
+        .unwrap();
+    assert_eq!(rec.last_pre_roll_samples(), u64::from(2 * R));
+    step_in(&mut rec, R as usize / B);
+    let s = rec.stop().unwrap();
+    assert_eq!(s.takes[0].pre_roll_samples, u64::from(2 * R));
+    let v = joined(folder.root(), &s, 1);
+    assert!((v[0] - 0.3).abs() < 1e-4, "the take starts on the signal");
+    // A new recorder (another device) starts waiting again.
+    drop(rec);
+    let mut rec = open(&device(
+        2,
+        R,
+        FakeSignal::Clips(Arc::new(vec![vec![0.0; R as usize]])),
+    ));
+    pre_roll(&rec, Some(10.0), &sh).unwrap();
+    step_in(&mut rec, 3 * R as usize / B);
+    assert!(rec.pre_roll_waiting());
+    assert_eq!(rec.input().stats().dropouts(), 0);
 }
 
 #[test]

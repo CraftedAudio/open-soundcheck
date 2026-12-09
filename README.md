@@ -44,7 +44,7 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Splice** starts the next take without a gap: the split is at one exact sample on every track while recording carries on. Use it between songs, or set auto-splice every N minutes or GB.
 - **Built not to lose audio.** File headers are rewritten every 5 seconds and the session is saved every 10 seconds. After a crash, the app offers to recover the recording at the next start. It never opens an existing recording for writing, and never deletes or overwrites a file.
 - **Backup copy** to a second drive, written at the same time on its own thread. If that drive is slow, full or unplugged, only the backup stops. The main recording never notices.
-- **Pre-roll** keeps the last seconds of every input in memory, so a late press on Record still gets the downbeat. After Stop it fills up again for the next take.
+- **Pre-roll** (on by default, 30 s) keeps the last seconds of every input in memory, so a late press on Record still gets the downbeat. It waits for a signal, so an unplugged cable or the wrong device fills no memory, and changing the device clears it. After Stop it fills up again for the next take.
 - **Record-safe stop**: Stop needs a 1-second hold or a double-click, so a stray click can't end the show. Disk time left, the backup state and a dropout counter are always on screen.
 
 ### See every channel

@@ -17,7 +17,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -335,6 +335,8 @@ pub struct Recorder {
     print_missing: Arc<AtomicU64>,
     /// Pre-roll samples of the latest recording's first take (FR-35).
     last_pre_roll: u64,
+    /// The pre-roll is on but waiting for a signal (FR-35).
+    pre_waiting: Arc<AtomicBool>,
     /// The stereo mix's bus (FR-39).
     mix_bus: Option<MixBus>,
 }
@@ -370,6 +372,7 @@ impl Recorder {
         let backup_state = Arc::new(SharedState::default());
         let draining = Arc::new(Mutex::new(Vec::new()));
         let print_missing = Arc::new(AtomicU64::new(0));
+        let pre_waiting = Arc::new(AtomicBool::new(false));
         let writer = Writer::new(
             capture,
             usize::from(input.channels()),
@@ -382,6 +385,7 @@ impl Recorder {
                 backup_state: backup_state.clone(),
                 draining: draining.clone(),
                 print_missing: print_missing.clone(),
+                pre_waiting: pre_waiting.clone(),
             },
         );
         let thread = std::thread::Builder::new()
@@ -401,6 +405,7 @@ impl Recorder {
             draining,
             print_missing,
             last_pre_roll: 0,
+            pre_waiting,
             mix_bus,
         })
     }
@@ -536,6 +541,14 @@ impl Recorder {
     /// was pressed (FR-35): its pre-roll, 0 without one.
     pub fn last_pre_roll_samples(&self) -> u64 {
         self.last_pre_roll
+    }
+
+    /// Whether the pre-roll is on but still waiting for a signal (FR-35):
+    /// until a kept channel reaches -80 dBFS (see [`PRE_ROLL_SIGNAL`](crate::PRE_ROLL_SIGNAL)),
+    /// nothing is kept and no memory is taken. A new recorder (another
+    /// device) or new channels start waiting again.
+    pub fn pre_roll_waiting(&self) -> bool {
+        self.pre_waiting.load(Ordering::Relaxed)
     }
 
     /// Splices at the current device frame (FR-23): a new take starts on
@@ -1158,6 +1171,7 @@ struct WriterShared {
     backup_state: Arc<SharedState>,
     draining: Arc<Mutex<Vec<Draining>>>,
     print_missing: Arc<AtomicU64>,
+    pre_waiting: Arc<AtomicBool>,
 }
 
 struct Writer {
@@ -1195,6 +1209,8 @@ struct Writer {
     pre_pending: Option<Option<(Vec<usize>, usize)>>,
     /// Kept audio as full device frames, for writing.
     pre_out: Vec<f32>,
+    /// Shown by [`Recorder::pre_roll_waiting`].
+    pre_waiting: Arc<AtomicBool>,
 }
 
 impl Writer {
@@ -1212,6 +1228,7 @@ impl Writer {
             backup_state,
             draining,
             print_missing,
+            pre_waiting,
         } = shared;
         Writer {
             cap,
@@ -1239,6 +1256,7 @@ impl Writer {
             pre: None,
             pre_pending: None,
             pre_out: Vec::new(),
+            pre_waiting,
         }
     }
 
@@ -1758,6 +1776,13 @@ impl Writer {
                 }
             },
         }
+        self.show_pre_waiting();
+    }
+
+    /// Publishes whether the pre-roll waits for a signal.
+    fn show_pre_waiting(&self) {
+        let waiting = self.pre.as_ref().is_some_and(PreRollBuf::waiting);
+        self.pre_waiting.store(waiting, Ordering::Relaxed);
     }
 
     /// One step with the pre-roll memory (FR-35): while recording, writes
@@ -1846,6 +1871,7 @@ impl Writer {
                 p.trim();
             }
         }
+        self.show_pre_waiting();
         progressed
     }
 

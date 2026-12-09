@@ -79,7 +79,7 @@ pub use output::OutputConfig;
 pub use peaks::{load_media_peaks, load_peaks, PeakLoader, PeakResult};
 pub use player::{Player, PlayerEvent, PlayerOptions, Route, DEFAULT_PLAYBACK_RING_SECONDS};
 pub use playout::PlayLane;
-pub use preroll::{pre_roll_plan, PreRollInfo, PRE_ROLL_MAX_BYTES};
+pub use preroll::{pre_roll_plan, PreRollInfo, PRE_ROLL_MAX_BYTES, PRE_ROLL_SIGNAL};
 pub use recorder::{
     AutoSplice, FreeSpaceFn, MarkerEdit, Recorder, RecorderEvent, RecorderOptions, StopReason,
     DEFAULT_RING_SECONDS,

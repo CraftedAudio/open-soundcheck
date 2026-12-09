@@ -110,6 +110,8 @@ fn step(ctl: &mut Controller, blocks: usize) -> Vec<f32> {
 fn setup(dir: &Path) -> (Controller, u32) {
     let mut ctl = Controller::with_device(Settings::default(), fake()).unwrap();
     ctl.new_show(4).unwrap();
+    // Positions here count from Record: no pre-roll (FR-35).
+    ctl.set_pre_roll(None);
     ctl.arm_all();
     let p = ctl.show().tracks()[2].id;
     ctl.set_track_mode(p, TrackMode::Play).unwrap();

@@ -470,6 +470,8 @@ def content():
         "play tracks' trims as send levels and its polarity in the mix.",
         "<b>Export for DAW</b> includes the mix: volume, pan, mute and polarity, and in "
         "Reaper the section mixes as envelopes (chapter 14).",
+        "<b>Pre-roll</b> is on in new shows, 30 seconds. It keeps nothing until an "
+        "input has a signal, and changing the device clears it (chapter 6).",
         "Files saved by 0.6 are still format version 2, and version 0.5 opens them "
         "(without the mix and section mixes, which it ignores).",
     ])
@@ -753,8 +755,16 @@ def content():
                "(armed or not, so arming just before Record still works) are kept in "
                "memory; Record then starts the take that much earlier."))
     s += bullets([
-        "Click <b>Pre-roll</b> next to Record to switch it on (10 seconds) or off; "
-        "right-click it to set the length, 1 to 60 seconds. It is saved in the show.",
+        "A new show has pre-roll on, 30 seconds. Click <b>Pre-roll</b> next to Record "
+        "to switch it off or on (30 seconds); right-click it to set the length, 1 to 60 "
+        "seconds. It is saved in the show. Shows made before version 0.6 keep their "
+        "setting (off unless you switched it on).",
+        "Nothing is kept until an input has a signal. If the cable is not plugged in "
+        "yet, or the wrong device is selected, the button says <b>no signal</b> and no "
+        "memory is used, so the take never starts with half a minute of silence. The "
+        "first sound on any record track starts the pre-roll.",
+        "Choosing another device (or sample rate or buffer size) clears the pre-roll: "
+        "audio from the wrong device never ends up in a take.",
         "If the device has been running for less time than that, the take starts at "
         "the oldest audio kept.",
         "After <b>Stop</b> it fills again at once, so in rehearsal you can stop during "
@@ -766,8 +776,8 @@ def content():
         "The backup copy, auto-markers (a song start inside the pre-roll is found) and "
         "printed play tracks include it. Play tracks still start when Record is "
         "pressed, so a printed track is silent in the pre-roll.",
-        "Memory: 4 bytes per sample, e.g. 64 tracks for 10 seconds at 48 kHz use about "
-        "123 MB (shown when you hover over the button). A setting that would need more "
+        "Memory: 4 bytes per sample, e.g. 64 tracks for 30 seconds at 48 kHz use about "
+        "369 MB (shown when you hover over the button). A setting that would need more "
         "than 1 GiB is shortened to fit, with a notice.",
         "Record from the phone or OSC is pre-rolled the same way.",
     ])
@@ -1608,8 +1618,9 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "copy into <i>FOLDER/&lt;recording folder name&gt;</i>; the status line shows its "
         "state, and after stop it waits for the backup to finish. <i>--pre-roll S</i> "
         "(or a pre-roll saved in the show) listens first: press Enter to record, and the "
-        "take starts up to S seconds earlier; <i>--pre-roll 0</i> switches the show's "
-        "pre-roll off. <i>--midi-in PORT</i> places markers from program changes, with "
+        "take starts up to S seconds earlier (from the first sound if the inputs were "
+        "silent until then); <i>--pre-roll 0</i> switches the show's pre-roll off, e.g. "
+        "for a new show, which has 30 seconds. <i>--midi-in PORT</i> places markers from program changes, with "
         "<i>--midi-channel N</i> and <i>--midi-action</i> marker, song-start or go. "
         "Running it again on the same folder adds takes.",
         "<b>play</b>: Enter or <i>p</i> play/pause, <i>0</i> start, <i>n</i>/<i>b</i> "

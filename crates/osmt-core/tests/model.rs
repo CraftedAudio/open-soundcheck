@@ -1305,13 +1305,24 @@ fn marker_tempos_round_trip_are_repaired_and_start_sections() {
 
 #[test]
 fn pre_roll_is_optional_clamped_and_round_trips() {
-    // FR-35: off by default and not written; 1 to 60 s when on.
+    // FR-35: a new show pre-rolls 30 s; omitted (an older show) or off
+    // means off and is not written; 1 to 60 s when on.
     let mut show = ShowConfig::new("T", 4).unwrap();
-    assert_eq!(show.pre_roll_s, None);
+    assert_eq!(show.pre_roll_s, Some(30.0));
+    assert_eq!(DEFAULT_PRE_ROLL_S, 30.0);
+    let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
+    assert_eq!(v["pre_roll_s"], json!(30.0));
+    let mut v = v;
+    v.as_object_mut().unwrap().remove("pre_roll_s");
+    assert_eq!(
+        ShowConfig::from_json(&v.to_string()).unwrap().pre_roll_s,
+        None
+    );
+    show.set_pre_roll(None);
     let v: Value = serde_json::from_str(&show.to_json().unwrap()).unwrap();
     assert!(v.get("pre_roll_s").is_none());
     show.set_pre_roll(Some(DEFAULT_PRE_ROLL_S));
-    assert_eq!(show.pre_roll_s, Some(10.0));
+    assert_eq!(show.pre_roll_s, Some(30.0));
     show.set_pre_roll(Some(0.2));
     assert_eq!(show.pre_roll_s, Some(MIN_PRE_ROLL_S));
     show.set_pre_roll(Some(500.0));

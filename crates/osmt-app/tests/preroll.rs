@@ -77,7 +77,9 @@ fn the_take_starts_before_record_and_positions_count_from_it() {
     ctl.set_armed(1, true).unwrap();
     ctl.set_armed(2, true).unwrap();
     ctl.new_folder(&dir.0.join("rec")).unwrap();
-    assert!(ctl.pre_roll().is_none(), "off by default");
+    // On by default in a new show: 30 s.
+    assert_eq!(ctl.show().pre_roll_s, Some(30.0));
+    assert_eq!(ctl.pre_roll().unwrap().frames, 30 * 48_000);
 
     // All four record tracks are kept, armed or not: 4 × 48000 × 4 bytes.
     ctl.set_pre_roll(Some(1.0));
@@ -161,4 +163,56 @@ fn no_available_record_track_keeps_nothing() {
     ctl.edit_show(|s| s.set_channel(2, 2).unwrap());
     ctl.tick(Instant::now());
     assert_eq!(ctl.pre_roll().unwrap().bytes, 480_000 * 4);
+}
+
+#[test]
+fn silence_is_not_kept() {
+    // FR-35: no signal on any input (no cable, wrong device): nothing is
+    // kept, so Record starts at the press.
+    let dir = TestDir::new("silence");
+    let silent = Device::fake(FakeConfig {
+        channels: 8,
+        buffer_frames: B as u32,
+        signal: FakeSignal::Silence,
+        speed: FakeSpeed::Manual,
+        ..FakeConfig::default()
+    });
+    let mut ctl = Controller::with_device(Settings::default(), silent).unwrap();
+    ctl.new_show(4).unwrap();
+    ctl.arm_all();
+    ctl.new_folder(&dir.0.join("rec")).unwrap();
+    assert!(ctl.pre_roll().is_some(), "on in a new show");
+    step(&mut ctl, 200);
+    assert!(ctl.pre_roll_waiting());
+    ctl.record().unwrap();
+    assert_eq!(ctl.position(), 0, "no silence pre-rolled");
+    step(&mut ctl, 5);
+    ctl.stop_recording().unwrap();
+    assert_eq!(
+        read_session(&dir.0.join("rec")).takes[0].pre_roll_samples,
+        0
+    );
+}
+
+#[test]
+fn reopening_the_input_flushes_the_pre_roll() {
+    // FR-35: another device (or rate, or buffer) opens a new input; audio
+    // kept from the old one is never pre-rolled into the next take.
+    let dir = TestDir::new("flush");
+    let mut ctl = Controller::with_device(Settings::default(), fake()).unwrap();
+    ctl.new_show(4).unwrap();
+    ctl.arm_all();
+    ctl.new_folder(&dir.0.join("rec")).unwrap();
+    step(&mut ctl, 200);
+    assert!(!ctl.pre_roll_waiting());
+    ctl.reopen_input().unwrap();
+    step(&mut ctl, 20);
+    ctl.record().unwrap();
+    assert_eq!(ctl.position(), 20 * B, "only audio from the new input");
+    step(&mut ctl, 5);
+    ctl.stop_recording().unwrap();
+    assert_eq!(
+        read_session(&dir.0.join("rec")).takes[0].pre_roll_samples,
+        20 * B
+    );
 }

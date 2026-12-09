@@ -22,7 +22,7 @@ cargo run -p osmt-cli -- record --show examples/demo.osmt --out ./Recordings/tes
 cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/2026-12-05 --device "Dante" --auto-splice-min 10
 ```
 
-While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes.
+While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes. With pre-roll (`--pre-roll <s>`, or `pre_roll_s` in the show; new shows have 30 s), it listens first and Enter starts recording with the audio from up to that long before, starting at the first sample with a signal if the inputs were silent until then (FR-35). `--pre-roll 0` switches it off.
 
 Play a recording folder back to the outputs (virtual soundcheck):
 

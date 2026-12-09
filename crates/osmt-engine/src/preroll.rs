@@ -12,6 +12,11 @@ pub const PRE_ROLL_MAX_BYTES: u64 = 1 << 30;
 /// Bytes per kept sample (`f32`).
 const SAMPLE_BYTES: u64 = 4;
 
+/// Signal level that opens the pre-roll (FR-35): a sample on a kept channel
+/// at or above -80 dBFS. Until one arrives (no cable, the wrong device,
+/// digital silence) nothing is kept and no memory is taken.
+pub const PRE_ROLL_SIGNAL: f32 = 1.0e-4;
+
 /// What a pre-roll setting comes to on a device (FR-35).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreRollInfo {
@@ -57,22 +62,39 @@ pub(crate) struct PreRollBuf {
     /// Most frames held at once: `max_frames` plus room for one chunk.
     cap_frames: usize,
     buf: VecDeque<f32>,
-    /// Device frame of the first kept frame.
+    /// Device frame of the first kept frame (of the next frame when empty
+    /// and waiting for a signal).
     front: u64,
+    /// Waiting for a signal: input is dropped until a kept channel reaches
+    /// [`PRE_ROLL_SIGNAL`], and the memory is not taken yet.
+    waiting: bool,
 }
 
 impl PreRollBuf {
-    /// An empty buffer keeping `cols` for `max_frames` frames; the memory
-    /// for `max_frames + chunk` frames is taken now, so it never grows.
+    /// An empty buffer keeping `cols` for `max_frames` frames, waiting for
+    /// a signal. The memory for `max_frames + chunk` frames is taken when
+    /// the signal arrives, so it never grows after that.
     pub(crate) fn new(cols: Vec<usize>, max_frames: usize, chunk: usize) -> Self {
-        let cap_frames = max_frames + chunk;
-        let buf = VecDeque::with_capacity(cap_frames * cols.len());
         PreRollBuf {
             cols,
             max_frames,
-            cap_frames,
-            buf,
+            cap_frames: max_frames + chunk,
+            buf: VecDeque::new(),
             front: 0,
+            waiting: true,
+        }
+    }
+
+    /// Whether it is still waiting for a signal (nothing kept yet).
+    pub(crate) fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// Takes the memory for the whole length.
+    fn reserve(&mut self) {
+        let want = self.cap_frames * self.cols.len();
+        if self.buf.capacity() < want {
+            self.buf.reserve_exact(want - self.buf.len());
         }
     }
 
@@ -91,9 +113,8 @@ impl PreRollBuf {
         self.max_frames = max_frames;
         self.cap_frames = max_frames + chunk;
         self.trim();
-        let want = self.cap_frames * self.cols.len();
-        if self.buf.capacity() < want {
-            self.buf.reserve_exact(want - self.buf.len());
+        if !self.waiting {
+            self.reserve();
         }
     }
 
@@ -114,16 +135,37 @@ impl PreRollBuf {
 
     /// Adds `n` frames of `channels` interleaved samples, which are device
     /// frames `at..at + n` (right after the frames held, or anywhere when
-    /// empty).
+    /// empty). While waiting for a signal, the frames before the first one
+    /// with a signal on a kept channel are dropped.
     pub(crate) fn push(&mut self, at: u64, input: &[f32], channels: usize, n: usize) {
-        self.start_at(at);
-        for frame in input.chunks_exact(channels).take(n) {
+        let frames = input.chunks_exact(channels).take(n);
+        let mut skip = 0;
+        if self.waiting {
+            let cols = &self.cols;
+            let first = frames
+                .clone()
+                .position(|f| cols.iter().any(|&c| f[c].abs() >= PRE_ROLL_SIGNAL));
+            let Some(first) = first else {
+                self.front = at + n as u64;
+                return;
+            };
+            self.waiting = false;
+            self.reserve();
+            skip = first;
+        }
+        self.start_at(at + skip as u64);
+        for frame in frames.skip(skip) {
             self.buf.extend(self.cols.iter().map(|&c| frame[c]));
         }
     }
 
-    /// Adds `n` frames of silence (a dropout) at device frame `at`.
+    /// Adds `n` frames of silence (a dropout) at device frame `at`; dropped
+    /// while waiting for a signal.
     pub(crate) fn push_silence(&mut self, at: u64, n: usize) {
+        if self.waiting {
+            self.front = at + n as u64;
+            return;
+        }
         self.start_at(at);
         self.buf
             .extend(std::iter::repeat_n(0.0, n * self.cols.len()));
@@ -217,5 +259,26 @@ mod tests {
         assert_eq!((b.front(), b.frames()), (100, 1));
         b.drop_before(1000);
         assert_eq!(b.frames(), 0);
+    }
+
+    #[test]
+    fn keeps_nothing_until_a_signal_arrives() {
+        let mut b = PreRollBuf::new(vec![1], 4, 2);
+        assert!(b.waiting());
+        assert_eq!(b.buf.capacity(), 0, "no memory while waiting");
+        // Signal only on channel 0, which is not kept: still waiting.
+        b.push(0, &[0.5, 0.0, 0.5, 0.0], 2, 2);
+        b.push_silence(2, 3);
+        b.push(5, &[0.0, PRE_ROLL_SIGNAL / 2.0], 2, 1);
+        assert!(b.waiting());
+        assert_eq!((b.front(), b.frames()), (6, 0));
+        // The first frame with a signal on channel 1 is frame 7.
+        b.push(6, &[0.0, 0.0, 0.0, -PRE_ROLL_SIGNAL, 0.0, 0.0], 2, 3);
+        assert!(!b.waiting());
+        assert!(b.buf.capacity() >= 6);
+        assert_eq!((b.front(), b.frames()), (7, 2));
+        // Open stays open: silence is kept now.
+        b.push_silence(9, 1);
+        assert_eq!(b.frames(), 3);
     }
 }

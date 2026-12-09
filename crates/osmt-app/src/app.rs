@@ -878,7 +878,11 @@ impl OsmtApp {
     fn pre_roll_toggle(&mut self, ui: &mut Ui, recording: bool) {
         let setting = self.ctl.show().pre_roll_s;
         let info = self.ctl.pre_roll();
+        let waiting = self.ctl.pre_roll_waiting();
         let label = match (setting, info) {
+            (Some(_), Some(i)) if waiting => {
+                format!("Pre-roll {} · no signal", seconds_text(i.seconds))
+            }
             (Some(_), Some(i)) => format!("Pre-roll {}", seconds_text(i.seconds)),
             (Some(s), None) => format!("Pre-roll {}", seconds_text(s)),
             (None, _) => "Pre-roll off".to_owned(),
@@ -887,16 +891,24 @@ impl OsmtApp {
             "Pre-roll (FR-35): Record keeps the audio from before the press, e.g. when it is pressed after the downbeat.",
         );
         match (setting, info) {
-            (Some(_), Some(i)) => hover.push_str(&format!(
-                "
+            (Some(_), Some(i)) => {
+                hover.push_str(&format!(
+                    "
 Uses {:.0} MB of memory{}.",
-                i.bytes as f64 / 1e6,
-                if i.shortened {
-                    ", shortened to stay under 1 GiB"
-                } else {
-                    ""
+                    i.bytes as f64 / 1e6,
+                    if i.shortened {
+                        ", shortened to stay under 1 GiB"
+                    } else {
+                        ""
+                    }
+                ));
+                if waiting {
+                    hover.push_str(
+                        "
+Waiting for a signal: no input has any yet (cable not plugged in, or the wrong device?). Nothing is kept and no memory is used until one does.",
+                    );
                 }
-            )),
+            }
             (Some(_), None) => hover.push_str(
                 "
 No available record track: nothing is kept.",
