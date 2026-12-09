@@ -55,6 +55,17 @@ cargo run -p osmt-cli -- export --folder ./Recordings/2026-12-05 --daw dawprojec
 
 A DAW project includes the mix (FR-38): each track's level, pan, mute and polarity from the base mix. In Reaper, with **Section mixes** on in the show (FR-40), a level, pan or mute that changes between sections becomes an envelope stepping at each marker that has a section mix; DAWproject gets the base mix only. Play tracks' send levels are never written. `--no-mix` leaves the mix out.
 
+Bounce the stereo mix (FR-42) into `Exports/Mix <date time>/`:
+
+```sh
+cargo run -p osmt-cli -- bounce --folder ./Recordings/2026-12-05                                  # whole recording, WAV, -16 LUFS
+cargo run -p osmt-cli -- bounce --folder ./Recordings/2026-12-05 --songs --format flac            # one file per song
+cargo run -p osmt-cli -- bounce --folder ./Recordings/2026-12-05 --sections --lufs -14
+cargo run -p osmt-cli -- bounce --folder ./Recordings/2026-12-05 --range 12:30-17:05 --no-normalize --click
+```
+
+A bounce is the stereo mix as playback would play it (base mix, master level and, with **Section mixes** on, the section mixes), rendered from the files faster than real time; no audio device is needed. Lane mute and solo are ignored. `--songs` makes one file per song, from its start marker to its end marker (else to the next song), named after the song and numbered in setlist order; `--sections` one per marker-to-marker section. Files are 24-bit WAV (with a BWF time reference and INFO tags) or FLAC (with Vorbis comments). With normalizing on (default `--lufs -16`, from -23 to -9), each file is set to its loudness target and a true-peak limiter keeps it at or under -1 dBTP; `--no-normalize` uses the master level and the stereo mix's safety limiter. `--click` includes the click where its play track was printed. Files are written as `.part` and renamed when complete; nothing is overwritten and sources are never changed. Refused while the folder is being recorded (or needs recovery after a crash).
+
 Grab the console's mix (FR-41; read-only, X32/M32, Wing or Yamaha):
 
 ```sh

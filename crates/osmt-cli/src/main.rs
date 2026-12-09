@@ -24,6 +24,7 @@
 //! - `osmt-cli midi-inputs`: list MIDI input ports; `record --midi-in`
 //!   places markers from program changes (FR-36). MIDI is only read.
 
+mod bounce;
 mod console;
 mod export;
 mod media;
@@ -227,6 +228,40 @@ enum Command {
         #[arg(long, requires = "daw")]
         no_mix: bool,
     },
+    /// Bounce the stereo mix (FR-42) to Exports/Mix <date time>/ in the
+    /// recording folder: the whole recording by default, a range, each song
+    /// or each section; normalized to -16 LUFS (true peak at most -1 dBTP)
+    /// unless --no-normalize. Lane mute and solo are ignored.
+    #[command(group(clap::ArgGroup::new("what").args(["songs", "sections", "range"])))]
+    Bounce {
+        /// Recording folder (contains session.json).
+        #[arg(long)]
+        folder: PathBuf,
+        /// One file per song, from its start marker to its end marker (else
+        /// the next song), numbered in setlist order.
+        #[arg(long)]
+        songs: bool,
+        /// One file per marker-to-marker section.
+        #[arg(long)]
+        sections: bool,
+        /// A time range on the session timeline, e.g. 1:00-2:30.
+        #[arg(long)]
+        range: Option<String>,
+        /// File format: wav (24-bit) or flac (24-bit).
+        #[arg(long, default_value = "wav", value_parser = bounce::parse_format)]
+        format: osmt_core::BounceFormat,
+        /// Loudness target in LUFS, -23 to -9.
+        #[arg(long, allow_hyphen_values = true, value_parser = bounce::parse_lufs)]
+        lufs: Option<f64>,
+        /// No loudness normalization: the master level and the stereo mix's
+        /// safety limiter instead.
+        #[arg(long, conflicts_with = "lufs")]
+        no_normalize: bool,
+        /// Include the click: its play track's printed file, where it was
+        /// printed.
+        #[arg(long)]
+        click: bool,
+    },
     /// Read input channel names and colors from a console (read-only: only
     /// queries are sent).
     ConsoleNames {
@@ -426,6 +461,25 @@ fn main() -> Result<()> {
             name,
             daw,
             no_mix,
+        }),
+        Command::Bounce {
+            folder,
+            songs,
+            sections,
+            range,
+            format,
+            lufs,
+            no_normalize,
+            click,
+        } => bounce::run(bounce::BounceArgs {
+            folder,
+            songs,
+            sections,
+            range,
+            format,
+            lufs,
+            no_normalize,
+            click,
         }),
         Command::ConsoleNames {
             kind,
@@ -668,6 +722,48 @@ mod tests {
             cli.command,
             Command::Meter { seconds: Some(s), .. } if s == 1.5
         ));
+    }
+
+    #[test]
+    fn bounce_takes_one_range_kind_and_a_valid_target() {
+        let ok = |a: &[&str]| Cli::try_parse_from(a).is_ok();
+        assert!(ok(&["osmt-cli", "bounce", "--folder", "x"]));
+        assert!(ok(&[
+            "osmt-cli", "bounce", "--folder", "x", "--songs", "--format", "flac", "--lufs", "-14",
+            "--click"
+        ]));
+        assert!(ok(&[
+            "osmt-cli",
+            "bounce",
+            "--folder",
+            "x",
+            "--range",
+            "1:00-2:00",
+            "--no-normalize"
+        ]));
+        assert!(!ok(&[
+            "osmt-cli",
+            "bounce",
+            "--folder",
+            "x",
+            "--songs",
+            "--sections"
+        ]));
+        assert!(!ok(&[
+            "osmt-cli", "bounce", "--folder", "x", "--lufs", "-30"
+        ]));
+        assert!(!ok(&[
+            "osmt-cli",
+            "bounce",
+            "--folder",
+            "x",
+            "--lufs",
+            "-14",
+            "--no-normalize"
+        ]));
+        assert!(!ok(&[
+            "osmt-cli", "bounce", "--folder", "x", "--format", "mp4"
+        ]));
     }
 
     #[test]
