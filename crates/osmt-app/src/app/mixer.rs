@@ -19,6 +19,9 @@ use crate::selection::Click;
 const STRIP_W: f32 = 74.0;
 /// Fader length range; the faders use the view's height.
 const FADER_H: std::ops::RangeInclusive<f32> = 160.0..=480.0;
+/// Fader cap size: console-like, tall enough to grab without looking.
+const CAP_W: f32 = 30.0;
+const CAP_H: f32 = 38.0;
 const MUTE_ON: Color32 = Color32::from_rgb(200, 140, 30);
 const SOLO_ON: Color32 = Color32::from_rgb(40, 150, 60);
 const INVERT_ON: Color32 = Color32::from_rgb(150, 70, 200);
@@ -518,9 +521,10 @@ fn fader(
 ) -> Option<FaderEdit> {
     let (rect, resp) =
         ui.allocate_exact_size(vec2(STRIP_W - 10.0, height), Sense::click_and_drag());
+    // Half a cap of room at each end, so the cap is whole at +10 dB and off.
     let track = Rect::from_center_size(
         pos2(rect.min.x + 22.0, rect.center().y),
-        vec2(4.0, rect.height() - 16.0),
+        vec2(4.0, rect.height() - CAP_H - 2.0),
     );
     // One 8-point meter, or several side by side in the same width plus
     // 6 points (the master's L and R).
@@ -578,27 +582,61 @@ fn fader(
         }
     }
 
-    // Cap.
+    // Cap: a console-style fader knob with ridges and a centre line that
+    // marks the level.
     let cap = Rect::from_center_size(
         pos2(track.center().x, y_of(db_to_fader(db))),
-        vec2(26.0, 12.0),
+        vec2(CAP_W, CAP_H),
     );
-    let cap_color = if resp.hovered() || resp.dragged() {
-        v.widgets.hovered.bg_fill
-    } else {
-        v.widgets.inactive.bg_fill
-    };
-    p.rect_filled(cap, CornerRadius::same(2), cap_color);
-    p.hline(
-        cap.x_range(),
-        cap.center().y,
-        Stroke::new(1.5, v.strong_text_color()),
-    );
+    draw_cap(&p, cap, resp.hovered() || resp.dragged());
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
     }
     resp.on_hover_text(format!("{} · {hover}", level_text(db)));
     edit
+}
+
+/// Draws a fader cap: a shadow, a body lit from above, ridges for grip
+/// and a white centre line at the level.
+fn draw_cap(p: &egui::Painter, cap: Rect, hot: bool) {
+    let r = CornerRadius::same(3);
+    p.rect_filled(
+        cap.translate(vec2(0.0, 2.0)),
+        r,
+        Color32::from_black_alpha(120),
+    );
+    let (body, top, ridge) = if hot {
+        (
+            Color32::from_gray(92),
+            Color32::from_gray(118),
+            Color32::from_gray(60),
+        )
+    } else {
+        (
+            Color32::from_gray(70),
+            Color32::from_gray(96),
+            Color32::from_gray(44),
+        )
+    };
+    p.rect_filled(cap, r, body);
+    // Light on the upper half, as on a real cap.
+    let upper = Rect::from_min_max(cap.min, pos2(cap.max.x, cap.center().y));
+    p.rect_filled(upper.shrink2(vec2(1.0, 1.0)), r, top);
+    p.rect_stroke(
+        cap,
+        r,
+        Stroke::new(1.0, Color32::from_gray(30)),
+        egui::StrokeKind::Inside,
+    );
+    let x = (cap.min.x + 4.0)..=(cap.max.x - 4.0);
+    for k in [-13.0, -9.0, -5.0, 5.0, 9.0, 13.0] {
+        p.hline(x.clone(), cap.center().y + k, Stroke::new(1.0, ridge));
+    }
+    p.hline(
+        (cap.min.x + 1.0)..=(cap.max.x - 1.0),
+        cap.center().y,
+        Stroke::new(2.0, Color32::WHITE),
+    );
 }
 
 #[cfg(test)]
