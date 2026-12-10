@@ -54,6 +54,54 @@ impl TrackMode {
     }
 }
 
+/// Which console channel strip a track's fader, name and color come from
+/// (`console_channel` in the show config, v0.7.1). Without one a track
+/// takes console channel N for its channel N. Needed when the recorder's
+/// channels do not follow the console's strips, e.g. a Behringer Wing
+/// whose USB outputs are routed separately from its channel strips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConsoleRoute {
+    /// This console channel strip (1-based).
+    Channel(u32),
+    /// On no console channel strip (e.g. an input sent straight to the
+    /// recorder): names, colors and the mix grab leave the track alone.
+    None,
+}
+
+impl ConsoleRoute {
+    /// The JSON text for [`ConsoleRoute::None`].
+    pub const NONE_TEXT: &'static str = "none";
+}
+
+impl Serialize for ConsoleRoute {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            ConsoleRoute::Channel(n) => s.serialize_u32(*n),
+            ConsoleRoute::None => s.serialize_str(Self::NONE_TEXT),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ConsoleRoute {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Number(u32),
+            Text(String),
+        }
+        match Repr::deserialize(d)? {
+            Repr::Number(n) => Ok(ConsoleRoute::Channel(n)),
+            Repr::Text(t) if t.trim().eq_ignore_ascii_case(Self::NONE_TEXT) => {
+                Ok(ConsoleRoute::None)
+            }
+            Repr::Text(t) => Err(serde::de::Error::custom(format!(
+                "console_channel must be a number or \"none\", not \"{t}\""
+            ))),
+        }
+    }
+}
+
 /// One mono track (FR-03).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
@@ -101,6 +149,15 @@ pub struct Track {
     /// The track's base mix (FR-38, v0.6), used only for the stereo mix.
     #[serde(default, skip_serializing_if = "TrackMix::is_default")]
     pub mix: TrackMix,
+    /// The console channel strip this track's name, color and mix come
+    /// from (v0.7.1); `None`: the strip with the track's channel number.
+    /// Set with [`ShowConfig::set_console_route`].
+    #[serde(
+        rename = "console_channel",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub console: Option<ConsoleRoute>,
 }
 
 // Levels are kept finite by the `ShowConfig` setters and `validate`.
@@ -129,6 +186,17 @@ impl Track {
         }
     }
 
+    /// The console channel strip this track takes its name, color and mix
+    /// from: its own channel number unless set otherwise; `None` if it is
+    /// on no strip.
+    pub fn console_channel(&self) -> Option<u32> {
+        match self.console {
+            None => Some(self.channel),
+            Some(ConsoleRoute::Channel(n)) => Some(n),
+            Some(ConsoleRoute::None) => None,
+        }
+    }
+
     /// Repairs and migrates a loaded track (v0.5 → v0.6, FR-34): a record
     /// track's trim is dropped, the old polarity becomes the mix polarity,
     /// and levels are clamped.
@@ -142,6 +210,9 @@ impl Track {
             0.0
         };
         self.mix.repair();
+        if self.console == Some(ConsoleRoute::Channel(0)) {
+            self.console = None;
+        }
     }
 }
 
@@ -360,6 +431,25 @@ impl ShowConfig {
             });
         }
         self.track_mut(id)?.channel = channel;
+        Ok(())
+    }
+
+    /// Sets which console channel strip a track's name, color and mix come
+    /// from (v0.7.1): `None` for the strip with its channel number,
+    /// [`ConsoleRoute::None`] for no strip. Strip numbers start at 1; one
+    /// equal to the track's channel is stored as `None`.
+    pub fn set_console_route(&mut self, id: u32, route: Option<ConsoleRoute>) -> Result<()> {
+        if route == Some(ConsoleRoute::Channel(0)) {
+            return Err(CoreError::InvalidChannel {
+                track_id: id,
+                channel: 0,
+            });
+        }
+        let t = self.track_mut(id)?;
+        t.console = match route {
+            Some(ConsoleRoute::Channel(n)) if n == t.channel => None,
+            r => r,
+        };
         Ok(())
     }
 
@@ -947,6 +1037,7 @@ impl ShowConfig {
                 send_db: 0.0,
                 legacy_invert: false,
                 mix: TrackMix::default(),
+                console: None,
             });
         }
     }

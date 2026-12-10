@@ -1652,3 +1652,45 @@ fn v06_sessions_with_section_mixes_load_in_v05() {
     assert_eq!(old.markers.len(), 1);
     assert_eq!(old.show.setlist.unwrap().songs.len(), 1);
 }
+
+#[test]
+fn console_channel_round_trips_and_defaults_to_the_track_channel() {
+    let mut show = ShowConfig::new("Wing", 4).unwrap();
+    let ids: Vec<u32> = show.tracks().iter().map(|t| t.id).collect();
+    show.set_console_route(ids[0], Some(ConsoleRoute::Channel(12)))
+        .unwrap();
+    show.set_console_route(ids[1], Some(ConsoleRoute::None))
+        .unwrap();
+    // A strip equal to the track's channel is the default.
+    show.set_console_route(ids[2], Some(ConsoleRoute::Channel(3)))
+        .unwrap();
+    assert!(show
+        .set_console_route(ids[3], Some(ConsoleRoute::Channel(0)))
+        .is_err());
+    let routes: Vec<Option<u32>> = show.tracks().iter().map(|t| t.console_channel()).collect();
+    assert_eq!(routes, vec![Some(12), None, Some(3), Some(4)]);
+    assert_eq!(show.tracks()[2].console, None);
+
+    let out = show.to_json().unwrap();
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["tracks"][0]["console_channel"], json!(12));
+    assert_eq!(v["tracks"][1]["console_channel"], json!("none"));
+    assert!(v["tracks"][2].get("console_channel").is_none(), "optional");
+    assert_eq!(ShowConfig::from_json(&out).unwrap(), show);
+
+    // Changing the channel moves a default route along, not a set one.
+    show.set_channel(ids[2], 9).unwrap();
+    show.set_channel(ids[0], 9).unwrap();
+    assert_eq!(show.tracks()[2].console_channel(), Some(9));
+    assert_eq!(show.tracks()[0].console_channel(), Some(12));
+
+    // Hand-edited files: "None" in any case, 0 dropped, other text refused.
+    let mut v: Value = serde_json::from_str(&out).unwrap();
+    v["tracks"][1]["console_channel"] = json!("None");
+    v["tracks"][2]["console_channel"] = json!(0);
+    let back = ShowConfig::from_json(&v.to_string()).unwrap();
+    assert_eq!(back.tracks()[1].console, Some(ConsoleRoute::None));
+    assert_eq!(back.tracks()[2].console, None);
+    v["tracks"][2]["console_channel"] = json!("strip 3");
+    assert!(ShowConfig::from_json(&v.to_string()).is_err());
+}

@@ -65,9 +65,10 @@ pub use session::{
 };
 pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{
-    clean_pre_roll, default_track_name, normalize_color, preset_color, SampleFormat, ShowConfig,
-    Track, TrackMode, DEFAULT_PRE_ROLL_S, DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS, MAX_PRE_ROLL_S,
-    MAX_TRACKS, MIN_PRE_ROLL_S, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT, SHOW_VERSION,
+    clean_pre_roll, default_track_name, normalize_color, preset_color, ConsoleRoute, SampleFormat,
+    ShowConfig, Track, TrackMode, DEFAULT_PRE_ROLL_S, DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS,
+    MAX_PRE_ROLL_S, MAX_TRACKS, MIN_PRE_ROLL_S, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES,
+    SHOW_FORMAT, SHOW_VERSION,
 };
 pub use stats::{FileStats, LevelStats};
 
