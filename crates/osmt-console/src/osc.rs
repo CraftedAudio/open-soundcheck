@@ -111,6 +111,27 @@ pub enum WingQuery {
     Mute(u32),
     /// `/ch/N/pan` for channel 1–40 (mix grab, FR-41).
     Pan(u32),
+    /// `/io/out/USB/N/grp` for USB output 1–48: its source group (routing
+    /// read, v0.7.1).
+    UsbOutGroup(u32),
+    /// `/io/out/USB/N/in` for USB output 1–48: its source index.
+    UsbOutIndex(u32),
+    /// `/ch/N/in/conn/grp` for channel 1–40: main input group.
+    InputGroup(u32),
+    /// `/ch/N/in/conn/in` for channel 1–40: main input index.
+    InputIndex(u32),
+    /// `/ch/N/in/conn/altgrp` for channel 1–40: alt input group.
+    AltGroup(u32),
+    /// `/ch/N/in/conn/altin` for channel 1–40: alt input index.
+    AltIndex(u32),
+    /// `/ch/N/in/set/altsrc` for channel 1–40: 1 if the alt input is used.
+    AltSwitch(u32),
+    /// `/ch/N/in/set/$mode` for channel 1–40: `M`, `ST` or `M/S`.
+    InputMode(u32),
+    /// `/io/in/USR/K/user/grp` for User Signal or Patch 1–48: what it takes.
+    UserGroup(u32),
+    /// `/io/in/USR/K/user/in` for User Signal or Patch 1–48.
+    UserIndex(u32),
 }
 
 impl WingQuery {
@@ -125,6 +146,16 @@ impl WingQuery {
             WingQuery::Fader(n) => format!("/ch/{n}/fdr"),
             WingQuery::Mute(n) => format!("/ch/{n}/mute"),
             WingQuery::Pan(n) => format!("/ch/{n}/pan"),
+            WingQuery::UsbOutGroup(n) => format!("/io/out/USB/{n}/grp"),
+            WingQuery::UsbOutIndex(n) => format!("/io/out/USB/{n}/in"),
+            WingQuery::InputGroup(n) => format!("/ch/{n}/in/conn/grp"),
+            WingQuery::InputIndex(n) => format!("/ch/{n}/in/conn/in"),
+            WingQuery::AltGroup(n) => format!("/ch/{n}/in/conn/altgrp"),
+            WingQuery::AltIndex(n) => format!("/ch/{n}/in/conn/altin"),
+            WingQuery::AltSwitch(n) => format!("/ch/{n}/in/set/altsrc"),
+            WingQuery::InputMode(n) => format!("/ch/{n}/in/set/$mode"),
+            WingQuery::UserGroup(k) => format!("/io/in/USR/{k}/user/grp"),
+            WingQuery::UserIndex(k) => format!("/io/in/USR/{k}/user/in"),
         }
     }
 
@@ -142,15 +173,27 @@ impl WingQuery {
                 WingQuery::Fader(n),
                 WingQuery::Mute(n),
                 WingQuery::Pan(n),
+                WingQuery::InputGroup(n),
+                WingQuery::InputIndex(n),
+                WingQuery::AltGroup(n),
+                WingQuery::AltIndex(n),
+                WingQuery::AltSwitch(n),
+                WingQuery::InputMode(n),
             ]
         }));
+        for n in 1..=crate::wing_routing::WING_USB_OUTPUTS {
+            v.extend([WingQuery::UsbOutGroup(n), WingQuery::UsbOutIndex(n)]);
+        }
+        for k in 1..=crate::wing_routing::WING_USER_SIGNALS {
+            v.extend([WingQuery::UserGroup(k), WingQuery::UserIndex(k)]);
+        }
         v
     }
 }
 
 /// A UDP link to one console. Only [`OscLink::ask`] sends, and it only
 /// sends an address with no arguments.
-struct OscLink {
+pub(crate) struct OscLink {
     sock: UdpSocket,
     peer: SocketAddr,
     timeout: Duration,
@@ -192,7 +235,7 @@ pub(crate) fn messages(packet: OscPacket, out: &mut Vec<OscMessage>) {
 }
 
 impl OscLink {
-    fn open(peer: SocketAddr, timeout: Duration) -> Result<Self, ConsoleError> {
+    pub(crate) fn open(peer: SocketAddr, timeout: Duration) -> Result<Self, ConsoleError> {
         let sock = udp_to(peer)?;
         Ok(OscLink {
             sock,
@@ -210,7 +253,7 @@ impl OscLink {
 
     /// Sends the query `address` up to `tries` times, waiting for the reply
     /// each time.
-    fn ask_tries(
+    pub(crate) fn ask_tries(
         &mut self,
         address: &str,
         tries: usize,
@@ -255,7 +298,7 @@ impl OscLink {
         }
     }
 
-    fn no_reply(&self) -> ConsoleError {
+    pub(crate) fn no_reply(&self) -> ConsoleError {
         ConsoleError::NoReply(self.peer.to_string())
     }
 }
@@ -487,7 +530,12 @@ mod tests {
         assert_eq!(WingQuery::Mute(40).address(), "/ch/40/mute");
         assert_eq!(WingQuery::Pan(7).address(), "/ch/7/pan");
         assert_eq!(X32Query::all().len(), 262);
-        assert_eq!(WingQuery::all().len(), 203);
+        assert_eq!(WingQuery::all().len(), 203 + 40 * 6 + 48 * 2 + 48 * 2);
+        assert_eq!(WingQuery::UsbOutGroup(48).address(), "/io/out/USB/48/grp");
+        assert_eq!(WingQuery::InputIndex(1).address(), "/ch/1/in/conn/in");
+        assert_eq!(WingQuery::AltSwitch(2).address(), "/ch/2/in/set/altsrc");
+        assert_eq!(WingQuery::InputMode(3).address(), "/ch/3/in/set/$mode");
+        assert_eq!(WingQuery::UserGroup(25).address(), "/io/in/USR/25/user/grp");
     }
 
     #[test]

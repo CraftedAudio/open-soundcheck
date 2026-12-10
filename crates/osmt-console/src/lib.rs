@@ -16,6 +16,8 @@
 //! - [`read_console_mix`] and [`MixPlan`]: grabbing the fader levels,
 //!   mutes and pans of an X32/M32, Wing or Yamaha console for the mixer
 //!   (FR-41, v0.6), read-only.
+//! - [`read_wing_routing`] and [`RoutePlan`]: which Wing channel strip
+//!   feeds each USB output, for each track's console channel (v0.7.1).
 //!
 //! Console colors map to the nearest FR-25 preset ([`colors`]).
 //!
@@ -30,6 +32,7 @@ mod mix;
 mod osc;
 mod read;
 mod watch;
+mod wing_routing;
 mod yamaha;
 
 pub use allen_heath::{ah_channel_count, AhQuery, AVANTIS_CHANNELS, DLIVE_CHANNELS};
@@ -44,9 +47,13 @@ pub use mix::{
 pub use osc::{WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS, X32_SCENES};
 pub use read::{read_channels, read_console, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
 pub use watch::{scene_marker_name, SceneWatch, WatchEvent, WatchTiming};
+pub use wing_routing::{
+    read_wing_routing, RoutePlan, RouteRow, StripInput, UsbMatch, UsbStrip, WingRouting,
+    WingSource, WING_USB_OUTPUTS, WING_USER_SIGNALS,
+};
 pub use yamaha::{yamaha_channel_limit, SceneBook, SceneNumber, YamahaQuery, YAMAHA_MAX_CHANNELS};
 
-pub use osmt_core::{ConsoleKind, ConsoleSettings, MIDI_CHANNELS};
+pub use osmt_core::{ConsoleKind, ConsoleRoute, ConsoleSettings, MIDI_CHANNELS};
 
 /// One console input channel: its number, name and color.
 #[derive(Debug, Clone, PartialEq, Eq)]

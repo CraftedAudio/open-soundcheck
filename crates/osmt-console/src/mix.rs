@@ -192,6 +192,9 @@ pub struct MixRow {
     pub old: Option<TrackMix>,
     /// The target's mix after the grab (`None`: unchanged).
     pub new: Option<TrackMix>,
+    /// The console channel goes to several tracks, so each keeps its own
+    /// pan.
+    pub pan_kept: bool,
 }
 
 impl MixRow {
@@ -204,7 +207,8 @@ impl MixRow {
 /// What a mix grab will change (FR-41).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MixPlan {
-    /// One row per console channel, in the order read.
+    /// One row per console channel and track it goes to (one without a
+    /// track if none takes it), in the order read.
     pub rows: Vec<MixRow>,
     mapping: Mapping,
 }
@@ -213,8 +217,8 @@ impl MixPlan {
     /// Works out the grab of `read` into the tracks of `show`. `current`
     /// gives each track's mix in the target now (the base mix, the
     /// section's or the song's). Console channels map to tracks as in the
-    /// name import: [`Mapping::ByChannel`] (console channel N to the first
-    /// track on channel N) or [`Mapping::TrackOrder`] (the Nth channel read
+    /// name import: [`Mapping::ByChannel`] (console channel N to the tracks
+    /// that take it, see [`osmt_core::Track::console_channel`]) or [`Mapping::TrackOrder`] (the Nth channel read
     /// to track N; no channel number changes).
     pub fn new(
         show: &ShowConfig,
@@ -223,30 +227,40 @@ impl MixPlan {
         current: &dyn Fn(&Track) -> TrackMix,
     ) -> Self {
         let tracks = show.tracks();
-        let rows = read
-            .channels
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let pos = match mapping {
-                    Mapping::ByChannel => tracks.iter().position(|t| t.channel == c.channel),
-                    Mapping::TrackOrder => (i < tracks.len()).then_some(i),
-                };
-                let Some(pos) = pos else {
-                    return MixRow {
-                        channel: c.channel,
-                        console: c.mix,
-                        track_id: None,
-                        track_number: None,
-                        track_name: String::new(),
-                        play: false,
-                        old: None,
-                        new: None,
-                    };
-                };
+        let mut rows = Vec::new();
+        for (i, c) in read.channels.iter().enumerate() {
+            let targets: Vec<usize> = match mapping {
+                Mapping::ByChannel => crate::import::tracks_on(show, c.channel),
+                Mapping::TrackOrder => (i < tracks.len()).then_some(i).into_iter().collect(),
+            };
+            if targets.is_empty() {
+                rows.push(MixRow {
+                    channel: c.channel,
+                    console: c.mix,
+                    track_id: None,
+                    track_number: None,
+                    track_name: String::new(),
+                    play: false,
+                    old: None,
+                    new: None,
+                    pan_kept: false,
+                });
+                continue;
+            }
+            // A strip that feeds several tracks (a stereo strip, or one
+            // input recorded twice): each keeps its own pan.
+            let pan_kept = targets.len() > 1;
+            for pos in targets {
                 let t = &tracks[pos];
                 let old = current(t);
-                MixRow {
+                let new = c.mix.map(|f| {
+                    let mut m = f.mix(old);
+                    if pan_kept {
+                        m.pan = old.pan;
+                    }
+                    m
+                });
+                rows.push(MixRow {
                     channel: c.channel,
                     console: c.mix,
                     track_id: Some(t.id),
@@ -254,10 +268,11 @@ impl MixPlan {
                     track_name: t.name.clone(),
                     play: t.is_play(),
                     old: Some(old),
-                    new: c.mix.map(|f| f.mix(old)),
-                }
-            })
-            .collect();
+                    new,
+                    pan_kept,
+                });
+            }
+        }
         MixPlan { rows, mapping }
     }
 

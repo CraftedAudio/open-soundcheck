@@ -16,13 +16,31 @@ use crate::ConsoleChannel;
 /// Which track each console channel goes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mapping {
-    /// Console channel N → the track on channel N (the first one, in track
-    /// order, if several share it). Channel numbers do not change.
+    /// Console channel N → every track whose console channel is set to N
+    /// ([`osmt_core::ConsoleRoute`]), and the first track on channel N
+    /// without one. Channel numbers do not change.
     #[default]
     ByChannel,
     /// The Nth console channel in the list → track N, which also takes that
     /// channel number.
     TrackOrder,
+}
+
+/// Positions of the tracks that take console channel `channel`: those
+/// whose console channel is set to it, and the first track on that channel
+/// without one (several tracks on one channel record the same input).
+pub(crate) fn tracks_on(show: &ShowConfig, channel: u32) -> Vec<usize> {
+    let mut first_default = true;
+    show.tracks()
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| match t.console {
+            Some(_) => t.console_channel() == Some(channel),
+            None if t.channel == channel => std::mem::replace(&mut first_default, false),
+            None => false,
+        })
+        .map(|(p, _)| p)
+        .collect()
 }
 
 /// Import choices, set in the preview.
@@ -94,7 +112,8 @@ impl ImportRow {
 /// What an import will do to a show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportPlan {
-    /// One row per console channel, in the order given.
+    /// One row per console channel and track it goes to (one without a
+    /// track if none takes it), in the order given.
     pub rows: Vec<ImportRow>,
     /// Track count before the import.
     pub old_track_count: usize,
@@ -108,26 +127,38 @@ impl ImportPlan {
     /// changed).
     pub fn new(show: &ShowConfig, channels: &[ConsoleChannel], options: ImportOptions) -> Self {
         let old_track_count = show.track_count();
-        let mut targets: Vec<Option<usize>> = match options.mapping {
+        // (console channel index, target track position): one pair per
+        // track a channel goes to, or one without a track.
+        let mut targets: Vec<(usize, Option<usize>)> = match options.mapping {
             Mapping::ByChannel => channels
                 .iter()
-                .map(|c| show.tracks().iter().position(|t| t.channel == c.channel))
+                .enumerate()
+                .flat_map(|(i, c)| {
+                    let mut to: Vec<(usize, Option<usize>)> = tracks_on(show, c.channel)
+                        .into_iter()
+                        .map(|p| (i, Some(p)))
+                        .collect();
+                    if to.is_empty() {
+                        to.push((i, None));
+                    }
+                    to
+                })
                 .collect(),
             Mapping::TrackOrder => (0..channels.len())
-                .map(|i| (i < old_track_count).then_some(i))
+                .map(|i| (i, (i < old_track_count).then_some(i)))
                 .collect(),
         };
         let mut after = show.clone();
         if options.raise_track_count {
             // One new track for every console channel without a track; it
             // takes that console channel's number.
-            let missing = targets.iter().filter(|t| t.is_none()).count();
+            let missing = targets.iter().filter(|(_, t)| t.is_none()).count();
             let want = (old_track_count + missing).min(MAX_TRACKS);
             if want > old_track_count {
                 // `want` is within 1..=256, so this cannot fail.
                 let _ = after.set_track_count(want);
                 let mut next = old_track_count;
-                for t in targets.iter_mut().filter(|t| t.is_none()) {
+                for (_, t) in targets.iter_mut().filter(|(_, t)| t.is_none()) {
                     if next < want {
                         *t = Some(next);
                         next += 1;
@@ -136,11 +167,11 @@ impl ImportPlan {
             }
         }
         let tracks = after.tracks();
-        let rows = channels
+        let rows = targets
             .iter()
-            .zip(&targets)
-            .map(|(c, target)| {
-                let Some(pos) = *target else {
+            .map(|&(i, target)| {
+                let c = &channels[i];
+                let Some(pos) = target else {
                     return ImportRow {
                         console: c.clone(),
                         track_id: None,
