@@ -6,6 +6,8 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use serde::Serialize;
 
+use crate::clock::ClockStatus;
+
 /// What the transport is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -156,6 +158,8 @@ pub struct RemoteStatus {
     pub last_marker: Option<MarkerStatus>,
     /// The latest note for remotes, while it is recent (the app clears it).
     pub message: Option<RemoteMessage>,
+    /// The Big clock's lines (FR-47), also served alone to the Clock page.
+    pub clock: ClockStatus,
 }
 
 /// Shared [`RemoteStatus`]: cheap to clone, safe to use from any thread

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Open Soundcheck MT Clock page (FR-47): the Big clock on a phone held
+     sideways. Read-only: it has no buttons and sends no command. Opens with
+     the remote's PIN or the share code. Built into the program; loads
+     nothing from the internet. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="referrer" content="no-referrer">
+<title>Open Soundcheck MT Clock</title>
+<style>
+  :root {
+    --bg: #000; --tile: #2A2A30; --line: #3A3A42; --copper: #A06941;
+    --orange: #D98A50; --cream: #F5EFE6; --grey: #8A857E;
+    --rec: #E0453A; --play: #3FAE5A; --stop: #6A6A72; --amber: #F0A030;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--cream);
+    font: 16px/1.15 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%; }
+  .hidden { display: none !important; }
+  #clock { position: fixed; inset: 0; display: flex; flex-direction: column;
+    justify-content: center; gap: 1.2vh; padding: 2vh 3vw;
+    border: 1.6vmin solid var(--stop); }
+  #clock.recording { border-color: var(--rec); }
+  #clock.playing { border-color: var(--play); }
+  .line { display: flex; align-items: baseline; gap: 2vw; white-space: nowrap; overflow: hidden; }
+  .state { font-weight: 800; font-size: min(9vw, 13vh); color: var(--stop); min-width: 1em; }
+  .recording .state { color: var(--rec); }
+  .playing .state { color: var(--play); }
+  .main { font-variant-numeric: tabular-nums; font-weight: 700; font-size: min(15vw, 24vh); margin-left: auto; }
+  .tod { font-variant-numeric: tabular-nums; font-size: min(7vw, 10vh); color: var(--grey); justify-content: flex-end; }
+  .sub { font-size: min(6vw, 9vh); }
+  .sub .k { color: var(--grey); font-size: .6em; min-width: 3.2em; }
+  .sub .v { overflow: hidden; text-overflow: ellipsis; }
+  .sub .t { margin-left: auto; font-variant-numeric: tabular-nums; }
+  .over { color: var(--amber); }
+  .behind { color: var(--amber); }
+  .warn { font-size: min(5.5vw, 8vh); font-weight: 700; background: var(--rec); color: #fff;
+    border-radius: 1.2vmin; padding: .2em .5em; }
+  .off { position: fixed; top: 3vmin; right: 4vmin; color: var(--rec); font-weight: 700; }
+  .ask { max-width: 340px; margin: 16vh auto 0; text-align: center; padding: 0 14px; }
+  .ask h1 { font-size: 22px; margin: 0 0 6px; } .ask h1 b { color: var(--orange); }
+  .ask p { color: var(--grey); margin: 0 0 18px; line-height: 1.35; }
+  .ask input { width: 100%; text-align: center; font: inherit; font-size: 30px; letter-spacing: .3em;
+    text-transform: uppercase; background: var(--tile); color: inherit; border: 1px solid var(--line);
+    border-radius: 14px; min-height: 64px; margin-bottom: 12px; }
+  .ask .err { color: var(--rec); min-height: 1.3em; margin: 0 0 12px; font-weight: 600; }
+  .ask button { width: 100%; font: inherit; font-weight: 600; color: inherit; border: 0;
+    border-radius: 14px; min-height: 64px; background: var(--copper); }
+</style>
+</head>
+<body>
+
+<section id="ask" class="ask hidden">
+  <h1>Open Soundcheck <b>MT</b> Clock</h1>
+  <p>Enter the remote's PIN or the share code shown on the recording computer.</p>
+  <form id="form" autocomplete="off">
+    <input id="key" maxlength="6" autocapitalize="characters" spellcheck="false" aria-label="PIN or share code">
+    <div id="err" class="err"></div>
+    <button type="submit">Open</button>
+  </form>
+</section>
+
+<main id="clock" class="hidden" aria-live="off">
+  <div class="line"><span id="state" class="state">STOP</span><span id="main" class="main">0:00:00.0</span></div>
+  <div id="tod" class="line tod"></div>
+  <div id="l-song" class="line sub hidden"><span class="k">Song</span><span id="song" class="v"></span><span id="song-time" class="t"></span></div>
+  <div id="l-set" class="line sub hidden"><span class="k">Set</span><span id="set" class="v"></span></div>
+  <div id="l-next" class="line sub hidden"><span class="k">Next</span><span id="next" class="v"></span></div>
+  <div id="warn" class="line warn hidden"></div>
+  <div id="offline" class="off hidden">Not connected</div>
+</main>
+
+<script>
+"use strict";
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const PIN_KEY = "osmt-pin", CODE_KEY = "osmt-share";
+  // What opens the clock: {pin} or {code}.
+  let key = null;
+  let failures = 0;
+
+  function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function keep(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function drop(k) { try { localStorage.removeItem(k); } catch (e) {} }
+
+  function fromLink() {
+    const h = location.hash;
+    const pin = /(?:^#|&)pin=(\d{4})(?:&|$)/.exec(h);
+    const code = /(?:^#|&)code=([A-Za-z0-9]{6})(?:&|$)/.exec(h);
+    if (h) history.replaceState(null, "", location.pathname);
+    if (pin) { keep(PIN_KEY, pin[1]); return { pin: pin[1] }; }
+    if (code) { keep(CODE_KEY, code[1].toUpperCase()); return { code: code[1].toUpperCase() }; }
+    const p = load(PIN_KEY);
+    if (p) return { pin: p };
+    const c = load(CODE_KEY);
+    if (c) return { code: c };
+    return null;
+  }
+
+  function ask(message) {
+    if (key && key.pin) drop(PIN_KEY);
+    if (key && key.code) drop(CODE_KEY);
+    key = null;
+    $("clock").classList.add("hidden");
+    $("ask").classList.remove("hidden");
+    $("err").textContent = message || "";
+    $("key").value = "";
+  }
+
+  $("form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const v = $("key").value.trim().toUpperCase();
+    if (/^\d{4}$/.test(v)) { key = { pin: v }; }
+    else if (/^[A-Z0-9]{6}$/.test(v)) { key = { code: v }; }
+    else { $("err").textContent = "A 4-digit PIN or a 6-character code."; return; }
+    poll(true);
+  });
+
+  function headers() {
+    return key.pin ? { "X-OSMT-PIN": key.pin } : { "X-OSMT-SHARE": key.code };
+  }
+
+  function show(id, on) { $(id).classList.toggle("hidden", !on); }
+
+  function render(c) {
+    const box = $("clock");
+    box.className = c.mode;
+    $("state").textContent = c.mode === "recording" ? "REC" : c.mode === "playing" ? "PLAY" : "STOP";
+    $("main").textContent = c.main;
+    $("tod").textContent = c.time_of_day;
+    show("l-song", c.setlist); show("l-set", c.setlist); show("l-next", c.setlist);
+    $("song").textContent = c.song || "–";
+    $("song-time").textContent = c.song_time;
+    $("song-time").classList.toggle("over", c.song_over);
+    $("set").textContent = c.set || "–";
+    $("set").classList.toggle("behind", c.behind);
+    $("next").textContent = c.next || "–";
+    $("warn").textContent = c.warning || "";
+    show("warn", !!c.warning);
+  }
+
+  let busy = false;
+  function poll(first) {
+    if (!key || busy) return;
+    busy = true;
+    fetch("/api/clock", { headers: headers(), cache: "no-store" })
+      .then((r) => {
+        if (r.status === 401 || r.status === 404) {
+          ask(first ? "Wrong PIN or code." : "Enter the PIN or code again.");
+          return null;
+        }
+        if (r.status === 429) {
+          return r.json().then((j) => { ask("Too many wrong tries: wait " + (j.retry_after || 60) + " s."); return null; });
+        }
+        if (!r.ok) throw new Error(String(r.status));
+        return r.json();
+      })
+      .then((c) => {
+        if (!c) return;
+        if (key.pin) keep(PIN_KEY, key.pin); else keep(CODE_KEY, key.code);
+        failures = 0;
+        show("offline", false);
+        $("ask").classList.add("hidden");
+        $("clock").classList.remove("hidden");
+        render(c);
+        wake();
+      })
+      .catch(() => { failures += 1; if (failures > 3) show("offline", true); })
+      .finally(() => { busy = false; });
+  }
+
+  // Keep the screen on where the browser allows it (Screen Wake Lock).
+  let lock = null;
+  function wake() {
+    if (lock || !("wakeLock" in navigator) || document.visibilityState !== "visible") return;
+    navigator.wakeLock.request("screen")
+      .then((l) => { lock = l; l.addEventListener("release", () => { lock = null; }); })
+      .catch(() => {});
+  }
+  document.addEventListener("visibilitychange", wake);
+
+  key = fromLink();
+  if (key) poll(false); else ask("");
+  setInterval(() => poll(false), 250);
+})();
+</script>
+</body>
+</html>

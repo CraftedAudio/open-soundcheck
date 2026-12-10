@@ -217,6 +217,7 @@ fn status_json_matches_the_board() {
             id: 3,
             text: "Splice refused: not recording.".into(),
         }),
+        clock: osmt_remote::ClockStatus::default(),
     });
     let a = r.get("/api/status", Some(PIN));
     assert_eq!(a.code, 200);
@@ -260,6 +261,7 @@ fn status_json_matches_the_board() {
             "section": {"id": 4, "name": "Ballad", "time": 106.0, "bpm": 72.0, "time_sig": [6, 8]},
             "last_marker": null,
             "message": {"id": 3, "text": "Splice refused: not recording."},
+            "clock": {"mode": "stopped", "main": "", "time_of_day": "", "setlist": false, "song": "", "song_time": "", "song_over": false, "set": "", "behind": false, "next": "", "warning": null},
         })
     );
 }

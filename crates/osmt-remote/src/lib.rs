@@ -7,6 +7,7 @@
 //! - [`StatusBoard`]: the [`RemoteStatus`] the app publishes for remotes.
 //! - [`OscServer`]: OSC over UDP, on its own thread.
 //! - [`WebServer`]: the phone page and its JSON API over HTTP, with a PIN.
+//! - [`clock`]: the Big clock's lines and the phone's read-only Clock page (FR-47).
 //! - [`share`]: the download-only Files page for bounces and reports (FR-43).
 //! - [`phone`]: this computer's addresses, the phone link and its QR code.
 //! - [`midi`]: MIDI program-change input for markers (FR-36), read-only.
@@ -15,6 +16,7 @@
 //! same rules as its own buttons. No audio or GUI dependencies; nothing here
 //! runs in the audio callback (NFR-01).
 
+pub mod clock;
 mod command;
 mod error;
 mod lockout;
@@ -25,6 +27,7 @@ pub mod share;
 mod status;
 pub mod web;
 
+pub use clock::ClockStatus;
 pub use command::{RemoteCommand, RemoteRequest, RemoteSource};
 pub use error::{RemoteError, Result};
 pub use midi::{

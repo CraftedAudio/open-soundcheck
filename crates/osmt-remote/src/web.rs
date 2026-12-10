@@ -17,9 +17,16 @@
 //! | `GET /api/files` | the shared files as JSON; share code in `X-OSMT-SHARE` |
 //! | `GET /files/<list>/<group>/<index or all>/<name>?code=…` | a download |
 //!
+//! The Big clock (FR-47, [`clock`](crate::clock)) is served with either:
+//!
+//! | Request | Answer |
+//! | --- | --- |
+//! | `GET /clock` | the read-only Clock page (no PIN: it holds no show data) |
+//! | `GET /api/clock` | [`ClockStatus`](crate::ClockStatus) as JSON; the PIN in `X-OSMT-PIN` or the share code in `X-OSMT-SHARE` |
+//!
 //! The share code opens nothing else: the command and status API take the
-//! PIN only. With the remote's commands off (no PIN), only the Files page
-//! answers and `/` leads there.
+//! PIN only. With the remote's commands off (no PIN), only the Files and
+//! Clock pages answer and `/` leads to Files.
 //!
 //! The API needs the PIN in the `X-OSMT-PIN` header. Answers: 204 done,
 //! 400 bad request (also a stop without `confirm`), 401 missing or wrong
@@ -41,6 +48,7 @@ use crossbeam_channel::Sender;
 use serde::{Deserialize, Serialize};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::clock::CLOCK_PAGE;
 use crate::command::{RemoteCommand, RemoteRequest, RemoteSource};
 use crate::error::{RemoteError, Result};
 use crate::lockout::Lockout;
@@ -392,6 +400,10 @@ fn files_page() -> Answer {
     page_answer(FILES_PAGE)
 }
 
+fn clock_page() -> Answer {
+    page_answer(CLOCK_PAGE)
+}
+
 fn page() -> Answer {
     page_answer(PAGE)
 }
@@ -439,6 +451,12 @@ impl Worker {
                 with_header(answer(303, "text/plain", Vec::new()), "Location", "/files")
             }
             ("/files", Method::Get | Method::Head) if sharing => files_page(),
+            ("/clock", Method::Get | Method::Head) => clock_page(),
+            ("/api/clock", Method::Get) => match self.auth_clock(&req, from.ip()) {
+                Ok(()) => json(200, &self.status.get().clock),
+                Err(r) => r,
+            },
+            ("/clock" | "/api/clock", _) => error(405, "method", "Method not allowed"),
             ("/api/files", Method::Get) if sharing => {
                 match self.auth_share(&req, from.ip(), None) {
                     Ok(board) => answer(200, "application/json; charset=utf-8", list_json(&board)),
@@ -526,6 +544,18 @@ impl Worker {
                     None => Err(error(401, "code", "Wrong share code")),
                 }
             }
+        }
+    }
+
+    /// The Clock page's check (FR-47): the PIN when one is sent (and the
+    /// remote's commands are on), else the share code. Either reads the
+    /// clock; neither changes anything here.
+    fn auth_clock(&mut self, req: &Request, ip: IpAddr) -> std::result::Result<(), Answer> {
+        let sent_pin = req.headers().iter().any(|h| h.field.equiv(PIN_HEADER));
+        if self.pin.is_some() && (sent_pin || self.share.is_none()) {
+            self.auth(req, ip)
+        } else {
+            self.auth_share(req, ip, None).map(|_| ())
         }
     }
 
