@@ -597,6 +597,7 @@ fn print_click(folder: &RecordingFolder, s: &mut Session) {
         t.files.push(TakeFile {
             track_id: 4,
             file: name,
+            stats: None,
         });
     }
 }

@@ -14,6 +14,7 @@ publish.workspace = true
 osmt-core.workspace = true
 osmt-wav.workspace = true
 
+chrono.workspace = true
 cpal.workspace = true
 assert_no_alloc.workspace = true
 rtrb.workspace = true

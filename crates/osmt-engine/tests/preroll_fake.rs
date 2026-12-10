@@ -113,6 +113,24 @@ fn track_file(root: &Path, take: &Take, id: u32) -> PathBuf {
     root.join(&take.folder).join(&f.file)
 }
 
+/// FR-44: the writer's statistics of every file equal those measured from
+/// the finished WAV, and `session.json` holds them.
+fn check_stats(root: &Path, s: &Session) {
+    let no = std::sync::atomic::AtomicBool::new(false);
+    let mut n = 0;
+    for take in &s.takes {
+        for f in &take.files {
+            let path = root.join(&take.folder).join(&f.file);
+            let m = measure_wav(&path, &no, &mut |_| {}).unwrap();
+            assert_eq!(f.stats, Some(m), "take {} {}", take.id, f.file);
+            n += 1;
+        }
+    }
+    assert!(n > 0);
+    let saved = RecordingFolder::open(root).unwrap().load_session().unwrap();
+    assert_eq!(saved.takes, s.takes, "stats in session.json");
+}
+
 /// Track `id` across all takes, joined; checks each take's length and
 /// BWF time reference.
 fn joined(root: &Path, s: &Session, id: u32) -> Vec<f32> {
@@ -233,6 +251,12 @@ fn a_pre_rolled_take_starts_n_samples_early_in_every_copy() {
     assert_eq!(rec.input().stats().dropouts(), 0);
     assert_eq!(rec.input().stats().dropped_frames(), 0);
     assert_eq!(rec.print_missing_frames(), 0);
+    // FR-44: statistics include the pre-roll, splices and printed files,
+    // in both copies.
+    check_stats(main.root(), &s);
+    let p4 = s.takes[0].files.iter().find(|f| f.track_id == 4).unwrap();
+    assert!(!p4.stats.unwrap().signal, "the silent printed click");
+    assert!(s.takes[0].files[0].stats.unwrap().signal);
 
     // Take 1 holds the pre-roll; the splice is never pre-rolled.
     assert_eq!(s.takes.len(), 2);

@@ -25,11 +25,12 @@ use std::time::{Duration, Instant, SystemTime};
 use crossbeam_channel::{bounded, unbounded, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use osmt_core::{
     naming, rfc3339_utc, Anchor, AutoEvent, AutoMarkerSettings, AutoState, BackupFolder,
-    BackupLink, ClickSettings, MarkerKind, MarkerSource, MarkerTempo, MarkerVia, NewMarker,
-    RecordingFolder, Session, Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation, Tempo,
+    BackupLink, ClickSettings, LevelStats, MarkerKind, MarkerSource, MarkerTempo, MarkerVia,
+    NewMarker, RecordingFolder, Session, Setlist, SetlistCursor, ShowConfig, Take, TakeAllocation,
+    Tempo,
 };
 use osmt_wav::peaks::{Peak, PeakBuilder, PeakFileWriter};
-use osmt_wav::{Bext, WavSpec, WavWriter, WriterOptions};
+use osmt_wav::{f32_to_pcm24, pcm24_to_f32, Bext, SampleFormat, WavSpec, WavWriter, WriterOptions};
 
 use crate::automark::AutoLevels;
 use crate::backup::{
@@ -1087,6 +1088,8 @@ struct TrackFiles {
     builder: PeakBuilder,
     peaks_sent: u64,
     pending: Vec<Peak>,
+    /// Level statistics of the samples written (FR-44).
+    stats: LevelStats,
 }
 
 /// A take's open files (current, or pre-opened for the next splice).
@@ -2017,6 +2020,8 @@ impl Writer {
         }
         let ch = stride;
         let mut failed = None;
+        // Statistics see the samples as the file stores them (FR-44).
+        let pcm24 = rec.spec.format == SampleFormat::Pcm24;
         if let Some(auto) = &mut rec.auto {
             auto.begin_block(self.pos);
         }
@@ -2041,6 +2046,13 @@ impl Writer {
                 if let Some(auto) = &mut rec.auto {
                     auto.add(i, &self.scratch);
                 }
+            }
+            if pcm24 {
+                for &x in &self.scratch {
+                    files.stats.add(pcm24_to_f32(f32_to_pcm24(x)));
+                }
+            } else {
+                files.stats.push(&self.scratch);
             }
             let TrackFiles {
                 builder, pending, ..
@@ -2388,6 +2400,7 @@ impl Writer {
     /// Finishes a take's files and records its length in the session.
     fn close_take(&self, rec: &mut Recording, mut take: OpenTake, frames: u64) {
         let number = take.alloc.number;
+        store_stats(&mut rec.session, &rec.tracks, &take);
         for files in &mut take.files {
             files.pending.extend(files.builder.finish());
         }
@@ -2519,6 +2532,7 @@ impl Writer {
             if let Some(t) = rec.session.takes.iter_mut().find(|t| t.id == number) {
                 t.length_samples = frames;
             }
+            store_stats(&mut rec.session, &rec.tracks, &rec.current);
             if let Err(e) = rec.folder.save_autosave(&rec.session) {
                 self.emit(RecorderEvent::Error(format!("autosave: {e}")));
             }
@@ -2603,9 +2617,23 @@ fn open_take(
             builder: PeakBuilder::default(),
             peaks_sent: 0,
             pending: Vec::new(),
+            stats: LevelStats::default(),
         });
     }
     Ok(OpenTake { alloc, files })
+}
+
+/// Puts the level statistics of `take`'s files so far into the session
+/// (FR-44).
+fn store_stats(session: &mut Session, tracks: &[RecTrack], take: &OpenTake) {
+    let Some(t) = session.takes.iter_mut().find(|t| t.id == take.alloc.number) else {
+        return;
+    };
+    for (track, files) in tracks.iter().zip(&take.files) {
+        if let Some(f) = t.files.iter_mut().find(|f| f.track_id == track.track_id) {
+            f.stats = Some(files.stats.file_stats());
+        }
+    }
 }
 
 /// The file names of a take's tracks, in track order.

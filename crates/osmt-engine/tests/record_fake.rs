@@ -91,6 +91,24 @@ fn read_track(folder: &RecordingFolder, take: &Take, track_id: u32) -> Vec<f32> 
     out
 }
 
+/// FR-44: the writer's statistics of every file equal those measured from
+/// the finished WAV, and `session.json` holds them.
+fn check_stats(root: &Path, s: &Session) {
+    let no = std::sync::atomic::AtomicBool::new(false);
+    let mut n = 0;
+    for take in &s.takes {
+        for f in &take.files {
+            let path = root.join(&take.folder).join(&f.file);
+            let m = measure_wav(&path, &no, &mut |_| {}).unwrap();
+            assert_eq!(f.stats, Some(m), "take {} {}", take.id, f.file);
+            n += 1;
+        }
+    }
+    assert!(n > 0);
+    let saved = RecordingFolder::open(root).unwrap().load_session().unwrap();
+    assert_eq!(saved.takes, s.takes, "stats in session.json");
+}
+
 /// Asserts that `samples` are the Counter signal of `channel` starting at
 /// device frame `first`.
 fn assert_counter(samples: &[f32], channel: u16, first: u64) {
@@ -227,6 +245,9 @@ fn ten_splices_under_load_lose_zero_samples() {
         let (_, first) = decode_counter(all[0]).unwrap();
         assert_counter(&all, ch, u64::from(first));
     }
+    // FR-44: 24-bit statistics, with no dropouts.
+    assert_eq!(rec.input().stats().dropouts(), 0);
+    check_stats(folder.root(), &s);
 }
 
 #[test]
@@ -939,4 +960,86 @@ fn auto_markers_off_in_the_show_place_nothing() {
     step_seconds(&mut rec, 30.0);
     let s = rec.stop().unwrap();
     assert!(s.markers.is_empty());
+}
+
+// ------------------------------------------------------------------ report
+
+#[test]
+fn show_report_after_stop_and_for_an_older_recording() {
+    let dir = TestDir::new("report");
+    let folder = folder(&dir);
+    let mut rec = open(&manual(4), RecorderOptions::default());
+    rec.record(folder.clone(), Session::new(show(&[1, 2, 3, 4]), None))
+        .unwrap();
+    rec.input_mut().step(100).unwrap();
+    rec.splice().unwrap();
+    rec.input_mut().step(50).unwrap();
+    let s = rec.stop().unwrap();
+    check_stats(folder.root(), &s);
+    let session_json = std::fs::read(folder.session_path()).unwrap();
+    let audio_before = names(&folder.root().join("Audio/T001"));
+
+    // At the stop: the writer's statistics, nothing measured.
+    let no = std::sync::atomic::AtomicBool::new(false);
+    let run = osmt_core::ReportRun {
+        dropout_frames: 0,
+        backup_stopped: None,
+        print_silence_frames: 0,
+    };
+    let a = make_report(&folder, &s, Some(run), &no, &mut |_| {}).unwrap();
+    assert_eq!(a.parent().unwrap(), folder.reports_dir());
+    let name = a.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("Show report ") && name.ends_with(".html"),
+        "{name}"
+    );
+    let html_a = std::fs::read_to_string(&a).unwrap();
+    assert!(html_a.contains("<tr><th>Dropouts</th><td>none</td></tr>"));
+
+    // An older recording (no `stats`): measured from the WAVs, the same
+    // track table; session.json is not changed.
+    let mut old = s.clone();
+    for t in &mut old.takes {
+        for f in &mut t.files {
+            f.stats = None;
+        }
+    }
+    let mut seen = Vec::new();
+    let b = make_report(&folder, &old, None, &no, &mut |d| seen.push(d)).unwrap();
+    assert_ne!(a, b, "never overwrites");
+    assert_eq!(seen.last(), Some(&1.0));
+    assert!(
+        seen.windows(2).all(|w| w[0] <= w[1]),
+        "progress only goes up"
+    );
+    let html_b = std::fs::read_to_string(&b).unwrap();
+    let tracks = |h: &str| h[h.find("<h2>Tracks</h2>").unwrap()..].to_owned();
+    assert_eq!(tracks(&html_a), tracks(&html_b));
+    assert!(html_b.contains("not known: this report was made after the recording"));
+    assert_eq!(std::fs::read(folder.session_path()).unwrap(), session_json);
+    assert_eq!(names(&folder.root().join("Audio/T001")), audio_before);
+    assert_eq!(names(&folder.reports_dir()).len(), 2, "no .part left");
+    assert_eq!(
+        latest_report(&folder).as_deref().map(|p| p.parent()),
+        Some(Some(folder.reports_dir().as_path()))
+    );
+
+    // A missing file is reported, not fatal; Cancel writes nothing.
+    std::fs::remove_file(
+        folder
+            .root()
+            .join(&old.takes[1].folder)
+            .join(&old.takes[1].files[0].file),
+    )
+    .unwrap();
+    let c = make_report(&folder, &old, None, &no, &mut |_| {}).unwrap();
+    assert!(std::fs::read_to_string(&c)
+        .unwrap()
+        .contains("Not measured: Audio/T002/T1_002.wav"));
+    let yes = std::sync::atomic::AtomicBool::new(true);
+    assert!(matches!(
+        make_report(&folder, &old, None, &yes, &mut |_| {}),
+        Err(EngineError::ReportCancelled)
+    ));
+    assert_eq!(names(&folder.reports_dir()).len(), 3);
 }

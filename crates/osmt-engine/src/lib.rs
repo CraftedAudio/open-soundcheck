@@ -52,6 +52,7 @@ mod playout;
 mod preroll;
 mod recorder;
 mod recovery;
+mod report;
 mod section_mix;
 mod stereo;
 
@@ -90,6 +91,7 @@ pub use recorder::{
     DEFAULT_RING_SECONDS,
 };
 pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};
+pub use report::{latest_report, make_report, measure_wav, ReportEvent, Reporter};
 pub use section_mix::RAMP_SECONDS as SECTION_RAMP_SECONDS;
 pub use stereo::{MixBus, StereoOut, StereoStatus, StereoTarget, DEFAULT_STEREO_LATENCY_MS};
 

@@ -89,6 +89,9 @@ pub enum EngineError {
     /// The bounce was cancelled.
     #[error("bounce cancelled")]
     BounceCancelled,
+    /// The report was cancelled.
+    #[error("report cancelled")]
+    ReportCancelled,
     /// An encoder failed (FR-42).
     #[error("encoding {0}: {1}")]
     Encode(std::path::PathBuf, String),
