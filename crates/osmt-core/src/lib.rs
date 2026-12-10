@@ -32,10 +32,12 @@ mod folder;
 mod io;
 pub mod mix;
 pub mod naming;
+pub mod report;
 pub mod segment;
 mod session;
 pub mod setlist;
 mod show;
+pub mod stats;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
 pub use bounce::{BounceFormat, BounceItem, BounceRange, BounceSettings, BounceTags};
@@ -48,13 +50,14 @@ pub use export::{
 };
 pub use folder::{
     BackupFolder, RecordingFolder, TakeAllocation, AUDIO_DIR, AUTOSAVE_FILE, EXPORTS_DIR,
-    PEAKS_DIR, RECOVERY_DIR, SESSION_FILE,
+    PEAKS_DIR, RECOVERY_DIR, REPORTS_DIR, SESSION_FILE,
 };
 pub use mix::{
     clean_mix_level, clean_pan, clean_send, listen_gains, listen_gains_in, mix_gains_in,
     mix_level_gain, pan_gains, send_gain, GainSchedule, MixEdit, MixEntry, MixSnapshot, StereoMix,
     TrackGains, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
 };
+pub use report::{report_file_name, report_html, ReportInput, ReportRun};
 pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{
     rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, MarkerTempo, MarkerVia,
@@ -66,6 +69,7 @@ pub use show::{
     Track, TrackMode, DEFAULT_PRE_ROLL_S, DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS, MAX_PRE_ROLL_S,
     MAX_TRACKS, MIN_PRE_ROLL_S, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT, SHOW_VERSION,
 };
+pub use stats::{FileStats, LevelStats};
 
 /// The short name used for binaries, the config directory and file prefixes.
 pub const SHORT_NAME: &str = "osmt";

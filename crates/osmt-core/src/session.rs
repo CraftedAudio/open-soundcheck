@@ -33,6 +33,10 @@ pub struct TakeFile {
     pub track_id: u32,
     /// File name inside the take folder, e.g. `Kick In_001.wav`.
     pub file: String,
+    /// Level statistics measured by the disk writer (FR-44, v0.7); absent
+    /// in older recordings and files of a crashed recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stats: Option<crate::stats::FileStats>,
 }
 
 /// One record pass or splice segment (FR-14, FR-23).
@@ -764,6 +768,7 @@ mod tests {
                 .map(|&(track_id, f)| TakeFile {
                     track_id,
                     file: f.into(),
+                    stats: None,
                 })
                 .collect(),
         }

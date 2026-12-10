@@ -195,6 +195,7 @@ mod tests {
                 .map(|&t| TakeFile {
                     track_id: t,
                     file: format!("T{t}_{id:03}.wav"),
+                    stats: None,
                 })
                 .collect(),
         }

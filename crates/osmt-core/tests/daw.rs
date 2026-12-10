@@ -56,6 +56,7 @@ fn take(id: u32, start: u64, len: u64, spliced: bool, tracks: &[(u32, &str)]) ->
             .map(|&(t, name)| TakeFile {
                 track_id: t,
                 file: format!("{name}_{id:03}.wav"),
+                stats: None,
             })
             .collect(),
     }

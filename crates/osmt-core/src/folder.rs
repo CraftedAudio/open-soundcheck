@@ -31,6 +31,8 @@ pub const EXPORTS_DIR: &str = "Exports";
 pub const PEAKS_DIR: &str = "Peaks";
 /// Recovery folder name.
 pub const RECOVERY_DIR: &str = "Recovery";
+/// Show reports (FR-44, v0.7), created when first needed.
+pub const REPORTS_DIR: &str = "Reports";
 /// Autosave file name inside the recovery folder.
 pub const AUTOSAVE_FILE: &str = "session.autosave.json";
 
@@ -142,6 +144,11 @@ impl RecordingFolder {
         self.root.join(EXPORTS_DIR)
     }
 
+    /// `Reports/` (FR-44): show reports; created when first needed.
+    pub fn reports_dir(&self) -> PathBuf {
+        self.root.join(REPORTS_DIR)
+    }
+
     /// `Peaks/`.
     pub fn peaks_dir(&self) -> PathBuf {
         self.root.join(PEAKS_DIR)
@@ -232,6 +239,7 @@ impl RecordingFolder {
                         .map(|id| TakeFile {
                             track_id: *id,
                             file: take_file_name(&stems[id], number),
+                            stats: None,
                         })
                         .collect();
                     return Ok(TakeAllocation {
