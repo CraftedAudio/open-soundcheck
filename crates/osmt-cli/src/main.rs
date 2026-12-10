@@ -30,6 +30,7 @@ mod export;
 mod media;
 mod play;
 mod record;
+mod report;
 mod stereo;
 
 use std::io::{IsTerminal, Write};
@@ -265,6 +266,15 @@ enum Command {
         #[arg(long)]
         click: bool,
     },
+    /// Write a show report (FR-44) into Reports/ in the recording folder:
+    /// takes, setlist timing, markers, and per track its peak, average
+    /// level, clipped runs and whether it had a signal. Recordings made
+    /// before 0.7 are measured from their WAVs.
+    Report {
+        /// Recording folder (contains session.json).
+        #[arg(long)]
+        folder: PathBuf,
+    },
     /// Read input channel names and colors from a console (read-only: only
     /// queries are sent).
     ConsoleNames {
@@ -486,6 +496,7 @@ fn main() -> Result<()> {
             no_normalize,
             click,
         }),
+        Command::Report { folder } => report::run(&folder),
         Command::ConsoleNames {
             kind,
             address,
@@ -727,6 +738,13 @@ mod tests {
             cli.command,
             Command::Meter { seconds: Some(s), .. } if s == 1.5
         ));
+    }
+
+    #[test]
+    fn report_needs_a_folder() {
+        let ok = |a: &[&str]| Cli::try_parse_from(a).is_ok();
+        assert!(ok(&["osmt-cli", "report", "--folder", "x"]));
+        assert!(!ok(&["osmt-cli", "report"]));
     }
 
     #[test]

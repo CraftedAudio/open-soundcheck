@@ -27,6 +27,7 @@ mod midi;
 mod play;
 mod preroll;
 mod remote;
+mod report;
 mod section;
 mod setlist;
 mod stereo;
@@ -182,6 +183,7 @@ pub struct Controller {
     console: console::ConsoleCtl,
     play: play::PlayCtl,
     bounce: bounce::BounceState,
+    report: report::ReportState,
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
     stereo: stereo::StereoCtl,
@@ -276,6 +278,7 @@ impl Controller {
             console: console::ConsoleCtl::default(),
             play: play::PlayCtl::default(),
             bounce: bounce::BounceState::default(),
+            report: report::ReportState::default(),
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
             stereo: stereo::StereoCtl::default(),
@@ -887,6 +890,7 @@ impl Controller {
             self.warn("Export cancelled: recording started.");
         }
         self.cancel_bounce_for_recording();
+        self.report_on_record();
         let mut session = match &self.session {
             Some(s) => {
                 let mut s = s.clone();
@@ -976,6 +980,7 @@ impl Controller {
         let session = result?;
         self.playhead = 0;
         self.session = Some(session);
+        self.report_after_stop();
         if self.backup_finishing() {
             self.info("Recording stopped. The backup copy is finishing its last seconds.");
         } else {
@@ -1736,6 +1741,7 @@ impl Controller {
         self.drain_peaks();
         self.drain_export();
         self.drain_bounce();
+        self.drain_report();
         let mut input_errors = 0;
         if let Some(r) = &mut self.recorder {
             input_errors = r.input_mut().poll_errors();
@@ -1945,6 +1951,8 @@ impl Controller {
                     }
                     if was {
                         self.playhead = 0;
+                        // Stopped by the writer (disk full, write error).
+                        self.report_after_stop();
                     }
                 }
                 RecorderEvent::Error(e) => self.error(e),
@@ -2093,6 +2101,7 @@ impl Controller {
         // Dropping the exporter cancels it; its unfinished section is removed.
         self.exporter = None;
         self.drop_bounce();
+        self.drop_report();
         self.set_stereo_on(false);
         self.player = None;
         self.recorder = None;

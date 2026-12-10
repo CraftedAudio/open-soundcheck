@@ -420,6 +420,50 @@ impl OsmtApp {
         self.ctl.set_daw_settings(d);
     }
 
+    /// Make report and Open report (FR-44).
+    fn report_buttons(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(self.ctl.can_make_report(), Button::new("Make report"))
+                .on_hover_text("Write a show report into Reports/: levels, clipping and signal per track, timing, takes and markers")
+                .clicked()
+            {
+                let r = self.ctl.make_report();
+                self.report(r);
+            }
+            if ui
+                .add_enabled(self.ctl.folder().is_some(), Button::new("Open report"))
+                .on_hover_text("Open the newest show report in the browser")
+                .clicked()
+            {
+                match self.ctl.latest_report() {
+                    Some(p) => {
+                        if let Err(e) = crate::manual::open_with_default_app(&p) {
+                            self.ctl.error(format!("Could not open {}: {e}", p.display()));
+                        }
+                    }
+                    None => self.ctl.info("No show report yet: Make report writes one."),
+                }
+            }
+        });
+    }
+
+    /// Report progress and Cancel in the status line.
+    fn report_status(&mut self, ui: &mut Ui) {
+        let Some(done) = self.ctl.report_progress() else {
+            return;
+        };
+        ui.add(
+            egui::ProgressBar::new(done as f32)
+                .desired_width(140.0)
+                .text(format!("Report {:.0} %", done * 100.0)),
+        );
+        if ui.small_button("Cancel report").clicked() {
+            self.ctl.cancel_report();
+        }
+        ui.separator();
+    }
+
     // ---------------------------------------------------------------- menu
 
     fn menu_bar(&mut self, ui: &mut Ui) {
@@ -1161,6 +1205,7 @@ Click to switch on or off; right-click for the length.",
         ui.horizontal(|ui| {
             self.media_progress(ui);
             self.bounce_status(ui);
+            self.report_status(ui);
             if let Some((done, total)) = self.ctl.export_progress() {
                 let f = if total > 0 {
                     done as f32 / total as f32
@@ -2109,6 +2154,7 @@ Click to switch on or off; right-click for the length.",
         let rate = session.show.sample_rate;
         ScrollArea::vertical().id_salt("takes").show(ui, |ui| {
             ui.heading("Takes");
+            self.report_buttons(ui);
             ui.add_enabled_ui(!recording, |ui| {
                 let mut pick = self.ctl.play_take();
                 ui.radio_value(&mut pick, None, "All takes, end to end");

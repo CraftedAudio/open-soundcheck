@@ -24,6 +24,8 @@ cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/2026-12-05
 
 While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes. With pre-roll (`--pre-roll <s>`, or `pre_roll_s` in the show; new shows have 30 s), it listens first and Enter starts recording with the audio from up to that long before, starting at the first sample with a signal if the inputs were silent until then (FR-35). `--pre-roll 0` switches it off.
 
+When it stops, it writes a show report (FR-44) into `Reports/` in the recording folder (see `report` below).
+
 Play a recording folder back to the outputs (virtual soundcheck):
 
 ```sh
@@ -66,6 +68,14 @@ cargo run -p osmt-cli -- bounce --folder ./Recordings/2026-12-05 --bitrate 320  
 ```
 
 A bounce is the stereo mix as playback would play it (base mix, master level and, with **Section mixes** on, the section mixes), rendered from the files faster than real time; no audio device is needed. Lane mute and solo are ignored. `--songs` makes one file per song, from its start marker to its end marker (else to the next song), named after the song and numbered in setlist order; `--sections` one per marker-to-marker section. `--format` is `mp3` (default), `flac` or `wav`. MP3 is constant bit rate (`--bitrate` 128, 192, 256 (default) or 320 kbps), joint stereo, with a LAME/Xing header so players play songs gaplessly, and ID3v2.3 tags; recordings above 48 kHz are resampled to 48 kHz for MP3. FLAC is 24-bit with Vorbis comments; WAV is 24-bit with a BWF time reference and INFO tags. With normalizing on (default `--lufs -16`, from -23 to -9), each file is set to its loudness target and a true-peak limiter keeps it at or under -1 dBTP; `--no-normalize` uses the master level and the stereo mix's safety limiter. `--click` includes the click where its play track was printed. Files are written as `.part` and renamed when complete; nothing is overwritten and sources are never changed. Refused while the folder is being recorded (or needs recovery after a crash).
+
+Write a show report (FR-44) into `Reports/Show report <date time>.html`:
+
+```sh
+cargo run -p osmt-cli -- report --folder ./Recordings/2026-12-05
+```
+
+One self-contained HTML page: the show, device and format, start and stop times, takes and splices, the setlist with planned and actual song lengths and how far ahead or behind, the markers, and per track its peak, average level, clipped runs (two or more samples in a row at or above -0.1 dBFS) and whether it ever reached -60 dBFS. Clipped and silent tracks are listed again at the top as warnings. The level statistics come from `session.json` (written by the disk writer since 0.7); files of older recordings are measured from their WAVs, with progress, and `session.json` is not changed. Dropouts, the backup's result and printed silence are only known to the report written when a recording stops. Never overwrites (a second report in the same minute gets ` 2`). Refused while the folder is being recorded (or needs recovery after a crash).
 
 Grab the console's mix (FR-41; read-only, X32/M32, Wing or Yamaha):
 

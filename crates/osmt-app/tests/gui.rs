@@ -792,3 +792,80 @@ fn bounce_mix_through_the_controller() {
     frame(&ctx, &mut app);
     frame(&ctx, &mut app);
 }
+
+fn reports(rec: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(rec.join("Reports"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn show_report_after_stop_and_make_report() {
+    let dir = TestDir::new("report");
+    let mut ctl = Controller::with_device(Settings::default(), fake(8, FakeSpeed::Manual)).unwrap();
+    ctl.new_show(3).unwrap();
+    ctl.arm_all();
+    let rec = dir.0.join("rec");
+    ctl.new_folder(&rec).unwrap();
+    assert!(!ctl.can_make_report(), "no takes yet");
+    ctl.record().unwrap();
+    assert!(!ctl.can_make_report());
+    assert!(ctl.make_report().is_err(), "refused while recording");
+    ctl.step_input(20).unwrap();
+    ctl.splice().unwrap();
+    ctl.step_input(10).unwrap();
+    ctl.stop_recording().unwrap();
+
+    // FR-44: made after the stop, from the writer's statistics.
+    assert!(ctl.report_progress().is_some());
+    assert!(ctl.wait_report(Duration::from_secs(30)));
+    let s = ctl.session().unwrap();
+    assert!(s
+        .takes
+        .iter()
+        .flat_map(|t| &t.files)
+        .all(|f| f.stats.is_some()));
+    let r = reports(&rec);
+    assert_eq!(r.len(), 1, "{r:?}");
+    let html = std::fs::read_to_string(rec.join("Reports").join(&r[0])).unwrap();
+    assert!(html.contains("<tr><th>Dropouts</th><td>none</td></tr>"));
+    assert!(html.contains("<tr><th>Takes</th><td>2 (1 splice)</td></tr>"));
+    assert!(html.contains("<td>Track-01</td>"), "{html}");
+    assert!(ctl
+        .messages()
+        .iter()
+        .any(|m| m.text.starts_with("Show report: ")));
+    assert_eq!(
+        ctl.latest_report().unwrap(),
+        rec.join("Reports").join(&r[0])
+    );
+
+    // Make report: a new file, never the same one.
+    ctl.make_report().unwrap();
+    assert!(ctl.wait_report(Duration::from_secs(30)));
+    assert_eq!(reports(&rec).len(), 2);
+
+    // Record cancels a running report.
+    ctl.make_report().unwrap();
+    ctl.record().unwrap();
+    assert!(ctl.report_progress().is_none());
+    ctl.step_input(5).unwrap();
+    ctl.stop_recording().unwrap();
+    assert!(ctl.wait_report(Duration::from_secs(30)));
+    assert!(reports(&rec).iter().all(|n| n.ends_with(".html")));
+
+    // The Takes panel with the report buttons draws.
+    let mut app = OsmtApp::new(ctl);
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app);
+    app.ctl.make_report().unwrap();
+    frame(&ctx, &mut app);
+    assert!(app.ctl.wait_report(Duration::from_secs(30)));
+    frame(&ctx, &mut app);
+}

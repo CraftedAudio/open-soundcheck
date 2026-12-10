@@ -645,17 +645,30 @@ pub fn record(args: RecordArgs) -> Result<()> {
             hms_tenths(t.length_samples as f64 / f64::from(rec.input().sample_rate()))
         );
     }
+    let mut backup_stopped = None;
     if backup_root.is_some() {
         if rec.backup_busy() {
             eprintln!("Finishing the backup copy...");
         }
         let done = rec.wait_backup(Duration::from_secs(60));
         let state = rec.backup_state();
+        backup_stopped = Some(!done || state == BackupState::Stopped);
         if !done || state == BackupState::Stopped {
             eprintln!("WARNING: the backup copy is incomplete; the main recording is complete.");
         } else if let Some(b) = &backup_root {
             eprintln!("Backup copy complete: {}.", b.display());
         }
+    }
+    // FR-44: the show report, from the writer's statistics.
+    let run = osmt_core::ReportRun {
+        dropout_frames: dropped,
+        backup_stopped,
+        print_silence_frames: rec.print_missing_frames(),
+    };
+    let no = std::sync::atomic::AtomicBool::new(false);
+    match osmt_engine::make_report(&folder, &session, Some(run), &no, &mut |_| {}) {
+        Ok(p) => eprintln!("Show report: {}", p.display()),
+        Err(e) => eprintln!("WARNING: no show report: {e}"),
     }
     if dropped > 0 {
         bail!("{dropped} frames were dropped (replaced by silence)");
