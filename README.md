@@ -16,7 +16,7 @@
 
 ![Open Soundcheck MT recording a 20-track show: setlist and Go, pre-roll, auto-markers, a backup copy, a click and a backing track on play tracks, live waveforms and a meter on every lane](assets/screenshots/hero.png)
 
-Open Soundcheck MT (`osmt`) sits at front of house next to the console. During the show it records every input channel to its own WAV file. The next afternoon it plays those files back into the same console channels, so you can tune the PA, rebuild a mix or train a new engineer with the band's real performance and no band. Afterwards, the songs go to the studio as stems or as a ready-made Reaper or DAWproject session.
+Open Soundcheck MT (`osmt`) sits at front of house next to the console. During the show it records every input channel to its own WAV file. The next afternoon it plays those files back into the same console channels, so you can tune the PA, rebuild a mix or train a new engineer with the band's real performance and no band. Afterwards, the songs go to the studio as stems or as a ready-made Reaper or DAWproject session, and to the band's phones as a mastered MP3 of each song.
 
 It does one job and is built so that job never goes wrong in front of an audience: no dropped samples, nothing overwritten, and every file playable even if the computer crashes.
 
@@ -46,6 +46,8 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Backup copy** to a second drive, written at the same time on its own thread. If that drive is slow, full or unplugged, only the backup stops. The main recording never notices.
 - **Pre-roll** (on by default, 30 s) keeps the last seconds of every input in memory, so a late press on Record still gets the downbeat. It waits for a signal, so an unplugged cable or the wrong device fills no memory, and changing the device clears it. After Stop it fills up again for the next take.
 - **Record-safe stop**: Stop needs a 1-second hold or a double-click, so a stray click can't end the show. Disk time left, the backup state and a dropout counter are always on screen.
+- **Big clock** for a second monitor: REC in a red frame, the recording time, the time of day, the song against its target, ahead or behind for the set, the next song, and a warning line only when something needs you. The same clock opens read-only on a phone.
+- **Show report** after every recording: one HTML page with each track's peak, average level, clipping and a *no signal* flag, the takes, the setlist's planned and actual song lengths, and any dropouts or backup problems.
 
 ### See every channel
 
@@ -108,6 +110,7 @@ Walk the room during soundcheck, stand at the monitor desk, or hand the transpor
   </tr>
 </table>
 
+- **Clock page**: the Big clock on a phone held sideways, read-only and kept awake, for the drummer or the stage manager. It opens with the PIN or with the share code, which gives no control of the recorder.
 - **Connect in seconds**: scan the QR code in *Options → Remote*, which carries the 4-digit PIN. Five wrong PINs lock it for a minute.
 - **Show-safe**: stopping a recording needs a 1-second hold, and the tap pad is on its own so a stray tap never hits a button. Taps are timed on the phone, so network lag doesn't change the tempo.
 - **OSC** over UDP for TouchOSC, Bitfocus Companion or a show controller: `/osmt/record`, `/osmt/marker "Chorus"`, `/osmt/go` and [many more](docs/CLI.md#remote-control).
@@ -122,6 +125,16 @@ Walk the room during soundcheck, stand at the monitor desk, or hand the transpor
 - **Pro Tools and Logic**: import the WAVs; they line up by their time stamps.
 - The recording folder is plain files (`Audio/T001/Kick In_001.wav` and a readable `session.json`), so you can copy it, archive it or open it anywhere without this app.
 
+### Share the show
+
+![Bounce mix: the whole recording, the selection, one file per song or per section, as MP3, FLAC or WAV, normalized to a loudness target](assets/screenshots/bounce.png)
+
+- **Bounce mix** renders the stereo mix from the recorded files, faster than real time: the whole show, the selection, **one file per song** (named and numbered from the setlist) or per section. It sounds like the playback, section mixes included, with lane mute and solo ignored.
+- **MP3, FLAC or WAV**, tagged with the song, show and date. MP3 plays gaplessly in players that read the LAME tag.
+- **Normalized** to −16 LUFS by default (−23 to −9), each file with a true-peak limit of −1 dBTP, so every song arrives at the same level.
+- **Share to phones**: switch on *Share* and the band scans a QR code to open a Files page with the bounces and show reports, one tap per song or *All* as a zip. The share code only downloads; it opens no command. Nothing is served while recording, and pressing Record cuts off downloads.
+- Bounces go into `Exports/` and never overwrite anything or touch a recorded file. Bouncing waits until the recording stops.
+
 ## Why Open Soundcheck MT
 
 - **Made for front of house, not a studio.** A DAW can record 64 tracks, but a show needs more than that: you can't stop by accident, splicing doesn't skip a sample, files are named by channel and take, the recording is recovered after a crash, and playback goes back to the console's channel numbers. These are built in here rather than left to a template and good luck.
@@ -134,7 +147,7 @@ Walk the room during soundcheck, stand at the monitor desk, or hand the transpor
 ## Documentation
 
 - **[User manual (PDF)](docs/manual/OpenSoundcheckMT-Manual.pdf)**: setup, recording, the virtual soundcheck, export, the remote and troubleshooting, with screenshots.
-- **[Command line and remote reference](docs/CLI.md)**: `osmt-cli` records, plays and exports headless (handy on a rack machine), plus the full OSC list.
+- **[Command line and remote reference](docs/CLI.md)**: `osmt-cli` records, plays, exports, bounces and writes reports headless (handy on a rack machine), plus the full OSC list.
 - **[Building from source](docs/BUILDING.md)**: Rust workspace, ASIO setup on Windows, release builds and CI.
 - **[`SPEC.md`](SPEC.md)**: the full specification and file formats. **[`docs/decisions.md`](docs/decisions.md)**: why things are the way they are.
 
@@ -146,6 +159,6 @@ Copyright © Crafted Audio and contributors.
 
 Open Soundcheck MT is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [`LICENSE`](LICENSE).
 
-The code and the app's own assets are GPL-3.0-or-later. Every dependency must have a GPL-3.0-compatible license, which `cargo-deny` checks ([`deny.toml`](deny.toml)). Windows releases include the Steinberg ASIO SDK under its GPLv3 option; ASIO is a trademark and software of Steinberg Media Technologies GmbH.
+The code and the app's own assets are GPL-3.0-or-later. Every dependency must have a GPL-3.0-compatible license, which `cargo-deny` checks ([`deny.toml`](deny.toml)). Windows releases include the Steinberg ASIO SDK under its GPLv3 option; ASIO is a trademark and software of Steinberg Media Technologies GmbH. MP3 encoding uses LAME (LGPL-3.0), built into the app; its notice is in `THIRD-PARTY-LICENSES.html` with every release.
 
 The Crafted Audio name and logo are trademarks of Crafted Audio and are **not** licensed under the GPL (an additional term under GPLv3 section 7(e)). The logo files in `assets/brand/crafted-audio/` are all rights reserved. If you distribute a modified version, remove the Crafted Audio branding. See [`TRADEMARKS.md`](TRADEMARKS.md).

@@ -451,7 +451,27 @@ def content():
         "everything else records, started on each song's marker.",
         "Remote control from a phone or an OSC controller: transport, markers, record "
         "and splice from the stage or the monitor desk.",
+        "Bounce the stereo mix to MP3, FLAC or WAV, one file per song, loudness-"
+        "normalized, and share it with the band's phones from a download-only page.",
+        "A show report after every recording, and a Big clock for a second monitor or "
+        "a phone across the room.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
+    ])
+    h2(s, "New in version 0.7")
+    s += bullets([
+        "<b>Bounce mix</b>: the stereo mix rendered from the recorded files, faster than "
+        "real time, as one file for the show, the selection, each song or each "
+        "section; MP3, FLAC or WAV, tagged, and normalized to −16 LUFS by default "
+        "(chapter 14).",
+        "<b>Share to phones</b>: a Files page where the band downloads the bounces and "
+        "show reports with a share code that controls nothing (chapter 15).",
+        "<b>Show report</b>: after each recording, a page with every track's peak, "
+        "average level, clipping and signal, the takes, the setlist's timing and any "
+        "dropouts or backup problems (chapter 6).",
+        "<b>Big clock</b>: state, recording time, time of day, song, set and next song "
+        "in large type, in its own window and read-only on a phone (chapters 6 and 15).",
+        "Files saved by 0.7 are still format version 2, and version 0.6 opens them "
+        "(without the level statistics, which it ignores).",
     ])
     h2(s, "New in version 0.6")
     s += bullets([
@@ -524,8 +544,8 @@ def content():
                "typical day: set up, record the show, line check. Chapters 8 to 10 add "
                "the setlist, backing tracks and click, and the console connection; "
                "chapters 11 to 14 cover the virtual soundcheck, the mixer and stereo mix, "
-               "and exporting songs, and "
-               "chapter 15 the remote. The rest is reference."))
+               "and exporting and bouncing songs, and "
+               "chapter 15 the remote and sharing with phones. The rest is reference."))
     s.append(note("The screenshots were made with the app's built-in <b>Fake</b> test "
                   "device playing a synthesized 18-track band, so the device bar reads "
                   "<i>Fake</i> where yours shows your interface or Dante Virtual "
@@ -578,7 +598,8 @@ def content():
             "Everything happens in one window. The numbers match the list below.")
     s.append(picture("tour", "The main window while recording the third song of a set."))
     s.append(callouts([
-        (1, "Menu bar", "<i>File</i> (shows, recording folders, export), <i>View</i>, "
+        (1, "Menu bar", "<i>File</i> (shows, recording folders, export, bounce), "
+         "<i>View</i> (with the Big clock), "
          "<i>Options</i> (auto-splice, auto-markers, console, remote, backup, MIDI, "
          "stereo mix) and <i>Help</i>. The buttons switch between the track lanes, the "
          "meter bridge, the mixer and the show editor. The Crafted Audio mark at "
@@ -586,8 +607,9 @@ def content():
         (2, "Device bar", "Audio host, device, sample rate and buffer size, and how many "
          "tracks the device can serve (chapter 5)."),
         (3, "Transport", "Record (with pre-roll), Stop, Splice, Marker and auto-markers, "
-         "navigation, Play and Loop; the position, current take, recording time, disk "
-         "time left (and the backup's, when on) and the dropout counter."),
+         "navigation, Play and Loop; the position, current take, the Big clock button, "
+         "recording time, disk time left (and the backup's, when on) and the dropout "
+         "counter."),
         (4, "Setlist bar", "The setlist, Go, the current song with its time against the "
          "target and ahead/behind, tap tempo, Set section, and the click (chapter 8)."),
         (5, "Lanes toolbar", "The row above the lanes: arm all, lane selection and color, "
@@ -598,10 +620,11 @@ def content():
          "solo (S) and a meter for every track."),
         (8, "Track lanes", "One waveform lane per track on a shared timeline. Takes line "
          "up end to end; thin lines mark splices."),
-        (9, "Takes and markers", "Pick which take plays, name takes, and jump to, rename "
-         "or delete markers."),
-        (10, "Status bar", "The recording folder and the latest message. Export progress "
-         "appears here too."),
+        (9, "Takes and markers", "Make and open the show report, pick which take plays, "
+         "name takes, and jump to, rename or delete markers."),
+        (10, "Status bar", "The recording folder and the latest message. Export, bounce "
+         "and report progress appear here too, and <i>Remote on</i> or <i>Share on</i> "
+         "when they are."),
     ]))
 
     # 4 ----------------------------------------------------------------
@@ -836,6 +859,64 @@ def content():
         "never written into a folder that holds a different recording.",
         "Waveform peak files are only written in the main copy; the backup's are made "
         "when you open it.",
+    ])
+    h2(s, "The show report")
+    s.append(p("When a recording stops, the app writes a <b>show report</b> into the "
+               "recording folder's <i>Reports</i> folder: one web page, "
+               "<i>Show report 2026-12-05 23-12.html</i>, that opens in any browser, "
+               "prints on one or two pages and needs no internet. <b>Open report</b> in "
+               "the takes and markers panel opens the newest one."))
+    s.append(picture("report", "The top of a show report: nothing to warn about, the "
+                     "recording, its takes, the setlist's timing and the markers.",
+                     width=4.4 * inch))
+    s += bullets([
+        "At the top, anything that needs a look: tracks that <b>clipped</b> (two or "
+        "more samples in a row at full scale) and tracks with <b>no signal</b> (never "
+        "above −60 dBFS), e.g. a channel that was never patched. Otherwise it says "
+        "<i>No warnings</i>.",
+        "The recording: folder, device, sample rate and format, start and stop times, "
+        "length, takes and splices, dropouts, and whether the backup copy is complete.",
+        "The setlist: each song's planned and actual length, and how far ahead or "
+        "behind the set was at its start.",
+        "Every marker, and a table of every recorded track with its peak, average "
+        "level, clipped runs and signal. A printed play track that sent nothing shows "
+        "<i>silent</i>, which is not a warning.",
+        "The levels are measured by the disk writer while it records, so the report is "
+        "ready a moment after Stop. They are kept with each take in "
+        "<i>session.json</i>.",
+        "<b>Make report</b> writes a new report for the open recording folder at any "
+        "time, also for recordings made before version 0.7: their files are measured "
+        "first, with the progress and <i>Cancel report</i> in the status bar. Dropouts "
+        "and the backup's result are only known to the report written at Stop.",
+        "A report never replaces another; a second one in the same minute gets "
+        "<i>2</i> added to its name. Nothing else is written.",
+    ])
+    h2(s, "Big clock")
+    s.append(p("<i>View → Big clock</i>, or <b>Big clock</b> in the transport, opens the "
+               "clock in its own window. Move it to a second monitor or a screen on the "
+               "desk, make it as large as you like, or full screen: the text grows with "
+               "the window. It reopens where you left it."))
+    s.append(picture("big-clock", "The Big clock while recording, with a setlist.",
+                     width=4.6 * inch))
+    s += bullets([
+        "<b>State and time</b>: <i>REC</i> in a red frame while recording, <i>PLAY</i> "
+        "in green during playback, <i>STOP</i> in grey. The time is the same as the "
+        "transport's: the recording time (counting the pre-roll), the playhead, or "
+        "where it stopped.",
+        "<b>Time of day</b>, 24-hour, or 12-hour with <i>12-hour time of day</i> in "
+        "<i>View → Big clock lines</i>.",
+        "With a setlist: <b>Song</b>, its time against its target (orange once past "
+        "it), <b>Set</b> ahead or behind (orange when behind) and <b>Next</b>, with "
+        "<i>(waits for Go)</i> when the next song starts only with Go.",
+        "A <b>warning</b> line only when something needs you, the most serious first: "
+        "disk time under 30 minutes (main or backup drive), dropouts, the backup "
+        "stopped, pre-roll waiting for a signal, play-track underruns.",
+        "Right-click the clock (or <i>View → Big clock lines</i>) to switch lines on "
+        "or off. Double-click or " + key("F11") + " for full screen; " + key("Esc")
+        + " leaves it.",
+        "The clock only shows: keys pressed in its window never reach the recorder, so "
+        "nothing can be started or stopped from it. Closing it changes nothing else.",
+        "The phone has the same clock, read-only (chapter 15).",
     ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
@@ -1298,9 +1379,9 @@ def content():
                "may span splices."))
 
     # 14 ---------------------------------------------------------------
-    chapter(s, 14, "Exporting stems", "Working with songs",
+    chapter(s, 14, "Exporting and bouncing", "Working with songs",
             "Export a song, or every song at once, as a set of stems for a mix, a "
-            "release or the artist.")
+            "release or the artist; or bounce the mix to a stereo file for the band.")
     h2(s, "Export the selection")
     s += steps([
         "Select the range (chapter 13), e.g. double-click between two markers.",
@@ -1376,11 +1457,61 @@ def content():
         "name. Pro Tools and Logic have no open session format: import the WAVs, which "
         "line up by their time stamps.",
     ])
+    h2(s, "Bounce the mix")
+    s.append(p("<i>File → Bounce mix…</i> (or <b>Bounce…</b> in the lanes toolbar) "
+               "renders the stereo mix (chapter 12) from the recorded files into "
+               "stereo files the band can play anywhere. It runs in the background, "
+               "much faster than real time, and needs no audio device."))
+    s.append(picture("bounce", "Bounce mix: one MP3 per song, normalized to −16 LUFS.",
+                     width=3.6 * inch))
+    s += steps([
+        "Choose what to bounce: <b>the whole recording</b> (one file), <b>the "
+        "selection</b>, <b>one file per song</b> or <b>one file per marker-to-marker "
+        "section</b>. Each choice shows how many files it makes.",
+        "Choose the <b>format</b>: MP3 (128 to 320 kbps, 256 by default), FLAC or WAV "
+        "(both 24-bit).",
+        "Leave <b>Normalize to</b> on for files at an even loudness (below), and tick "
+        "<b>Include the click</b> only if the band wants to hear it.",
+        "Click <b>Bounce</b>. The progress shows in the status bar, with <i>Cancel "
+        "bounce</i>.",
+    ])
+    s.append(picture("bounce-done", "When it is done: each file's length, loudness and "
+                     "peak, and with Share on, the QR code for the band's phones.",
+                     width=4.2 * inch))
+    s += bullets([
+        "It sounds like playback with the stereo mix on: the mix's levels, pans, mutes "
+        "and polarity, the master, and the section mixes, switching at each marker. "
+        "Lane mute and solo are for listening and do not apply, so a soloed lane never "
+        "spoils a bounce. Splices join seamlessly.",
+        "<b>One file per song</b> runs from each song's start marker to its end "
+        "marker (else to the next song), named and numbered from the setlist: "
+        "<i>01 Opener.mp3</i>, <i>02 Ballad.mp3</i>…",
+        "<b>Normalize</b> measures each file and sets it to the target loudness "
+        "(−16 LUFS by default; −14 suits streaming services, and anything from −23 "
+        "to −9 can be set), with a true-peak limiter that keeps it at or under −1 "
+        "dBTP. Without it, the master level and the stereo mix's safety limiter apply, "
+        "as you hear it.",
+        "The click is bounced from its printed file (chapter 9), so it is only "
+        "possible where the click was printed.",
+        "Files are tagged with the song (or section), the show and the date. MP3s carry "
+        "a LAME header, so players that read it play the songs gaplessly. A recording "
+        "above 48 kHz is bounced to MP3 at 48 kHz; FLAC and WAV keep the recording's "
+        "rate.",
+        "Everything goes into a new folder, <i>Exports/Mix 2026-12-05 23-40/</i>. "
+        "Files are written as <i>.part</i> and renamed when complete, and Cancel "
+        "removes only the unfinished one. Nothing is overwritten and the recording is "
+        "only read.",
+        "Bouncing waits until the recording stops, and pressing Record cancels a "
+        "running bounce: the show comes first.",
+        "<b>Open folder</b> shows the files. With Share on (chapter 15) the band "
+        "downloads them to their phones straight away.",
+    ])
 
     # 15 ---------------------------------------------------------------
     chapter(s, 15, "Remote control", "From the stage",
             "Run the transport, drop markers, record and splice from a phone or an OSC "
-            "controller, e.g. while you walk the room or stand at the monitor desk.")
+            "controller, e.g. while you walk the room or stand at the monitor desk; "
+            "show the clock on a phone, and share the bounces with the band.")
     s.append(p("The remote is <b>off</b> until you switch it on, and while it is off the "
                "app opens no network port. Mute, solo, arming, track settings, recording "
                "folders and export stay at the computer."))
@@ -1502,6 +1633,48 @@ def content():
         "Ports can be changed under <b>Ports</b> if 8010 or 9010 is taken. If a port is "
         "in use, the status bar shows <i>Remote: error</i>; the app keeps working.",
     ])
+    h2(s, "Share files with the band")
+    s.append(p("After the show, the band can take the bounces and the show report home "
+               "on their phones. In <i>Options → Remote control</i>, tick <b>Share "
+               "files to phones</b>. It works with the remote off: only the web page "
+               "starts, OSC stays closed, and the status bar shows <b>Share on</b>."))
+    s.append(picture("share", "Share files to phones: the Files page's address and "
+                     "QR code, the Clock page and the share code.", width=4.2 * inch))
+    s += bullets([
+        "The band scans the QR code (also in the <i>Bounce finished</i> window) and the "
+        "<b>Files</b> page opens: each bounce folder with its files, sizes and lengths, "
+        "and the show reports, newest first. Tap a file to download it, or "
+        "<b>Download all</b> for a bounce folder as one zip.",
+        "The <b>share code</b> (six letters and digits, in the QR code) is not the "
+        "remote's PIN: it downloads files and shows the Clock page, and nothing else. "
+        "No transport, no markers, no commands. <b>New code</b> makes another, and "
+        "phones must scan again.",
+        "Only files the app made are offered: the bounces in <i>Exports</i> and the "
+        "reports in <i>Reports</i>. Nothing else in the folder can be reached, and a "
+        "file still being written is never listed.",
+        "Nothing is downloaded while recording: the page says so, and pressing Record "
+        "stops downloads in progress, so the network and the disk are the show's.",
+        "Each download is listed in the status line and the log with the phone's "
+        "address. Five wrong codes lock a phone out for 60 seconds, as with the PIN.",
+    ])
+    h2(s, "The Clock page")
+    s.append(p("The Big clock (chapter 6) is also on the phone, for the drummer, the "
+               "stage manager or the monitor engineer. Open <i>/clock</i> on the app's "
+               "address (e.g. <i>http://192.168.1.20:8010/clock</i>), tap <b>Clock</b> "
+               "at the top of the phone page or the Files page, or copy the link from "
+               "the Remote control window."))
+    s.append(picture("phone-clock", "The Clock page on a phone held sideways.",
+                     width=4.2 * inch))
+    s += bullets([
+        "It opens with the remote's PIN or with the share code. Give the share code to "
+        "anyone who only needs to see the clock: it gives no control of the recorder.",
+        "The same lines as the Big clock, about four times a second. The page has no "
+        "buttons at all.",
+        "Hold the phone sideways. The page asks the phone to keep the screen on, which "
+        "current Safari and Chrome do; otherwise switch off auto-lock while you need it.",
+        "The phone always shows every line that applies; 12-hour or 24-hour time "
+        "follows the app's setting.",
+    ])
 
     # 16 ---------------------------------------------------------------
     chapter(s, 16, "Keyboard shortcuts", "Reference")
@@ -1525,6 +1698,8 @@ def content():
         ["Ctrl + mouse wheel", "Zoom the timeline"],
         ["Shift + mouse wheel", "Scroll the timeline"],
         ["Hold Stop 1 s, or double-click", "Stop recording"],
+        [key("F11") + " or double-click", "Big clock: full screen on / off (" + key("Esc")
+         + " leaves it)"],
     ], [2.1 * inch, W - 2.1 * inch]))
 
     # 17 ---------------------------------------------------------------
@@ -1536,7 +1711,9 @@ def content():
   Audio/
     T001/  Kick In_001.wav  Kick Out_001.wav  ...
     T002/  Kick In_002.wav  ...
-  Exports/                  stems you export
+  Exports/                  stems, DAW projects and bounces you make
+    Mix 2026-12-05 23-40/   01 Opener.mp3  02 Ballad.mp3  ...
+  Reports/                  Show report 2026-12-05 23-12.html
   Peaks/                    waveform cache, rebuilt when missing
   Recovery/                 autosave while recording
 
@@ -1557,7 +1734,8 @@ Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same l
         "<i>session.json</i> and <i>.osmt</i> show files are plain JSON, format "
         "version 2 since 0.3 (older files open and are saved as version 2). The show "
         "holds the mix and the songs' mixes; <i>session.json</i> holds the markers' "
-        "section mixes. The "
+        "section mixes and, since 0.7, each take file's level statistics for the show "
+        "report. The "
         "<i>Peaks</i> folder only speeds up waveforms and can be deleted.",
         "Play-track media lives next to the show file in <i>&lt;show name&gt; Media/</i> "
         "(mono 32-bit float WAVs, with its own <i>Peaks</i> cache). The show refers to "
@@ -1576,8 +1754,9 @@ Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same l
     s.append(p("The transport shows how much recording time the free space holds for "
                "the armed tracks."))
     h2(s, "Settings and log")
-    s.append(p("Settings (last device, recent shows and folders, auto-splice, remote, "
-               "backup folder, MIDI, stereo-mix output, DAW export choices) are kept "
+    s.append(p("Settings (last device, recent shows and folders, auto-splice, remote "
+               "and Share, backup folder, MIDI, stereo-mix output, DAW export and "
+               "bounce choices, the Big clock's place and lines) are kept "
                "in your user configuration folder under <i>Open Soundcheck MT</i>. The "
                "log of the last run is <i>osmt.log</i> in the app's local data folder: on "
                "Windows <i>%LOCALAPPDATA%\\CraftedAudio\\Open Soundcheck MT\\data</i>, on "
@@ -1603,6 +1782,9 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --sections
 osmt-cli export --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --name "Song 3"
 osmt-cli export --folder "D:/Shows/2026-12-05" --daw reaper
 osmt-cli export --folder "D:/Shows/2026-12-05" --daw dawproject --no-mix
+osmt-cli bounce --folder "D:/Shows/2026-12-05" --songs
+osmt-cli bounce --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --format flac --no-normalize
+osmt-cli report --folder "D:/Shows/2026-12-05"
 osmt-cli console-mix --kind yamaha --address 192.168.1.60 --show MyTour.osmt --save
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 osmt-cli console-watch --kind yamaha --address 192.168.1.60
@@ -1632,6 +1814,14 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "alone writes a project for the whole recording; with a range, take or sections "
         "it also writes one next to each set of stems. The mix is included unless "
         "<i>--no-mix</i> is given.",
+        "<b>bounce</b>: the stereo mix of the whole recording, or <i>--songs</i>, "
+        "<i>--sections</i> or <i>--range A-B</i>; <i>--format mp3</i> (default), "
+        "<i>flac</i> or <i>wav</i>; <i>--bitrate</i> 128 to 320 (default 256); "
+        "<i>--lufs -16</i> or <i>--no-normalize</i>; <i>--click</i> includes the "
+        "printed click. Files go into a new <i>Exports/Mix …</i> folder.",
+        "<b>report</b>: writes a show report for any recording folder into "
+        "<i>Reports/</i>, measuring older recordings' files first. <b>record</b> "
+        "writes one by itself when it stops.",
         "<b>--stereo-out DEVICE[:LEFT]</b> on <b>play</b> and <b>record</b>: the stereo "
         "mix of the show's mix on another device (a number or name), <i>default</i> "
         "(the computer's output) or <i>main</i> (a pair of the main device's outputs). "
@@ -1718,6 +1908,23 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
          "check the network. Channels beyond the console's inputs never answer."],
         ["<i>Remote: error</i> in the status bar", "Another program uses the port. "
          "Change it under <i>Options → Remote control → Ports</i>."],
+        ["<i>Bounce mix…</i> is greyed out", "Stop the recording first, and open a "
+         "recording folder that has takes. Only one bounce runs at a time."],
+        ["A bounce with the click is refused", "The click is bounced from its printed "
+         "file. Switch on <b>Print</b> on the click's play track (chapter 9) for the "
+         "next show, or untick <i>Include the click</i>."],
+        ["The band's phones cannot open the Files page", "Check that <b>Share on</b> "
+         "shows in the status bar and the phones are on the computer's network (not a "
+         "guest Wi-Fi), and allow the app through the firewall. After <i>New code</i>, "
+         "phones must scan the QR code again."],
+        ["The Files page says downloads are paused", "A recording is running. "
+         "Downloads work again when it stops."],
+        ["The report shows <i>No signal</i> on a track", "That input never reached "
+         "−60 dBFS: check the patch, the cable and the console's direct out for that "
+         "channel before the next show."],
+        ["The phone's screen turns off on the Clock page", "The browser could not keep "
+         "it on (older phones, or low-power mode). Switch off auto-lock while you need "
+         "the clock."],
     ]
     s.append(table(rows, [1.9 * inch, W - 1.9 * inch]))
     s.append(p("If something else goes wrong, the log (chapter 17) usually says why. "

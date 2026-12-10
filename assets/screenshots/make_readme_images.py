@@ -21,6 +21,13 @@ phone-playback.png (500 x 1000 CSS px at 2x, headless Edge or Chrome):
         "http://127.0.0.1:8010/#pin=0427&page=playback"
     (then /osmt/record, and the same with page=show into phone-show.png)
 
+The manual's Clock page shot is the same, landscape (MSYS_NO_PATHCONV=1 for
+osc_send in Git Bash; --time sets the clock's time of day):
+
+    remote_demo -- 0427 --local --time 21:14, then /osmt/record
+    msedge --headless=new --window-size=844,390 --force-device-scale-factor=2
+        --screenshot=shots/phone-clock.png "http://127.0.0.1:8010/clock#pin=0427"
+
 Writes the PNGs next to this script. Needs Pillow.
 """
 import sys
@@ -42,6 +49,7 @@ IMAGES = {
     "soundcheck": ("readme-soundcheck", None, 1600),
     "export-daw": ("readme-export-daw", (704, 482, 1296, 768), None),
     "mixer": ("readme-mixer", (0, 140, 1536, 1012), 1200),
+    "bounce": ("readme-bounce", (18, 20, 572, 470), None),
     "phone-show": ("phone-show", (0, 0, 1000, 1500), 500),
     "phone-playback": ("phone-playback", (0, 0, 1000, 1500), 500),
 }

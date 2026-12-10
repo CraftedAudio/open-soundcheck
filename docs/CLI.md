@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Command line and remote control
 
-Reference for `osmt-cli` (record, play and export without the GUI) and for the OSC and phone remote. The [user manual](manual/OpenSoundcheckMT-Manual.pdf) covers the same in chapters 14 and 17.
+Reference for `osmt-cli` (record, play and export without the GUI) and for the OSC and phone remote. The [user manual](manual/OpenSoundcheckMT-Manual.pdf) covers the same in chapters 15 and 18.
 
 ## Command-line tool
 
@@ -97,11 +97,14 @@ Run the transport, add markers, record, splice and stop from a phone or an OSC c
 
 The first time, your OS may ask whether to allow the app on the network. OSC has no PIN, so use the remote only on a network you trust. Every remote action is logged with the sender's address.
 
+**Share and the Clock page (v0.7).** *Share files to phones* in the same window starts the web page even with the remote off (OSC stays closed). The band opens `http://192.168.1.20:8010/files` (the QR code carries the 6-character share code) to download the bounces and show reports; the share code opens no command and no status. The read-only Big clock is at `/clock`, with the PIN or the share code: it shows the state, time, time of day, song, set, next song and warnings, and has no buttons. Its data is `GET /api/clock` with the PIN in `X-OSMT-PIN` or the code in `X-OSMT-SHARE`.
+
 To try the remote without the app, with a pretend show that prints every command it gets:
 
 ```sh
 cargo run -p osmt-remote --example remote_demo            # prints the phone address and a random PIN
 cargo run -p osmt-remote --example remote_demo -- 1234    # with this PIN
+cargo run -p osmt-remote --example remote_demo -- 1234 --time 21:14   # the Clock page's time of day from 21:14
 ```
 
 Open the printed address on a phone on the same network. The first time, your OS may ask whether to allow the program on the network.

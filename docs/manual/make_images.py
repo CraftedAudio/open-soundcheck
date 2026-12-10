@@ -10,8 +10,10 @@ The screenshots come from the real app, driven by
 
 The second run is the README scenario (setlist, play tracks, click); a few
 of the manual's pictures are cut from it. The phone pages (phone-show.png,
-phone-playback.png) are browser shots into the same folder, as described in
-assets/screenshots/make_readme_images.py. Run from a neutral folder: the
+phone-playback.png, phone-clock.png) are browser shots into the same folder,
+as described in assets/screenshots/make_readme_images.py; report.png is a
+browser shot (1000 x 1400 CSS px at 1.5x) of the show report the README run
+writes into its recording folder's Reports/. Run from a neutral folder: the
 status bar shows the work dir's path.
 
 Writes docs/manual/images/ (full shots, crops, the annotated window tour).
@@ -32,7 +34,7 @@ CREAM = (245, 239, 230)
 # Crops (left, top, right, bottom) in screenshot pixels.
 CROPS = {
     "bars": ("hero", (0, 0, 2000, 134)),
-    "transport": ("hero", (0, 62, 1660, 134)),
+    "transport": ("hero", (0, 62, 2000, 134)),
     "lane-headers": ("soundcheck", (0, 175, 425, 508)),
     "selection": ("soundcheck", (470, 140, 1615, 660)),
     "takes-panel": ("soundcheck", (1620, 135, 2000, 420)),
@@ -41,7 +43,7 @@ CROPS = {
     "export-selection": ("export-selection", (704, 506, 1294, 746)),
     "export-sections": ("export-sections", (704, 484, 1294, 768)),
     "about": ("about", (812, 18, 1342, 382)),
-    "remote": ("remote", (16, 22, 598, 736)),
+    "remote": ("remote", (16, 22, 598, 600)),
     # From the README scenario's shots.
     "setlist": ("readme-setlist", (18, 20, 1062, 306)),
     "setlist-bar": ("readme-hero", (0, 98, 1545, 136)),
@@ -50,13 +52,17 @@ CROPS = {
     "mixer": ("readme-mixer", (0, 140, 1536, 1012)),
     "stereo": ("readme-stereo", (18, 26, 572, 430)),
     "grab": ("readme-grab", (18, 448, 798, 1100)),
+    "bounce": ("readme-bounce", (18, 20, 572, 470)),
+    "bounce-done": ("readme-bounce-done", (18, 20, 672, 500)),
+    "share": ("readme-share", (18, 236, 672, 744)),
+    "big-clock": ("readme-clock", (18, 20, 922, 526)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
 CALLOUTS = {
     1: (790, 16),
     2: (1462, 46),
-    3: (1822, 82),
+    3: (1955, 82),
     4: (420, 117),
     5: (1388, 157),
     6: (1520, 186),
@@ -80,7 +86,8 @@ def main(shots: Path, fonts: Path):
     for name in ["hero", "soundcheck", "meter-bridge", "show-editor",
                  "export-selection", "export-sections", "about", "remote",
                  "readme-hero", "readme-setlist", "readme-export-daw", "readme-mixer",
-                 "readme-stereo", "readme-grab"]:
+                 "readme-stereo", "readme-grab", "readme-bounce", "readme-bounce-done",
+                 "readme-share", "readme-clock"]:
         src = shots / f"{name}.png"
         if not src.exists():
             src = shots / f"{name}.ppm"
@@ -109,6 +116,20 @@ def main(shots: Path, fonts: Path):
             continue
         img = Image.open(shots / f"{src}.png").convert("RGB").crop((0, 0, 1000, 1500))
         img.resize((500, 750), Image.LANCZOS).save(OUT / f"{out}.png", optimize=True)
+
+    # The phone's Clock page (844 x 390 CSS px at 2x) and the top of the
+    # show report (1000 px wide at 1.5x), both browser shots.
+    for src, out, box, size in [
+        ("phone-clock", "phone-clock", None, (844, 390)),
+        ("report", "report", (225, 0, 1275, 1160), (700, 773)),
+    ]:
+        if not (shots / f"{src}.png").exists():
+            print("kept", out, "(no", src + ".png)")
+            continue
+        img = Image.open(shots / f"{src}.png").convert("RGB")
+        if box:
+            img = img.crop(box)
+        img.resize(size, Image.LANCZOS).save(OUT / f"{out}.png", optimize=True)
 
     print("images written to", OUT)
 
