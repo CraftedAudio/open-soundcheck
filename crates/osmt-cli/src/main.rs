@@ -307,7 +307,8 @@ enum Command {
         #[arg(long)]
         address: String,
         /// Show config (.osmt): print what would change in its base mix,
-        /// console channel N to the track on channel N.
+        /// console channel N to the tracks that take it (each track's
+        /// console channel, normally its channel number).
         #[arg(long)]
         show: Option<PathBuf>,
         /// With --show: the Nth console channel to track N instead.
@@ -319,6 +320,24 @@ enum Command {
         save: bool,
         /// Wait for each reply this long, in milliseconds; a channel that
         /// does not answer is left unchanged.
+        #[arg(long, default_value_t = 1000)]
+        timeout_ms: u64,
+    },
+    /// Read which channel strip feeds each USB output of a Behringer Wing
+    /// (read-only), and with --show each track's console channel from it.
+    WingRouting {
+        /// Wing IP address or host name, optionally with :port.
+        #[arg(long)]
+        address: String,
+        /// Show config (.osmt): print each track's console channel before
+        /// and after (the track on channel N is recorded from USB output N).
+        #[arg(long)]
+        show: Option<PathBuf>,
+        /// With --show: save the console channels in the show. Tracks whose
+        /// source is on several strips keep theirs.
+        #[arg(long, requires = "show")]
+        save: bool,
+        /// Wait for each reply this long, in milliseconds.
         #[arg(long, default_value_t = 1000)]
         timeout_ms: u64,
     },
@@ -522,6 +541,17 @@ fn main() -> Result<()> {
                 track_order,
                 save,
             }),
+            Duration::from_millis(timeout_ms),
+        ),
+        Command::WingRouting {
+            address,
+            show,
+            save,
+            timeout_ms,
+        } => console::wing_routing(
+            &address,
+            show.as_deref(),
+            save,
             Duration::from_millis(timeout_ms),
         ),
         Command::ConsoleWatch {

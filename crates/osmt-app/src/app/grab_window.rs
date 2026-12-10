@@ -234,7 +234,10 @@ impl OsmtApp {
             ui.radio_value(
                 &mut self.grab.mapping,
                 Mapping::ByChannel,
-                "the track on that channel",
+                "each track's console channel",
+            )
+            .on_hover_text(
+                "Normally the track on that channel; set a different console channel in the Show editor's Console column.",
             );
             ui.radio_value(
                 &mut self.grab.mapping,
@@ -344,7 +347,13 @@ fn grab_table(ui: &mut Ui, plan: &MixPlan) {
                             continue;
                         }
                         mix_cell(ui, row, |m| level_text(m.level_db));
-                        mix_cell(ui, row, |m| pan_text(m.pan));
+                        if row.pan_kept {
+                            ui.label(RichText::new("kept").weak()).on_hover_text(
+                                "This console channel feeds several tracks (a stereo strip): each keeps its own pan.",
+                            );
+                        } else {
+                            mix_cell(ui, row, |m| pan_text(m.pan));
+                        }
                         mix_cell(ui, row, |m| if m.mute { "muted" } else { "–" }.to_owned());
                         ui.end_row();
                     }

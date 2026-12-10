@@ -30,6 +30,7 @@ pub mod midi_window;
 mod mixer;
 pub mod play_lanes;
 pub mod remote_window;
+mod routing_window;
 pub mod setlist_window;
 pub mod stereo_window;
 
@@ -164,6 +165,7 @@ pub struct OsmtApp {
     pub stereo: stereo_window::StereoWindow,
     /// The Grab mix window (FR-41).
     grab: grab_window::GrabWindow,
+    routing: routing_window::RoutingWindow,
     /// Bounce mix (FR-42).
     bounce: bounce_window::BounceWindow,
     /// The Big clock window (FR-47).
@@ -211,6 +213,7 @@ impl OsmtApp {
             play_lanes: play_lanes::PlayLanes::default(),
             stereo: stereo_window::StereoWindow::default(),
             grab: grab_window::GrabWindow::default(),
+            routing: routing_window::RoutingWindow::default(),
             bounce: bounce_window::BounceWindow::default(),
             clock: clock_window::ClockWindow::default(),
         }
@@ -262,6 +265,7 @@ impl OsmtApp {
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.grab_window(&ctx);
+        self.routing_window(&ctx);
         self.bounce_windows(&ctx);
         self.setlist_window(&ctx);
         self.big_clock_window(&ctx, now);
@@ -2434,6 +2438,20 @@ Click to switch on or off; right-click for the length.",
             if ui.button("Import names…").clicked() {
                 self.console.import_open = true;
             }
+            let wing = self.ctl.console_settings().kind == osmt_console::ConsoleKind::Wing;
+            if ui
+                .add_enabled(wing, Button::new("Console channels from Wing…"))
+                .on_hover_text(
+                    "Read which Wing channel strip feeds each USB output, so names, colors and the mix grab come from the right strip",
+                )
+                .on_disabled_hover_text(
+                    "Set Options → Console to a Behringer Wing. For other consoles, set each track's console channel in the Console column.",
+                )
+                .clicked()
+            {
+                let ctx = ui.ctx().clone();
+                self.start_routing(&ctx);
+            }
             if ui.button("Arm all").clicked() {
                 self.ctl.arm_all();
             }
@@ -2462,12 +2480,15 @@ Click to switch on or off; right-click for the length.",
             .show(ui, |ui| {
                 egui::Grid::new("show-grid")
                     .striped(true)
-                    .num_columns(7)
+                    .num_columns(8)
                     .show(ui, |ui| {
                         ui.strong("#");
                         ui.strong("Name");
                         ui.strong("Mode");
                         ui.strong("Channel");
+                        ui.strong("Console").on_hover_text(
+                            "The console channel strip this track's name, color and fader come from (Import names, Grab mix). Normally the same number as its channel.",
+                        );
                         ui.strong("Send");
                         ui.strong("Color");
                         ui.strong("");
@@ -2519,6 +2540,7 @@ Click to switch on or off; right-click for the length.",
                             {
                                 let _ = self.ctl.edit_show(|s| s.set_channel(t.id, ch));
                             }
+                            self.console_route_cell(ui, t);
                             let targets = if sel {
                                 self.selection.ids()
                             } else {
@@ -2565,6 +2587,47 @@ Click to switch on or off; right-click for the length.",
                         }
                     });
             });
+    }
+
+    /// The show editor's Console cell: which console channel strip the
+    /// track's name, color and fader come from (v0.7.1).
+    fn console_route_cell(&mut self, ui: &mut Ui, t: &Track) {
+        use osmt_console::ConsoleRoute;
+        let text = routing_window::route_text(t.console, t.channel);
+        let mut route = t.console;
+        let shown = if t.console.is_some() {
+            RichText::new(text).color(Color32::from_rgb(240, 200, 60))
+        } else {
+            RichText::new(text).weak()
+        };
+        egui::ComboBox::from_id_salt(("console-route", t.id))
+            .width(74.0)
+            .selected_text(shown)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut route, None, format!("Same as channel ({})", t.channel));
+                ui.selectable_value(
+                    &mut route,
+                    Some(ConsoleRoute::None),
+                    "None (not on a fader)",
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Console channel");
+                    let mut n = match route {
+                        Some(ConsoleRoute::Channel(n)) => n,
+                        _ => t.channel,
+                    };
+                    if ui
+                        .add(egui::DragValue::new(&mut n).range(1..=256).speed(0.1))
+                        .changed()
+                    {
+                        route = Some(ConsoleRoute::Channel(n));
+                    }
+                });
+            });
+        if route != t.console {
+            let r = self.ctl.set_console_route(t.id, route);
+            self.report(r);
+        }
     }
 
     fn paste_window(&mut self, ctx: &egui::Context) {

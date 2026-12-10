@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `osmt-cli console-names`, `console-watch` and `console-mix`: read
-//! channel names from a console, watch it for scene recalls (FR-28), and
-//! grab its fader levels, mutes and pans (FR-41).
+//! `osmt-cli console-names`, `console-watch`, `console-mix` and
+//! `wing-routing`: read channel names from a console, watch it for scene
+//! recalls (FR-28), grab its fader levels, mutes and pans (FR-41), and
+//! find which Wing strip feeds each USB output (v0.7.1).
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use osmt_console::{
-    read_console, read_console_mix, scene_marker_name, ConsoleKind, ConsoleMixRead,
-    ConsoleSettings, Mapping, MixPlan, SceneWatch, WatchEvent, WatchTiming,
+    read_console, read_console_mix, read_wing_routing, scene_marker_name, ConsoleKind,
+    ConsoleMixRead, ConsoleRoute, ConsoleSettings, Mapping, MixPlan, RoutePlan, SceneWatch,
+    UsbStrip, WatchEvent, WatchTiming,
 };
 use osmt_core::{MixEdit, ShowConfig, TrackMix, MIX_OFF_DB};
 
@@ -232,6 +235,93 @@ pub fn console_mix(
         "{} tracks changed; saved the show's base mix.",
         changes.len()
     );
+    Ok(())
+}
+
+fn route_text(route: Option<ConsoleRoute>, channel: u32) -> String {
+    match route {
+        None => format!("ch {channel}"),
+        Some(ConsoleRoute::Channel(n)) => format!("ch {n}"),
+        Some(ConsoleRoute::None) => "none".to_owned(),
+    }
+}
+
+fn strip_text(s: &UsbStrip) -> String {
+    match s {
+        UsbStrip::Strip(n) => format!("ch {n}"),
+        UsbStrip::Ambiguous(v) => {
+            let l: Vec<String> = v.iter().map(|n| format!("ch {n}")).collect();
+            format!("several: {}", l.join(", "))
+        }
+        UsbStrip::NoStrip => "no channel strip".to_owned(),
+        UsbStrip::Unknown => "no answer".to_owned(),
+    }
+}
+
+/// Reads a Wing's routing and prints which strip feeds each USB output; with
+/// a show, prints each track's console channel before and after and, with
+/// `save`, saves them in the show.
+pub fn wing_routing(
+    address: &str,
+    show: Option<&Path>,
+    save: bool,
+    timeout: Duration,
+) -> Result<()> {
+    let console = ConsoleSettings::new(ConsoleKind::Wing, address);
+    eprintln!("Reading the routing of {} (read-only)…", describe(&console));
+    let mut last = 0;
+    let read = read_wing_routing(&console, timeout, &mut |done, total| {
+        if done >= last + 8 || done == total {
+            last = done;
+            eprint!("\r  {done}/{total}");
+            let _ = std::io::stderr().flush();
+        }
+        true
+    })?;
+    eprintln!();
+    let matches = read.matches();
+    let Some(path) = show else {
+        for m in &matches {
+            if m.strip != UsbStrip::NoStrip || m.source != "off" {
+                println!(
+                    "USB {:>2}  {:<20} {}",
+                    m.usb,
+                    m.source,
+                    strip_text(&m.strip)
+                );
+            }
+        }
+        return Ok(());
+    };
+    let mut cfg =
+        ShowConfig::load(path).with_context(|| format!("loading show {}", path.display()))?;
+    let plan = RoutePlan::new(&cfg, &matches);
+    for r in &plan.rows {
+        let track = format!("{} {}", r.track_number, r.track_name);
+        let old = route_text(r.old, r.channel);
+        let Some(m) = &r.found else {
+            println!(
+                "{track:<24} ch {:>3}  above the USB outputs: {old}",
+                r.channel
+            );
+            continue;
+        };
+        let new = match r.new {
+            Some(n) if r.changes() => format!("{old} -> {}", route_text(n, r.channel)),
+            Some(_) => old,
+            None => format!("{old} (unchanged: {})", strip_text(&m.strip)),
+        };
+        println!("{track:<24} USB {:>2}  {:<20} {new}", m.usb, m.source);
+    }
+    let n = plan.change_count();
+    if !save {
+        eprintln!("{n} tracks would change. Add --save to save the console channels in the show.");
+        return Ok(());
+    }
+    plan.apply(&mut cfg, &BTreeMap::new())?;
+    cfg.save(path)
+        .with_context(|| format!("saving show {}", path.display()))?;
+    eprintln!("{n} tracks changed; saved the show.");
     Ok(())
 }
 

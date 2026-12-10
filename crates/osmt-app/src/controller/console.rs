@@ -10,8 +10,11 @@
 //! console marker also starts a song for auto-markers (FR-27).
 
 use crossbeam_channel::{unbounded, Receiver};
+use std::collections::BTreeMap;
+
 use osmt_console::{
-    scene_marker_name, ConsoleSettings, ImportPlan, SceneWatch, WatchEvent, WatchTiming,
+    scene_marker_name, ConsoleRoute, ConsoleSettings, ImportPlan, RoutePlan, SceneWatch,
+    WatchEvent, WatchTiming,
 };
 use osmt_core::MarkerSource;
 
@@ -104,6 +107,37 @@ impl Controller {
         }
         let n = self.edit_show(|s| plan.apply(s))?;
         self.info(format!("Imported names from {source}: {n} tracks changed."));
+        Ok(n)
+    }
+
+    /// Sets which console channel strip a track's name, color and mix come
+    /// from (v0.7.1): `None` for the strip with its channel number,
+    /// [`ConsoleRoute::None`] for no strip. Refused while recording, like
+    /// names and channels.
+    pub fn set_console_route(&mut self, id: u32, route: Option<ConsoleRoute>) -> AppResult<()> {
+        if self.rec.is_some() {
+            return msg("Console channels cannot be changed while recording.");
+        }
+        self.edit_show(|s| s.set_console_route(id, route))?;
+        Ok(())
+    }
+
+    /// Applies console channels read from a Wing's routing ([`RoutePlan`]
+    /// made from the current show), with `picks` for the ambiguous tracks
+    /// the user resolved. Refused while recording. Returns how many tracks
+    /// changed.
+    pub fn apply_console_routes(
+        &mut self,
+        plan: &RoutePlan,
+        picks: &BTreeMap<u32, ConsoleRoute>,
+    ) -> AppResult<usize> {
+        if self.rec.is_some() {
+            return msg("Console channels cannot be changed while recording.");
+        }
+        let n = self.edit_show(|s| plan.apply(s, picks))?;
+        self.info(format!(
+            "Console channels read from the Wing's routing: {n} tracks changed."
+        ));
         Ok(n)
     }
 

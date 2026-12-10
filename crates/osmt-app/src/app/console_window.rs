@@ -556,8 +556,8 @@ impl OsmtApp {
         let o = &mut self.console.options;
         ui.horizontal(|ui| {
             ui.label("Console channel goes to");
-            ui.radio_value(&mut o.mapping, Mapping::ByChannel, "the track on that channel")
-                .on_hover_text("Channel numbers stay as they are.");
+            ui.radio_value(&mut o.mapping, Mapping::ByChannel, "each track's console channel")
+                .on_hover_text("Normally the track on that channel; set a different console channel in the Show editor's Console column. Channel numbers stay as they are.");
             ui.radio_value(&mut o.mapping, Mapping::TrackOrder, "tracks in order")
                 .on_hover_text("Row 1 → track 1, row 2 → track 2…; each track also takes the row's channel number.");
         });
