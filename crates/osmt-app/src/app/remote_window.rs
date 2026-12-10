@@ -134,16 +134,22 @@ impl OsmtApp {
             return;
         }
         let mut open = true;
+        // Tall enough for the remote and the Share part with its QR code;
+        // it scrolls on a small screen.
+        let tall = (ctx.content_rect().height() - 120.0).max(300.0);
         egui::Window::new("Remote control")
             .open(&mut open)
             .default_width(460.0)
             .resizable(false)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.remote_body(ui, now);
-                    ui.separator();
-                    self.share_ui(ui, now);
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(tall)
+                    .min_scrolled_height(tall)
+                    .show(ui, |ui| {
+                        self.remote_body(ui, now);
+                        ui.separator();
+                        self.share_ui(ui, now);
+                    });
             });
         self.remote.open = open;
         if !open {

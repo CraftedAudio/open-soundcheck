@@ -45,6 +45,17 @@ impl OsmtApp {
         self.open_bounce(range);
     }
 
+    /// Whether the Bounce finished window is open (screenshots, tests).
+    pub fn bounce_done_open(&self) -> bool {
+        self.bounce.done.is_some()
+    }
+
+    /// Closes the Bounce mix and Bounce finished windows.
+    pub fn close_bounce(&mut self) {
+        self.bounce.open = false;
+        self.bounce.done = None;
+    }
+
     /// Whether the Bounce mix window is open (tests).
     pub fn bounce_open(&self) -> bool {
         self.bounce.open

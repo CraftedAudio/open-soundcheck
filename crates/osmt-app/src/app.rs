@@ -399,6 +399,11 @@ impl OsmtApp {
         !self.ctl.is_recording() && self.ctl.export_progress().is_none()
     }
 
+    /// Closes the open dialog (export, recovery, …) without acting on it.
+    pub fn close_dialog(&mut self) {
+        self.dialog = None;
+    }
+
     /// Opens the Export for DAW dialog (FR-37).
     pub fn open_export_daw(&mut self) {
         if self.ctl.can_export_daw() {

@@ -269,7 +269,7 @@ pub fn report_html(input: &ReportInput) -> String {
 
     // ---- takes
     if !s.takes.is_empty() {
-        h.push_str("<h2>Takes</h2>\n<table>\n<tr><th>Take</th><th>Name</th><th>Started</th><th>At</th><th>Length</th><th></th></tr>\n");
+        h.push_str("<h2>Takes</h2>\n<table>\n<tr><th>Take</th><th>Name</th><th>Started</th><th class=\"n\">At</th><th class=\"n\">Length</th><th></th></tr>\n");
         for t in &s.takes {
             let _ = writeln!(
                 h,
@@ -289,7 +289,7 @@ pub fn report_html(input: &ReportInput) -> String {
     if let Some(list) = s.show.setlist.as_ref().filter(|l| !l.songs.is_empty()) {
         let ranges = s.song_ranges();
         let starts = s.song_starts();
-        h.push_str("<h2>Setlist</h2>\n<table>\n<tr><th>#</th><th>Song</th><th>Planned</th><th>Actual</th><th>Difference</th><th>At its start</th></tr>\n");
+        h.push_str("<h2>Setlist</h2>\n<table>\n<tr><th>#</th><th>Song</th><th class=\"n\">Planned</th><th class=\"n\">Actual</th><th class=\"n\">Difference</th><th>At its start</th></tr>\n");
         for (pos, song) in list.songs.iter().enumerate() {
             let played: Vec<&(u32, u64, u64)> = ranges.iter().filter(|r| r.0 == song.id).collect();
             let planned = song.target_s.map_or("–".to_owned(), format_duration);
@@ -338,7 +338,7 @@ pub fn report_html(input: &ReportInput) -> String {
 
     // ---- markers
     if !s.markers.is_empty() {
-        h.push_str("<h2>Markers</h2>\n<table>\n<tr><th>At</th><th>Name</th><th>Kind</th><th>From</th></tr>\n");
+        h.push_str("<h2>Markers</h2>\n<table>\n<tr><th class=\"n\">At</th><th>Name</th><th>Kind</th><th>From</th></tr>\n");
         let mut ms: Vec<(u64, &crate::Marker)> = s
             .markers
             .iter()
@@ -371,7 +371,7 @@ pub fn report_html(input: &ReportInput) -> String {
     if tracks.is_empty() {
         h.push_str("<p>No tracks were recorded.</p>\n");
     } else {
-        h.push_str("<table>\n<tr><th>#</th><th>Name</th><th>Ch</th><th>Peak</th><th>Average</th><th>Clipped runs</th><th>Signal</th></tr>\n");
+        h.push_str("<table>\n<tr><th>#</th><th>Name</th><th class=\"n\">Ch</th><th class=\"n\">Peak</th><th class=\"n\">Average</th><th class=\"n\">Clipped runs</th><th>Signal</th></tr>\n");
         for t in &tracks {
             let (peak, avg, clips, signal) = match t.stats {
                 Some(st) => (

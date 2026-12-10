@@ -7,6 +7,7 @@
 //! cargo run -p osmt-remote --example remote_demo            # random PIN
 //! cargo run -p osmt-remote --example remote_demo -- 1234    # this PIN
 //! cargo run -p osmt-remote --example remote_demo -- --local # this computer only
+//! cargo run -p osmt-remote --example remote_demo -- --time 21:14 # clock's time of day
 //! ```
 //!
 //! Then open the printed address on a phone on the same network, or send
@@ -15,12 +16,13 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::unbounded;
 use osmt_remote::{
-    generate_pin, lan_addresses, phone_url, valid_pin, MarkerStatus, OscConfig, OscServer,
-    RemoteCommand, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WebConfig, WebServer,
+    generate_pin, lan_addresses, phone_url, valid_pin, ClockStatus, MarkerStatus, OscConfig,
+    OscServer, RemoteCommand, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WebConfig,
+    WebServer,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -32,6 +34,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(generate_pin);
     // --local: listen on this computer only (no firewall prompt, no phone).
     let local = args.iter().any(|a| a == "--local");
+    // --time HH:MM: the Clock page's time of day starts there (else UTC).
+    let day_start: Option<u64> = args
+        .iter()
+        .position(|a| a == "--time")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|t| t.split_once(':'))
+        .and_then(|(h, m)| Some(h.parse::<u64>().ok()? * 3600 + m.parse::<u64>().ok()? * 60));
+    let started = Instant::now();
     let bind = if local {
         IpAddr::V4(Ipv4Addr::LOCALHOST)
     } else {
@@ -133,6 +143,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .max_by(|a, b| a.time.total_cmp(&b.time))
             .cloned();
         s.last_marker = s.markers.iter().max_by_key(|m| m.id).cloned();
+        s.clock = clock(&s, day_start.map(|d| d + started.elapsed().as_secs()));
         board.set(s.clone());
 
         let Ok(req) = rx.recv_timeout(Duration::from_millis(100)) else {
@@ -212,5 +223,57 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             _ => println!("{:<22} (ignored in this state)", ""),
         }
+    }
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour.
+fn mmss(secs: f64) -> String {
+    let t = secs.max(0.0) as u64;
+    let (h, m, s) = (t / 3600, (t / 60) % 60, t % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// The Big clock's lines (FR-47) for the pretend show; the time of day is
+/// `day_s` seconds after midnight, else UTC (the demo has no time zone).
+fn clock(s: &RemoteStatus, day_s: Option<u64>) -> ClockStatus {
+    let t = s.position.max(0.0);
+    let main = format!(
+        "{}:{:02}:{:02}.{}",
+        (t as u64) / 3600,
+        (t as u64 / 60) % 60,
+        t as u64 % 60,
+        ((t.fract()) * 10.0) as u64
+    );
+    let day = day_s.unwrap_or_else(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    }) % 86_400;
+    let l = &s.setlist;
+    let song_time = match (l.song_time, l.song_target) {
+        (Some(e), Some(g)) => format!("{} / {}", mmss(e), mmss(g)),
+        (Some(e), None) => mmss(e),
+        _ => String::new(),
+    };
+    ClockStatus {
+        mode: s.mode,
+        main,
+        time_of_day: format!("{:02}:{:02}:{:02}", day / 3600, day / 60 % 60, day % 60),
+        setlist: !l.songs.is_empty(),
+        song: l.current.clone().unwrap_or_default(),
+        song_time,
+        song_over: matches!((l.song_time, l.song_target), (Some(e), Some(g)) if e > g),
+        set: l.pacing.clone(),
+        behind: l.ahead.is_some_and(|a| a < 0.0),
+        next: match &l.next {
+            Some(n) if l.waiting_for_go => format!("{n} (waits for Go)"),
+            Some(n) => n.clone(),
+            None => String::new(),
+        },
+        warning: (s.dropouts > 0).then(|| format!("Dropouts: {}", s.dropouts)),
     }
 }

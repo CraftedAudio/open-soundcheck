@@ -320,11 +320,18 @@ fn show() -> ShowConfig {
     s
 }
 
-fn write_takes(root: &Path, audio: &[Vec<f32>]) -> PathBuf {
+/// `songs`: the Opener and Ballad markers are the setlist's song starts
+/// (the README scenario's setlist has songs 1 to 4), for per-song bounces.
+fn write_takes(root: &Path, audio: &[Vec<f32>], songs: bool) -> PathBuf {
     let rec = root.join("Riverside Hall 2026-12-05");
     let _ = std::fs::remove_dir_all(&rec);
     let folder = RecordingFolder::create(&rec).unwrap();
-    let mut session = Session::new(show(), None);
+    let device = osmt_core::DeviceInfo {
+        host: "Fake".into(),
+        name: "Fake Device".into(),
+        channels: 32,
+    };
+    let mut session = Session::new(show(), Some(device));
     let ids: Vec<u32> = (1..=18).collect();
     for (k, (a, b)) in [(0.0, TAKE2_AT), (TAKE2_AT, LIVE_AT)]
         .into_iter()
@@ -362,6 +369,12 @@ fn write_takes(root: &Path, audio: &[Vec<f32>]) -> PathBuf {
     session
         .add_marker(2, ((SONGS[1].0 - TAKE2_AT) * RATE) as u64, "Ballad")
         .unwrap();
+    if songs {
+        for (m, song) in session.markers.iter_mut().zip([1, 2]) {
+            m.kind = Some(osmt_core::MarkerKind::SongStart);
+            m.song = Some(song);
+        }
+    }
     folder.save_session(&session).unwrap();
     rec
 }
@@ -377,6 +390,8 @@ struct Shots {
     /// Set by the screenshot callback once the image is saved.
     waiting: Option<Arc<AtomicBool>>,
     marked: bool,
+    /// The README scenario's bounce has started.
+    bounced: bool,
     /// The README scenario instead of the manual's.
     readme: bool,
 }
@@ -802,6 +817,23 @@ impl Shots {
             }
             43 => {
                 self.app.close_grab();
+                self.next();
+            }
+            // The Big clock (FR-47), as a window inside the main one so the
+            // main window's screenshot holds it.
+            44 => {
+                if t < 0.1 {
+                    ctx.set_embed_viewports(true);
+                    self.app.set_big_clock_open(true);
+                }
+                if t > 2.0 {
+                    self.shoot(ctx, "readme-clock");
+                    self.next();
+                }
+            }
+            45 => {
+                self.app.set_big_clock_open(false);
+                ctx.set_embed_viewports(false);
                 self.step = 5;
                 self.since = Instant::now();
             }
@@ -840,6 +872,63 @@ impl Shots {
                 }
                 if t > 1.0 {
                     self.shoot(ctx, "readme-export-daw");
+                    self.next();
+                }
+            }
+            // Bounce mix (FR-42): one MP3 per song.
+            9 => {
+                if t < 0.1 {
+                    self.app.close_dialog();
+                    self.app.open_bounce(osmt_core::BounceRange::Songs);
+                }
+                if t > 1.0 {
+                    self.shoot(ctx, "readme-bounce");
+                    self.next();
+                }
+            }
+            // Share on (FR-43) with a made-up network address, then the
+            // bounce; its results window shows the share QR code.
+            10 => {
+                if t < 0.1 {
+                    self.app.close_bounce();
+                    let ctl = &mut self.app.ctl;
+                    ctl.set_remote_bind(IpAddr::V4(Ipv4Addr::LOCALHOST));
+                    ctl.edit_remote(|r| {
+                        r.share = true;
+                        r.share_code = Some("K7M2QX".into());
+                    })
+                    .unwrap();
+                    self.app.remote.fixed_addresses = Some(vec![
+                        Ipv4Addr::new(192, 168, 1, 20),
+                        Ipv4Addr::new(10, 0, 0, 5),
+                    ]);
+                }
+                if !self.bounced {
+                    self.bounced = true;
+                    self.app
+                        .ctl
+                        .start_bounce(osmt_core::BounceRange::Songs)
+                        .unwrap();
+                }
+                if self.app.bounce_done_open() {
+                    self.next();
+                }
+            }
+            // The results window has faded in.
+            11 => {
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-bounce-done");
+                    self.next();
+                }
+            }
+            12 => {
+                if t < 0.1 {
+                    self.app.close_bounce();
+                    ctx.memory_mut(|m| m.reset_areas());
+                    self.app.remote.open = true;
+                }
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-share");
                     self.next();
                 }
             }
@@ -883,7 +972,7 @@ fn main() -> eframe::Result {
 
     eprintln!("synthesizing…");
     let audio = synth();
-    let rec = write_takes(&work, &audio);
+    let rec = write_takes(&work, &audio, readme);
     let live: Vec<Vec<f32>> = audio
         .iter()
         .map(|a| a[(LIVE_AT * RATE) as usize..].to_vec())
@@ -923,6 +1012,7 @@ fn main() -> eframe::Result {
                 since: Instant::now(),
                 waiting: None,
                 marked: false,
+                bounced: false,
                 readme,
             }))
         }),
