@@ -75,6 +75,10 @@ fn controller_with(dir: &Path, settings: Settings, signal: FakeSignal) -> Contro
     ctl.new_show(4).unwrap();
     ctl.arm_all();
     ctl.new_folder(&dir.join("rec")).unwrap();
+    // The new show's pre-roll channels reach the writer at a tick; tick
+    // before any input, or the input read before it is dropped with the
+    // old channels.
+    ctl.tick(Instant::now());
     ctl
 }
 
