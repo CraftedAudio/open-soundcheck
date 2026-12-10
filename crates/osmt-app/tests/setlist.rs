@@ -86,6 +86,7 @@ fn controller(dir: &Path, remote: bool) -> Controller {
                 web_port: 0,
                 pin: Some(PIN.into()),
                 address: None,
+                ..RemoteSettings::default()
             }
         })
         .unwrap();

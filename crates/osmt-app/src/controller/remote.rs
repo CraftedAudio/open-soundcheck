@@ -16,9 +16,9 @@ use osmt_core::setlist::bpm_text;
 use osmt_core::MarkerSource;
 use osmt_engine::BackupState;
 use osmt_remote::{
-    generate_pin, valid_pin, BackupStatus, MarkerStatus, OscConfig, OscServer, RemoteCommand,
-    RemoteMessage, RemoteRequest, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WakeFn,
-    WebConfig, WebServer,
+    generate_pin, generate_share_code, valid_pin, valid_share_code, BackupStatus, MarkerStatus,
+    OscConfig, OscServer, RemoteCommand, RemoteMessage, RemoteRequest, RemoteStatus, SetlistStatus,
+    ShareBoard, StatusBoard, TransportMode, WakeFn, WebConfig, WebServer,
 };
 
 use super::{msg, AppResult, Controller, Mode};
@@ -50,18 +50,22 @@ pub enum RemoteState {
     Failed(String),
 }
 
-struct Link {
+pub(super) struct Link {
     // Dropped first: the servers stop before the channel goes away.
-    osc: OscServer,
-    web: WebServer,
+    /// OSC, when the remote's commands are on.
+    osc: Option<OscServer>,
+    /// The phone page (remote on) and the Files page (Share on).
+    pub(super) web: WebServer,
     rx: Receiver<RemoteRequest>,
     board: StatusBoard,
+    /// What Share offers (FR-43).
+    pub(super) share: ShareBoard,
 }
 
 /// The controller's remote part.
 pub(super) struct RemoteCtl {
-    link: Option<Link>,
-    error: Option<String>,
+    pub(super) link: Option<Link>,
+    pub(super) error: Option<String>,
     bind: IpAddr,
     wake: Arc<OnceLock<WakeFn>>,
     note: Option<(RemoteMessage, Instant)>,
@@ -104,13 +108,23 @@ impl Controller {
 
     /// Whether the remote is listening.
     pub fn remote_state(&self) -> RemoteState {
+        if !self.settings.remote.enabled {
+            return RemoteState::Off;
+        }
         match (&self.remote.link, &self.remote.error) {
-            (Some(l), _) => RemoteState::On {
-                osc: l.osc.local_addr(),
-                web: l.web.local_addr(),
+            (
+                Some(Link {
+                    osc: Some(osc),
+                    web,
+                    ..
+                }),
+                _,
+            ) => RemoteState::On {
+                osc: osc.local_addr(),
+                web: web.local_addr(),
             },
-            (None, Some(e)) => RemoteState::Failed(e.clone()),
-            (None, None) => RemoteState::Off,
+            (_, Some(e)) => RemoteState::Failed(e.clone()),
+            _ => RemoteState::Off,
         }
     }
 
@@ -122,8 +136,9 @@ impl Controller {
         self.restart_remote();
     }
 
-    /// Changes the remote settings (ports, PIN, phone address), saves them
-    /// and restarts the remote if it is on. A PIN must be 4 digits.
+    /// Changes the remote settings (ports, PIN, phone address, Share and
+    /// its code), saves them and restarts the servers if needed. A PIN must
+    /// be 4 digits, a share code 6 letters and digits.
     pub fn edit_remote(&mut self, f: impl FnOnce(&mut RemoteSettings)) -> AppResult<()> {
         let mut r = self.settings.remote.clone();
         f(&mut r);
@@ -132,13 +147,21 @@ impl Controller {
                 return msg("The PIN must be 4 digits.");
             }
         }
+        if let Some(code) = &mut r.share_code {
+            if !valid_share_code(code) {
+                return msg("The share code must be 6 letters and digits (no I, L, O, 0 or 1).");
+            }
+            *code = code.trim().to_ascii_uppercase();
+        }
         if r == self.settings.remote {
             return Ok(());
         }
         let restart = r.enabled != self.settings.remote.enabled
             || r.osc_port != self.settings.remote.osc_port
             || r.web_port != self.settings.remote.web_port
-            || r.pin != self.settings.remote.pin;
+            || r.pin != self.settings.remote.pin
+            || r.share != self.settings.remote.share
+            || r.share_code != self.settings.remote.share_code;
         self.edit_settings(|s| s.remote = r);
         if restart {
             self.restart_remote();
@@ -146,70 +169,104 @@ impl Controller {
         Ok(())
     }
 
-    /// Starts the remote if the settings say it is on, else stops it.
-    /// Called at startup and after every change.
+    /// Starts the remote and Share as the settings say, else stops them.
+    /// Called at startup and after every change. OSC runs with the remote;
+    /// the web server with the remote or Share (FR-43).
     pub fn restart_remote(&mut self) {
         // Stop first, so the ports are free for the new servers.
         self.remote.link = None;
         self.remote.error = None;
         self.remote.published = None;
-        if !self.settings.remote.enabled {
+        let (remote_on, share_on) = (self.settings.remote.enabled, self.settings.remote.share);
+        if !remote_on && !share_on {
             return;
         }
-        if !self.settings.remote.pin.as_deref().is_some_and(valid_pin) {
+        if remote_on && !self.settings.remote.pin.as_deref().is_some_and(valid_pin) {
             let pin = generate_pin();
             self.edit_settings(|s| s.remote.pin = Some(pin));
         }
+        if share_on
+            && !self
+                .settings
+                .remote
+                .share_code
+                .as_deref()
+                .is_some_and(valid_share_code)
+        {
+            let code = generate_share_code();
+            self.edit_settings(|s| s.remote.share_code = Some(code));
+        }
         let r = self.settings.remote.clone();
-        let pin = r.pin.clone().unwrap_or_default();
+        let pin = r.pin.clone().filter(|_| remote_on);
+        let share_code = r.share_code.clone().filter(|_| share_on);
         let (tx, rx) = unbounded();
         let board = StatusBoard::new();
+        let share = ShareBoard::new();
         let cell = Arc::clone(&self.remote.wake);
         let wake: WakeFn = Arc::new(move || {
             if let Some(w) = cell.get() {
                 w();
             }
         });
-        let osc = OscServer::start(
-            &OscConfig {
-                bind: self.remote.bind,
-                port: r.osc_port,
-                ..OscConfig::default()
-            },
-            tx.clone(),
-            board.clone(),
-            Arc::clone(&wake),
-        );
+        let osc = if remote_on {
+            OscServer::start(
+                &OscConfig {
+                    bind: self.remote.bind,
+                    port: r.osc_port,
+                    ..OscConfig::default()
+                },
+                tx.clone(),
+                board.clone(),
+                Arc::clone(&wake),
+            )
+            .map(Some)
+        } else {
+            Ok(None)
+        };
         let started = osc.and_then(|osc| {
-            let web = WebServer::start(
+            let web = WebServer::start_shared(
                 &WebConfig {
                     bind: self.remote.bind,
                     port: r.web_port,
-                    ..WebConfig::new(&pin)
+                    pin,
+                    share_code,
+                    lockout: Duration::from_secs(60),
                 },
                 tx,
                 board.clone(),
+                share.clone(),
                 wake,
             )?;
             Ok((osc, web))
         });
         match started {
             Ok((osc, web)) => {
-                self.info(format!(
-                    "Remote on: phone page on TCP port {}, OSC on UDP port {}.",
-                    web.local_addr().port(),
-                    osc.local_addr().port()
-                ));
+                if let Some(osc) = &osc {
+                    self.info(format!(
+                        "Remote on: phone page on TCP port {}, OSC on UDP port {}.",
+                        web.local_addr().port(),
+                        osc.local_addr().port()
+                    ));
+                }
+                if share_on {
+                    self.info(format!(
+                        "Share on: Files page on TCP port {}.",
+                        web.local_addr().port()
+                    ));
+                }
                 self.remote.link = Some(Link {
                     osc,
                     web,
                     rx,
                     board,
+                    share,
                 });
                 self.publish_remote(Instant::now());
+                self.refresh_share(true);
             }
             Err(e) => {
-                let text = format!("Remote could not start: {e}");
+                let what = if remote_on { "Remote" } else { "Share" };
+                let text = format!("{what} could not start: {e}");
                 self.error(text.clone());
                 self.remote.error = Some(text);
             }
@@ -219,6 +276,7 @@ impl Controller {
     /// Runs waiting remote commands and refreshes the remote status
     /// (called from [`tick`](Self::tick)).
     pub(super) fn remote_tick(&mut self, now: Instant) {
+        self.share_tick(now);
         let Some(link) = &self.remote.link else {
             return;
         };

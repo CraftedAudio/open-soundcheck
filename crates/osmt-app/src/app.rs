@@ -1223,6 +1223,7 @@ Click to switch on or off; right-click for the length.",
                 ui.separator();
             }
             self.remote_indicator(ui);
+            self.share_indicator(ui);
             self.console_indicator(ui);
             self.midi_indicator(ui);
             self.stereo_indicator(ui);

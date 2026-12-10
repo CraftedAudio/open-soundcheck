@@ -72,6 +72,7 @@ fn remote_on() -> RemoteSettings {
         web_port: 0,
         pin: Some(PIN.into()),
         address: None,
+        ..RemoteSettings::default()
     }
 }
 
@@ -654,5 +655,155 @@ fn the_auto_markers_window_and_toggle_draw() {
     }
     assert!(app.auto_markers_open);
     app.ctl.set_auto_markers_on(false);
+    frame(&ctx, &mut app);
+}
+
+// ---------------------------------------------------------------- share
+
+const CODE: &str = "K7M2QX";
+
+/// A GET with the share code in the header (list) or the query (download).
+fn share_get(web: SocketAddr, path: &str) -> Http {
+    let mut s = TcpStream::connect(web).unwrap();
+    s.set_read_timeout(Some(WAIT)).unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\nX-OSMT-SHARE: {CODE}\r\n\r\n"
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    let mut raw = Vec::new();
+    s.read_to_end(&mut raw).unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let code = String::from_utf8_lossy(&raw[..split])
+        .split(' ')
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap();
+    Http {
+        code,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+fn share_web(ctl: &Controller) -> SocketAddr {
+    match ctl.share_state() {
+        osmt_app::controller::ShareState::On { web, .. } => web,
+        s => panic!("share not on: {s:?}"),
+    }
+}
+
+#[test]
+fn share_serves_bounces_and_reports_without_the_remote_and_never_while_recording() {
+    let dir = TestDir::new("share");
+    let mut ctl = controller(&dir.0, false);
+    ctl.record().unwrap();
+    ctl.step_input(30).unwrap();
+    ctl.stop_recording().unwrap();
+    assert!(ctl.wait_report(WAIT));
+    let mut c = ctl.bounce_choices();
+    c.format = osmt_core::BounceFormat::Wav;
+    c.normalize = false;
+    ctl.set_bounce_choices(c);
+    ctl.start_bounce(osmt_core::BounceRange::Whole).unwrap();
+    assert!(ctl.wait_bounce(WAIT));
+    let bounced = ctl.take_finished_bounce().unwrap();
+    // An unfinished file in the bounce folder is never listed.
+    std::fs::write(bounced.dir.join("02 Next.mp3.part"), b"x").unwrap();
+
+    // FR-43: Share on with the remote's commands off.
+    ctl.edit_remote(|r| {
+        r.share = true;
+        r.share_code = Some(CODE.to_lowercase());
+        r.web_port = 0;
+    })
+    .unwrap();
+    assert_eq!(ctl.settings().remote.share_code.as_deref(), Some(CODE));
+    assert_eq!(ctl.remote_state(), RemoteState::Off);
+    let web = share_web(&ctl);
+    assert!(ctl
+        .messages()
+        .iter()
+        .any(|m| m.text.starts_with("Share on")));
+    // The PIN API is closed: Share opens no command.
+    assert_eq!(
+        http(
+            web,
+            "POST",
+            "/api/command",
+            &json!({"command": "record"}).to_string()
+        )
+        .code,
+        404
+    );
+
+    let list: Value = serde_json::from_slice(&share_get(web, "/api/files").body).unwrap();
+    assert_eq!(list["recording"], false);
+    let groups = list["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 2, "{list}");
+    assert_eq!(groups[0]["kind"], "bounce");
+    let files = groups[0]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "no .part: {list}");
+    let name = bounced.files[0]
+        .path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(files[0]["name"], name.as_str());
+    let len = files[0]["length_s"].as_f64().unwrap();
+    assert!((len - 30.0 * B as f64 / 48_000.0).abs() < 1e-3, "{len}");
+    assert_eq!(groups[1]["kind"], "report");
+    let url = format!("{}?code={CODE}", files[0]["url"].as_str().unwrap());
+    let a = share_get(web, &url);
+    assert_eq!(a.code, 200);
+    assert_eq!(a.body, std::fs::read(&bounced.files[0].path).unwrap());
+    tick_until(&mut ctl, "download logged", false, |c| {
+        c.messages()
+            .iter()
+            .any(|m| m.text == format!("Share: {name} downloaded by 127.0.0.1."))
+    });
+
+    // NFR-13: nothing while recording; back after the stop.
+    ctl.record().unwrap();
+    ctl.tick(Instant::now());
+    let list: Value = serde_json::from_slice(&share_get(web, "/api/files").body).unwrap();
+    assert_eq!(list["recording"], true);
+    assert_eq!(share_get(web, &url).code, 409);
+    ctl.step_input(5).unwrap();
+    ctl.stop_recording().unwrap();
+    ctl.tick(Instant::now());
+    assert!(ctl.wait_report(WAIT));
+    // The new report changed the list: the old link is refused, the new
+    // list serves the file.
+    let list: Value = serde_json::from_slice(&share_get(web, "/api/files").body).unwrap();
+    assert_eq!(list["recording"], false);
+    let url2 = format!(
+        "{}?code={CODE}",
+        list["groups"][0]["files"][0]["url"].as_str().unwrap()
+    );
+    assert_eq!(share_get(web, &url2).code, 200);
+    assert_eq!(
+        list["groups"][1]["files"].as_array().unwrap().len(),
+        2,
+        "two reports"
+    );
+
+    // A new code; the old one is refused.
+    ctl.new_share_code().unwrap();
+    let web = share_web(&ctl);
+    assert_eq!(share_get(web, "/api/files").code, 401);
+
+    // The Remote window with Share and the bounce window with its QR code.
+    let mut app = OsmtApp::new(ctl);
+    app.remote.fixed_addresses = Some(vec![Ipv4Addr::new(192, 168, 1, 20)]);
+    app.remote.open = true;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app);
+    app.ctl.start_bounce(osmt_core::BounceRange::Whole).unwrap();
+    assert!(app.ctl.wait_bounce(WAIT));
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+    app.ctl.set_share_enabled(false);
+    assert_eq!(app.ctl.share_state(), osmt_app::controller::ShareState::Off);
+    TcpListener::bind(web).expect("web port still in use");
     frame(&ctx, &mut app);
 }

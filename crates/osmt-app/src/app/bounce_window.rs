@@ -23,6 +23,7 @@ pub struct BounceWindow {
     open: bool,
     range: BounceRange,
     done: Option<BounceResult>,
+    qr: super::remote_window::QrCache,
 }
 
 impl OsmtApp {
@@ -261,6 +262,21 @@ impl OsmtApp {
             ui.colored_label(WARN, RichText::new(format!("⚠ {p}")));
         }
         let dir = done.dir.clone();
+        // With Share on, the band can download it right away (FR-43).
+        let ips = self.remote.addresses(std::time::Instant::now()).to_vec();
+        if let Some(url) = self.ctl.share_link(&ips) {
+            ui.separator();
+            ui.horizontal(|ui| {
+                if let Some(q) = self.bounce.qr.get(&url) {
+                    super::remote_window::draw_qr(ui, q);
+                }
+                ui.vertical(|ui| {
+                    ui.strong("Share is on");
+                    ui.label("Scan with a phone's camera to download these files.");
+                    ui.weak(&url);
+                });
+            });
+        }
         ui.horizontal(|ui| {
             if ui.button("Open folder").clicked() {
                 if let Err(e) = crate::manual::open_with_default_app(&dir) {

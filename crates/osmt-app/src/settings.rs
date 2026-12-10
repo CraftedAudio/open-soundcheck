@@ -207,6 +207,10 @@ pub struct RemoteSettings {
     /// The address shown for the phone when the computer has several
     /// (`None`: the first one found).
     pub address: Option<Ipv4Addr>,
+    /// Share bounces and reports to phones (FR-43; off by default).
+    pub share: bool,
+    /// The download-only share code; made when Share is first switched on.
+    pub share_code: Option<String>,
 }
 
 impl Default for RemoteSettings {
@@ -217,6 +221,8 @@ impl Default for RemoteSettings {
             web_port: osmt_remote::DEFAULT_WEB_PORT,
             pin: None,
             address: None,
+            share: false,
+            share_code: None,
         }
     }
 }
@@ -287,6 +293,8 @@ mod tests {
                 web_port: 8100,
                 pin: Some("0427".into()),
                 address: Some(Ipv4Addr::new(192, 168, 1, 20)),
+                share: true,
+                share_code: Some("K7M2QX".into()),
             },
             ..Settings::default()
         };

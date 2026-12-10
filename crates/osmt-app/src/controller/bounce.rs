@@ -149,6 +149,7 @@ impl Controller {
                     self.warn(format!("Bounce: {p}"));
                 }
                 self.bounce.finished = Some(res);
+                self.refresh_share(true);
             }
             Err(EngineError::BounceCancelled) => self.info("Bounce cancelled."),
             Err(e) => self.error(format!("Bounce: {e}")),

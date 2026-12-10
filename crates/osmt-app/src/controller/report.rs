@@ -147,7 +147,10 @@ impl Controller {
         };
         self.report.job = None;
         match r {
-            Ok(p) => self.info(format!("Show report: {}.", p.display())),
+            Ok(p) => {
+                self.info(format!("Show report: {}.", p.display()));
+                self.refresh_share(true);
+            }
             Err(EngineError::ReportCancelled) => self.info("Report cancelled."),
             Err(e) => self.error(format!("Report: {e}")),
         }

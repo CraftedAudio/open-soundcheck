@@ -30,6 +30,7 @@ mod remote;
 mod report;
 mod section;
 mod setlist;
+mod share;
 mod stereo;
 pub use console::ConsoleLink;
 pub use grab::GrabTarget;
@@ -38,6 +39,7 @@ pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;
 pub use section::MixSection;
 pub use setlist::{GoResult, GO_GUARD};
+pub use share::ShareState;
 pub use stereo::{StereoLink, StereoOpener, RETRY as STEREO_RETRY};
 
 use std::path::{Path, PathBuf};
@@ -184,6 +186,7 @@ pub struct Controller {
     play: play::PlayCtl,
     bounce: bounce::BounceState,
     report: report::ReportState,
+    share: share::ShareCtl,
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
     stereo: stereo::StereoCtl,
@@ -279,6 +282,7 @@ impl Controller {
             play: play::PlayCtl::default(),
             bounce: bounce::BounceState::default(),
             report: report::ReportState::default(),
+            share: share::ShareCtl::default(),
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
             stereo: stereo::StereoCtl::default(),
@@ -891,6 +895,7 @@ impl Controller {
         }
         self.cancel_bounce_for_recording();
         self.report_on_record();
+        self.share_on_record();
         let mut session = match &self.session {
             Some(s) => {
                 let mut s = s.clone();

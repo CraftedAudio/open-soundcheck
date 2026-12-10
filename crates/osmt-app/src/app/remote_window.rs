@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Options → Remote control (FR-17): switch, phone address with QR code,
-//! PIN, OSC address and ports; and the status-bar indicator.
+//! PIN, OSC address and ports; Share (FR-43): switch, Files page address
+//! with QR code and share code; and the status-bar indicators.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, vec2, Color32, CornerRadius, RichText, Sense, Ui};
-use osmt_remote::{generate_pin, lan_addresses, phone_address, phone_url, valid_pin, QrMatrix};
+use osmt_remote::{
+    generate_pin, lan_addresses, phone_address, phone_url, valid_pin, valid_share_code, QrMatrix,
+};
 
 use super::OsmtApp;
-use crate::controller::RemoteState;
+use crate::controller::{RemoteState, ShareState};
 
 /// How often the list of network addresses is read again while the window
 /// is open (adapters come and go, e.g. Wi-Fi joining).
@@ -35,13 +38,29 @@ pub struct RemoteWindow {
     ips: Vec<Ipv4Addr>,
     ips_read: Option<Instant>,
     pin_edit: Option<String>,
+    code_edit: Option<String>,
     ports_edit: Option<(u16, u16)>,
     qr: Option<(String, Option<QrMatrix>)>,
+    share_qr: QrCache,
+}
+
+/// A QR code, made again only when its text changes.
+#[derive(Debug, Default)]
+pub struct QrCache(Option<(String, Option<QrMatrix>)>);
+
+impl QrCache {
+    /// The QR code of `text`.
+    pub fn get(&mut self, text: &str) -> Option<&QrMatrix> {
+        if self.0.as_ref().is_none_or(|(t, _)| t != text) {
+            self.0 = Some((text.to_string(), QrMatrix::new(text)));
+        }
+        self.0.as_ref().and_then(|(_, q)| q.as_ref())
+    }
 }
 
 impl RemoteWindow {
     /// This computer's addresses, read again every few seconds.
-    fn addresses(&mut self, now: Instant) -> &[Ipv4Addr] {
+    pub(super) fn addresses(&mut self, now: Instant) -> &[Ipv4Addr] {
         if let Some(f) = &self.fixed_addresses {
             return f;
         }
@@ -119,12 +138,171 @@ impl OsmtApp {
             .open(&mut open)
             .default_width(460.0)
             .resizable(false)
-            .show(ctx, |ui| self.remote_body(ui, now));
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    self.remote_body(ui, now);
+                    ui.separator();
+                    self.share_ui(ui, now);
+                });
+            });
         self.remote.open = open;
         if !open {
             self.remote.pin_edit = None;
+            self.remote.code_edit = None;
             self.remote.ports_edit = None;
         }
+    }
+
+    /// The Share item in the status bar (FR-43): nothing when off.
+    pub(super) fn share_indicator(&mut self, ui: &mut Ui) {
+        let (text, color, hover) = match self.ctl.share_state() {
+            ShareState::Off => return,
+            ShareState::On { code, .. } => (
+                "Share on",
+                ON_GREEN,
+                format!("Bounces and reports can be downloaded with the code {code}.\nClick for the QR code."),
+            ),
+            ShareState::Failed(e) => ("Share: error", ERROR_RED, e),
+        };
+        if ui
+            .add(egui::Button::new(RichText::new(text).color(color)).small())
+            .on_hover_text(hover)
+            .clicked()
+        {
+            self.remote.open = true;
+        }
+        ui.separator();
+    }
+
+    /// Share (FR-43) in Options → Remote.
+    fn share_ui(&mut self, ui: &mut Ui, now: Instant) {
+        let state = self.ctl.share_state();
+        let settings = self.ctl.settings().remote.clone();
+        ui.horizontal(|ui| {
+            let mut on = settings.share;
+            if ui
+                .checkbox(&mut on, RichText::new("Share files to phones").strong())
+                .changed()
+            {
+                self.ctl.set_share_enabled(on);
+            }
+            match &state {
+                ShareState::Off => ui.weak("Off"),
+                ShareState::On { .. } => ui.colored_label(ON_GREEN, "Sharing"),
+                ShareState::Failed(_) => ui.colored_label(ERROR_RED, "Not running"),
+            };
+        });
+        if let ShareState::Failed(e) = &state {
+            ui.colored_label(ERROR_RED, e);
+        }
+        ui.label(
+            "The band downloads this recording's bounces and show reports on \
+             their phones, with a share code that opens nothing else: no \
+             transport, no markers, no commands. Downloads stop while recording.",
+        );
+        let ShareState::On { web, code } = state else {
+            return;
+        };
+        let ips = self.remote.addresses(now).to_vec();
+        let ip = phone_ip(&ips, settings.address);
+        if ips.len() > 1 && !settings.enabled {
+            ui.horizontal(|ui| {
+                ui.label("Network:");
+                let mut pick = ip;
+                egui::ComboBox::from_id_salt("share-ip")
+                    .selected_text(pick.map_or(String::new(), |i| i.to_string()))
+                    .show_ui(ui, |ui| {
+                        for a in &ips {
+                            ui.selectable_value(&mut pick, Some(*a), a.to_string());
+                        }
+                    });
+                if pick != ip {
+                    let r = self.ctl.edit_remote(|r| r.address = pick);
+                    self.report(r);
+                }
+            });
+        }
+        match (ip, self.ctl.share_link(&ips)) {
+            (Some(ip), Some(url)) => {
+                let address = format!("{}/files", phone_address(IpAddr::V4(ip), web.port()));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&address).monospace().size(16.0));
+                    if ui
+                        .small_button("Copy link")
+                        .on_hover_text("Copies the link with the share code")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(url.clone());
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if let Some(q) = self.remote.share_qr.get(&url) {
+                        draw_qr(ui, q);
+                    }
+                    ui.vertical(|ui| {
+                        ui.label("Show this to the band: scan with the phone's camera.");
+                        ui.label("The code is in the QR code, so the Files page opens at once.");
+                        ui.add_space(6.0);
+                        ui.label("Phones must be on the same network.");
+                    });
+                });
+            }
+            _ => {
+                ui.colored_label(
+                    WARN_AMBER,
+                    "No network address found. Connect this computer to the network \
+                     the phones are on.",
+                );
+            }
+        }
+        self.code_ui(ui, &code);
+    }
+
+    fn code_ui(&mut self, ui: &mut Ui, code: &str) {
+        ui.horizontal(|ui| {
+            ui.label("Share code:");
+            match &mut self.remote.code_edit {
+                None => {
+                    ui.label(RichText::new(code).monospace().size(20.0).strong());
+                    if ui.small_button("Change").clicked() {
+                        self.remote.code_edit = Some(code.to_string());
+                    }
+                    if ui
+                        .small_button("New code")
+                        .on_hover_text("A new random code; phones must scan or type it again")
+                        .clicked()
+                    {
+                        let r = self.ctl.new_share_code();
+                        self.report(r);
+                    }
+                }
+                Some(edit) => {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(edit)
+                            .char_limit(6)
+                            .desired_width(80.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    *edit = edit.to_ascii_uppercase();
+                    let ok = valid_share_code(edit);
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let set = ui.add_enabled(ok, egui::Button::new("Set")).clicked();
+                    let cancel = ui.button("Cancel").clicked();
+                    if !ok {
+                        ui.weak("6 letters and digits, no I, L, O, 0 or 1");
+                    }
+                    if (set || enter) && ok {
+                        let new = edit.clone();
+                        self.remote.code_edit = None;
+                        let r = self.ctl.edit_remote(|r| r.share_code = Some(new));
+                        self.report(r);
+                    } else if cancel {
+                        self.remote.code_edit = None;
+                    }
+                }
+            }
+        });
+        ui.weak("Separate from the remote's PIN. After 5 wrong codes, a phone is locked out for 60 seconds.");
     }
 
     fn remote_body(&mut self, ui: &mut Ui, now: Instant) {
@@ -362,7 +540,7 @@ const OSC_HELP: &[(&str, &str)] = &[
 ];
 
 /// Draws a QR code: black modules on white, with the quiet zone.
-fn draw_qr(ui: &mut Ui, q: &QrMatrix) {
+pub(super) fn draw_qr(ui: &mut Ui, q: &QrMatrix) {
     let n = q.width() + 2 * QR_QUIET;
     let (rect, _) = ui.allocate_exact_size(vec2(QR_SIZE, QR_SIZE), Sense::hover());
     let p = ui.painter_at(rect);

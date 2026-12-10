@@ -258,6 +258,7 @@ fn osc_switches_the_click_and_sets_its_tempo() {
             web_port: 0,
             pin: Some("2468".into()),
             address: None,
+            ..RemoteSettings::default()
         }
     })
     .unwrap();
