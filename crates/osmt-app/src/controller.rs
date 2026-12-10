@@ -21,6 +21,7 @@
 mod automark;
 mod bounce;
 mod click;
+mod clock;
 mod console;
 mod grab;
 mod midi;

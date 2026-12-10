@@ -442,6 +442,7 @@ impl Controller {
             section,
             last_marker,
             message: self.remote.note.as_ref().map(|(m, _)| m.clone()),
+            clock: self.clock_status(),
         }
     }
 }

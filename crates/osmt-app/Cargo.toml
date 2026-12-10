@@ -34,6 +34,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+chrono.workspace = true
 
 # Windows .exe icon and version info (build.rs).
 [target.'cfg(windows)'.build-dependencies]

@@ -3,7 +3,7 @@
 //! Per-user app settings: last device choice (FR-02), recent show
 //! configs and recording folders (FR-13), the remote (FR-17), the
 //! backup folder (FR-32), MIDI input (FR-36), the DAW export choice
-//! (FR-37) and the stereo mix output (FR-39). Stored as JSON in the OS config
+//! (FR-37), the stereo mix output (FR-39) and the Big clock (FR-47). Stored as JSON in the OS config
 //! directory. A missing or unreadable file gives the defaults; this file
 //! never holds anything that cannot be recreated.
 
@@ -47,6 +47,57 @@ pub struct Settings {
     pub stereo: StereoSettings,
     /// Bounce choices (FR-42).
     pub bounce: BounceChoices,
+    /// Show the time of day as 12-hour (`9:05:09 PM`) rather than 24-hour.
+    pub clock_12h: bool,
+    /// The Big clock window (FR-47).
+    pub big_clock: BigClockSettings,
+}
+
+/// The Big clock window (FR-47): whether it is open, where, and its lines.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BigClockSettings {
+    /// Open (it reopens at start where it was).
+    pub open: bool,
+    /// Its position on the desktop, in points, once moved.
+    pub pos: Option<[f32; 2]>,
+    /// Its inner size in points, once resized.
+    pub size: Option<[f32; 2]>,
+    /// Full screen.
+    pub fullscreen: bool,
+    /// Which lines it shows.
+    pub lines: ClockLines,
+}
+
+/// The Big clock's lines, each switchable (FR-47); all on by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockLines {
+    /// State and main time.
+    pub main: bool,
+    /// Time of day.
+    pub time_of_day: bool,
+    /// The current song (with a setlist).
+    pub song: bool,
+    /// Ahead or behind for the set (with a setlist).
+    pub set: bool,
+    /// The next song (with a setlist).
+    pub next: bool,
+    /// The warnings line (only when one applies).
+    pub warnings: bool,
+}
+
+impl Default for ClockLines {
+    fn default() -> Self {
+        ClockLines {
+            main: true,
+            time_of_day: true,
+            song: true,
+            set: true,
+            next: true,
+            warnings: true,
+        }
+    }
 }
 
 /// Bounce mix choices (FR-42), remembered for the next bounce.

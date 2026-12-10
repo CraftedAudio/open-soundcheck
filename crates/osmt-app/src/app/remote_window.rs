@@ -246,6 +246,24 @@ impl OsmtApp {
                         ui.label("Phones must be on the same network.");
                     });
                 });
+                let clock = url.replacen("/files#", "/clock#", 1);
+                ui.horizontal(|ui| {
+                    ui.label("Big clock on a phone (read-only):");
+                    ui.label(
+                        RichText::new(format!(
+                            "{}/clock",
+                            phone_address(IpAddr::V4(ip), web.port())
+                        ))
+                        .monospace(),
+                    );
+                    if ui
+                        .small_button("Copy link")
+                        .on_hover_text("Copies the Clock page's link with the share code")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(clock);
+                    }
+                });
             }
             _ => {
                 ui.colored_label(

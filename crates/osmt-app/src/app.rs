@@ -23,6 +23,7 @@
 pub mod automark_window;
 pub mod backup_window;
 mod bounce_window;
+mod clock_window;
 pub mod console_window;
 mod grab_window;
 pub mod midi_window;
@@ -165,6 +166,8 @@ pub struct OsmtApp {
     grab: grab_window::GrabWindow,
     /// Bounce mix (FR-42).
     bounce: bounce_window::BounceWindow,
+    /// The Big clock window (FR-47).
+    clock: clock_window::ClockWindow,
 }
 
 impl OsmtApp {
@@ -209,6 +212,7 @@ impl OsmtApp {
             stereo: stereo_window::StereoWindow::default(),
             grab: grab_window::GrabWindow::default(),
             bounce: bounce_window::BounceWindow::default(),
+            clock: clock_window::ClockWindow::default(),
         }
     }
 
@@ -260,6 +264,7 @@ impl OsmtApp {
         self.grab_window(&ctx);
         self.bounce_windows(&ctx);
         self.setlist_window(&ctx);
+        self.big_clock_window(&ctx, now);
         self.add_media_window(&ctx);
         crate::brand::about_window(&ctx, &mut self.about);
         self.dialogs(&ctx, now);
@@ -568,6 +573,8 @@ impl OsmtApp {
                 ui.checkbox(&mut self.side_panel, "Takes and markers");
                 ui.checkbox(&mut self.setlist.open, "Setlist");
                 ui.checkbox(&mut self.follow, "Follow playhead");
+                ui.separator();
+                self.big_clock_menu(ui);
             });
             ui.menu_button("Tracks", |ui| self.tracks_menu(ui));
             ui.menu_button("Options", |ui| self.options_menu(ui));
@@ -1152,6 +1159,14 @@ Click to switch on or off; right-click for the length.",
                 ui.label(
                     RichText::new(format!("take {}", naming::take_label(take.id))).monospace(),
                 );
+            }
+            let clock = self.big_clock_open();
+            if ui
+                .selectable_label(clock, "Big clock")
+                .on_hover_text("A large clock in its own window, for a second monitor")
+                .clicked()
+            {
+                self.set_big_clock_open(!clock);
             }
             if let Some(e) = self.ctl.record_elapsed() {
                 ui.label(
