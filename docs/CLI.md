@@ -85,7 +85,17 @@ cargo run -p osmt-cli -- console-mix --kind x32 --address 192.168.1.50 --show My
 cargo run -p osmt-cli -- console-mix --kind wing --address 192.168.1.55 --show MyTour.osmt --save   # set the base mix and save the show
 ```
 
-Console channel N goes to the track on channel N (`--track-order`: the Nth channel to track N). Only level, pan and mute change; polarity and play tracks' send levels are left alone. A channel that does not answer within `--timeout-ms` (default 1000) is left unchanged.
+Console channel N goes to the tracks that take it: each track's console channel, normally its channel number (`--track-order`: the Nth channel to track N). A console channel feeding several tracks (a stereo strip) gives each its level and mute and leaves their pans. Only level, pan and mute change; polarity and play tracks' send levels are left alone. A channel that does not answer within `--timeout-ms` (default 1000) is left unchanged.
+
+Find which Behringer Wing channel strip feeds each USB output (v0.7.1; read-only), for consoles whose USB outputs are routed separately from their strips:
+
+```sh
+cargo run -p osmt-cli -- wing-routing --address 192.168.1.55                              # USB output → source → strip
+cargo run -p osmt-cli -- wing-routing --address 192.168.1.55 --show MyTour.osmt           # each track's console channel, before and after
+cargo run -p osmt-cli -- wing-routing --address 192.168.1.55 --show MyTour.osmt --save    # save them in the show
+```
+
+The track on channel N is recorded from USB output N. Its strip is the one a User Signal on that output taps, or the strip whose active input is the output's source; a source on no strip gives *none* (names and the grab leave that track alone), and a source on several strips leaves the track unchanged (pick in the app's Show editor → Console channels from Wing…).
 
 ## Remote control
 

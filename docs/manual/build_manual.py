@@ -472,6 +472,9 @@ def content():
         "in large type, in its own window and read-only on a phone (chapters 6 and 15).",
         "Files saved by 0.7 are still format version 2, and version 0.6 opens them "
         "(without the level statistics, which it ignores).",
+        "<b>0.7.1</b>: a <b>console channel</b> per track, for consoles whose recorder "
+        "channels do not follow their channel strips, and <b>Console channels from "
+        "Wing…</b>, which reads it from a Behringer Wing's routing (chapter 10).",
     ])
     h2(s, "New in version 0.6")
     s += bullets([
@@ -1163,14 +1166,41 @@ def content():
         "used are listed in the preview. Colors are <i>#RRGGBB</i> or a name such as "
         "red, blue or light gray.",
         "<b>Which track</b>: by default console channel 5 goes to the track on channel 5, "
-        "and channel numbers stay. <i>Tracks in order</i> instead gives row 1 to track 1, "
-        "row 2 to track 2…, and each track takes the row's channel number.",
+        "or to every track whose console channel is set to 5 (see <i>Console channel per "
+        "track</i> below), and channel numbers stay. <i>Tracks in order</i> instead gives "
+        "row 1 to track 1, row 2 to track 2…, and each track takes the row's channel "
+        "number.",
         "<b>Add tracks</b> adds a track for every console channel that has none, on that "
         "channel. Existing tracks, lane order and track numbers never change.",
         "Console colors become the nearest of the 16 track colors. A channel with no "
         "name or no color on the console leaves the track's name or color as it is "
         "(untick <i>Keep names where the console has none</i> to reset those names).",
         "<i>Options → Console</i> is saved in the show.",
+    ])
+    h2(s, "Console channel per track")
+    s.append(p("The recorder's channel 5 is not always the console's channel strip 5. On a "
+               "Behringer Wing, for example, the USB outputs are routed separately from "
+               "the strips: USB 5 may carry an input that is mixed on strip 12, or one that "
+               "is on no strip at all. The show editor's <b>Console</b> column says which "
+               "strip each track's name, color and fader come from."))
+    s += bullets([
+        "<b>Same as channel</b> (the default, shown grey): the strip with the track's "
+        "channel number, as before.",
+        "<b>Console channel N</b>: that strip. Two tracks can share one strip, such as "
+        "the left and right of a stereo strip; a grab then gives both its level and "
+        "mute and leaves each track's pan as it is.",
+        "<b>None</b>: the track is on no fader. Name imports and grabs leave it alone.",
+        "<b>Console channels from Wing…</b> (show editor; Options → Console set to the "
+        "Wing) reads the Wing's routing and fills the column for you. The track on "
+        "channel N is recorded from USB output N; its strip is the one that mixes the "
+        "same source (main or alt input, whichever is selected; stereo strips count "
+        "both sources), or the strip a User Signal on that output taps. A source on "
+        "several strips asks you to pick one; a source on no strip gives <i>None</i>. "
+        "The preview shows each track's console channel before and after; nothing "
+        "changes until you click <b>Apply</b>. Read-only, like everything the app does "
+        "with a console. Aux strips are not included.",
+        "If you re-patch the console, read the routing again.",
+        "The console channels are saved in the show; version 0.7.0 and older ignore them.",
     ])
     h2(s, "Markers from scene recalls")
     s.append(p("If you recall a scene on the console at each song, the app can mark it for "
@@ -1206,8 +1236,8 @@ def content():
         "editing. <b>Grab</b> in the Setlist window's Mix column fills one song's mix: "
         "recall that song's scene on the console first, since the app never recalls a "
         "scene.",
-        "Channels map to tracks as in the name import: the track on that channel, or "
-        "tracks in order. The preview lists each track's level, pan and mute as old → "
+        "Channels map to tracks as in the name import: each track's console channel "
+        "(normally the track on that channel), or tracks in order. The preview lists each track's level, pan and mute as old → "
         "new, channels that did not answer (left unchanged) and channels without a "
         "track. Nothing changes until you click <b>Apply</b>; <b>Read again</b> reads "
         "once more.",
@@ -1786,6 +1816,7 @@ osmt-cli bounce --folder "D:/Shows/2026-12-05" --songs
 osmt-cli bounce --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --format flac --no-normalize
 osmt-cli report --folder "D:/Shows/2026-12-05"
 osmt-cli console-mix --kind yamaha --address 192.168.1.60 --show MyTour.osmt --save
+osmt-cli wing-routing --address 192.168.1.55 --show MyTour.osmt --save
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
 osmt-cli console-watch --kind yamaha --address 192.168.1.60
 osmt-cli console-names --kind avantis --address 192.168.1.70 --midi-channel 12
@@ -1831,6 +1862,9 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "Wing or Yamaha console. With <i>--show</i> it lists what would change in the "
         "show's base mix (<i>--track-order</i> for tracks in order), and <i>--save</i> "
         "applies it.",
+        "<b>wing-routing</b>: reads which Behringer Wing channel strip feeds each USB "
+        "output. With <i>--show</i> it lists each track's console channel before and "
+        "after, and <i>--save</i> saves them in the show.",
         "<b>console-watch</b>: prints each scene recall, and when the console drops "
         "off and comes back, until Enter.",
         "<b>media-convert</b>: converts a file for a play track into the show's media "

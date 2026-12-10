@@ -48,7 +48,7 @@ open-soundcheck/
 - `osmt-core` and `osmt-wav` must **not** depend on `cpal`, `egui` or any audio/GUI crate.
 - `osmt-engine` must not depend on `egui`.
 - `osmt-remote` must not depend on `cpal`, `egui` or `osmt-engine`; the app connects it to its controller. Remote commands go through the same controller methods as the app's buttons.
-- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour. v0.6 adds, for the mix grab (FR-41) only, the fader, mute/on and pan reads listed in SPEC "Console connection" for X32/M32, Wing and Yamaha; no Allen & Heath level queries without asking.
+- `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour. v0.6 adds, for the mix grab (FR-41) only, the fader, mute/on and pan reads listed in SPEC "Console connection" for X32/M32, Wing and Yamaha; no Allen & Heath level queries without asking. v0.7.1 adds, for the Wing only, the USB-output, channel-input and User Signal routing reads listed in SPEC "Console channel per track".
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
 - v0.5: MIDI input (FR-36) lives in `osmt-remote` (with `midir`, behind a trait so tests use a simulated source) and is read-only: it never sends MIDI.
 
