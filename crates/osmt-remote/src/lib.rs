@@ -7,6 +7,7 @@
 //! - [`StatusBoard`]: the [`RemoteStatus`] the app publishes for remotes.
 //! - [`OscServer`]: OSC over UDP, on its own thread.
 //! - [`WebServer`]: the phone page and its JSON API over HTTP, with a PIN.
+//! - [`share`]: the download-only Files page for bounces and reports (FR-43).
 //! - [`phone`]: this computer's addresses, the phone link and its QR code.
 //! - [`midi`]: MIDI program-change input for markers (FR-36), read-only.
 //!
@@ -20,6 +21,7 @@ mod lockout;
 pub mod midi;
 pub mod osc;
 pub mod phone;
+pub mod share;
 mod status;
 pub mod web;
 
@@ -31,6 +33,10 @@ pub use midi::{
 };
 pub use osc::{OscConfig, OscServer, WakeFn, DEFAULT_OSC_PORT};
 pub use phone::{lan_addresses, phone_address, phone_url, QrMatrix};
+pub use share::{
+    files_url, generate_share_code, valid_share_code, ShareBoard, ShareDownload, ShareGroup,
+    ShareKind, ShareList, SharedFile,
+};
 pub use status::{
     BackupStatus, MarkerStatus, RemoteMessage, RemoteStatus, SetlistStatus, StatusBoard,
     TransportMode,

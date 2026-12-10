@@ -514,7 +514,7 @@ fn bad_pin_and_port_in_use_are_reported() {
     };
     assert!(matches!(
         start(&WebConfig {
-            pin: "12".into(),
+            pin: Some("12".into()),
             ..config()
         }),
         Err(RemoteError::InvalidPin)

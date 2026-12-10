@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Open Soundcheck MT Files page (FR-43): download the show's bounces and
+     reports with the share code. Download only: it sends no command. Built
+     into the program; loads nothing from the internet. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1B1B1F">
+<meta name="referrer" content="no-referrer">
+<title>Open Soundcheck MT Files</title>
+<style>
+  :root {
+    --bg: #1B1B1F; --tile: #2A2A30; --tile2: #34343B; --line: #3A3A42;
+    --copper: #A06941; --orange: #D98A50; --cream: #F5EFE6; --grey: #A8A29A;
+    --rec: #E0453A;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--cream);
+    font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%; }
+  body { padding: max(12px, env(safe-area-inset-top)) 14px max(16px, env(safe-area-inset-bottom)); }
+  button, input { font: inherit; color: inherit; }
+  .hidden { display: none !important; }
+  header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+  header .name { font-weight: 700; } header .name b { color: var(--orange); }
+  header .sub { color: var(--grey); font-size: 14px; margin-left: auto; }
+  .note { background: var(--tile); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+  .note.bad { background: var(--rec); color: #fff; font-weight: 600; }
+  .group { background: var(--tile); border-radius: 16px; padding: 10px 12px; margin-bottom: 12px; }
+  .group h2 { font-size: 16px; margin: 2px 0 8px; display: flex; align-items: baseline; gap: 8px; }
+  .group h2 span { color: var(--grey); font-weight: 400; font-size: 13px; margin-left: auto; white-space: nowrap; }
+  a.file, a.all { display: flex; align-items: center; gap: 10px; text-decoration: none; color: inherit;
+    min-height: 52px; padding: 6px 10px; border-radius: 12px; background: var(--tile2); margin-bottom: 6px; }
+  a.file:active, a.all:active { background: var(--line); }
+  a.file .n { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  a.file .m { color: var(--grey); font-size: 13px; white-space: nowrap; text-align: right; }
+  a.all { justify-content: center; font-weight: 600; background: var(--copper); }
+  a.all:active { background: var(--orange); }
+  form { display: flex; gap: 10px; }
+  form input { flex: 1; min-width: 0; background: var(--tile2); border: 1px solid var(--line);
+    border-radius: 12px; padding: 0 12px; min-height: 52px; text-transform: uppercase; letter-spacing: .15em; }
+  form button { border: 0; border-radius: 12px; background: var(--copper); min-height: 52px; padding: 0 18px; font-weight: 600; }
+</style>
+</head>
+<body>
+<header><div class="name">Open Soundcheck <b>MT</b></div><div class="sub">Files</div></header>
+
+<div id="ask" class="note hidden">
+  <p style="margin:0 0 10px">Enter the share code shown on the recording computer.</p>
+  <form id="codeform" autocomplete="off">
+    <input id="code" maxlength="6" inputmode="text" autocapitalize="characters" spellcheck="false" placeholder="CODE">
+    <button type="submit">Open</button>
+  </form>
+  <p id="askerr" style="margin:10px 0 0;color:var(--orange)"></p>
+</div>
+<div id="msg" class="note hidden"></div>
+<div id="list"></div>
+
+<script>
+"use strict";
+var code = "";
+var timer = null;
+function el(tag, cls, text) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function size(n) {
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + " GB";
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
+  if (n >= 1e3) return Math.round(n / 1e3) + " kB";
+  return n + " B";
+}
+function length(s) {
+  s = Math.round(s);
+  var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, x = s % 60;
+  var mm = h ? String(m).padStart(2, "0") : String(m);
+  return (h ? h + ":" : "") + mm + ":" + String(x).padStart(2, "0");
+}
+function show(id, on) { document.getElementById(id).classList.toggle("hidden", !on); }
+function note(text, bad) {
+  var m = document.getElementById("msg");
+  m.textContent = text || "";
+  m.className = "note" + (bad ? " bad" : "") + (text ? "" : " hidden");
+}
+function ask(err) {
+  code = "";
+  try { localStorage.removeItem("osmt-share"); } catch (e) {}
+  document.getElementById("askerr").textContent = err || "";
+  show("ask", true);
+  document.getElementById("list").textContent = "";
+  note("");
+}
+function link(url) { return url + "?code=" + encodeURIComponent(code); }
+function render(data) {
+  var list = document.getElementById("list");
+  list.textContent = "";
+  if (data.recording) {
+    note("Recording: downloads are paused until the show stops.", true);
+    return;
+  }
+  note(data.groups.length ? "" : "Nothing to download yet.");
+  data.groups.forEach(function (g) {
+    var box = el("div", "group");
+    var h = el("h2", null, g.name);
+    h.appendChild(el("span", null, g.files.length + (g.files.length === 1 ? " file, " : " files, ") + size(g.size)));
+    box.appendChild(h);
+    if (g.zip) {
+      var all = el("a", "all", "Download all (zip, " + size(g.size) + ")");
+      all.href = link(g.zip);
+      all.setAttribute("download", "");
+      box.appendChild(all);
+    }
+    g.files.forEach(function (f) {
+      var a = el("a", "file");
+      a.href = link(f.url);
+      a.setAttribute("download", f.name);
+      a.appendChild(el("span", "n", f.name));
+      a.appendChild(el("span", "m", (f.length_s !== undefined ? length(f.length_s) + " · " : "") + size(f.size)));
+      box.appendChild(a);
+    });
+    list.appendChild(box);
+  });
+}
+function load() {
+  if (!code) return;
+  fetch("/api/files", { headers: { "X-OSMT-SHARE": code }, cache: "no-store" })
+    .then(function (r) {
+      if (r.status === 401) { ask("Wrong code."); return null; }
+      if (r.status === 429) {
+        return r.json().then(function (j) {
+          ask("Too many wrong codes: wait " + (j.retry_after || 60) + " s.");
+          return null;
+        });
+      }
+      if (!r.ok) { note("The recording computer answered " + r.status + ".", true); return null; }
+      return r.json();
+    })
+    .then(function (data) {
+      if (!data) return;
+      show("ask", false);
+      try { localStorage.setItem("osmt-share", code); } catch (e) {}
+      render(data);
+    })
+    .catch(function () { note("Cannot reach the recording computer.", true); });
+}
+document.getElementById("codeform").addEventListener("submit", function (e) {
+  e.preventDefault();
+  code = document.getElementById("code").value.trim().toUpperCase();
+  load();
+});
+(function start() {
+  var m = /code=([A-Za-z0-9]{6})/.exec(location.hash);
+  if (m) {
+    code = m[1].toUpperCase();
+    history.replaceState(null, "", location.pathname);
+  } else {
+    try { code = localStorage.getItem("osmt-share") || ""; } catch (e) { code = ""; }
+  }
+  if (code) load(); else ask("");
+  timer = setInterval(load, 10000);
+})();
+</script>
+</body>
+</html>

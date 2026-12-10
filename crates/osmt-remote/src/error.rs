@@ -16,6 +16,9 @@ pub enum RemoteError {
     /// The web remote's PIN is not 4 digits.
     #[error("the remote PIN must be 4 digits")]
     InvalidPin,
+    /// The share code is not 6 characters from the share alphabet.
+    #[error("the share code must be 6 letters and digits")]
+    InvalidShareCode,
     /// Another socket or thread error.
     #[error("remote server: {0}")]
     Io(#[from] std::io::Error),

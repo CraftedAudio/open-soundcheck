@@ -9,6 +9,18 @@
 //! | `GET /api/status` | [`RemoteStatus`](crate::RemoteStatus) as JSON |
 //! | `POST /api/command` | `{"command": "splice"}`, `{"command": "marker", "name": "Song 3"}`, `{"command": "stop_recording", "confirm": true}`, `{"command": "rename_marker", "id": 4, "name": "Intro"}` |
 //!
+//! With Share on (FR-43, [`share`](crate::share)) it also serves:
+//!
+//! | Request | Answer |
+//! | --- | --- |
+//! | `GET /files` | the Files page (no code: it holds no show data) |
+//! | `GET /api/files` | the shared files as JSON; share code in `X-OSMT-SHARE` |
+//! | `GET /files/<list>/<group>/<index or all>/<name>?code=…` | a download |
+//!
+//! The share code opens nothing else: the command and status API take the
+//! PIN only. With the remote's commands off (no PIN), only the Files page
+//! answers and `/` leads there.
+//!
 //! The API needs the PIN in the `X-OSMT-PIN` header. Answers: 204 done,
 //! 400 bad request (also a stop without `confirm`), 401 missing or wrong
 //! PIN, 429 locked out after 5 wrong PINs (`Retry-After`), 413 body too
@@ -33,6 +45,10 @@ use crate::command::{RemoteCommand, RemoteRequest, RemoteSource};
 use crate::error::{RemoteError, Result};
 use crate::lockout::Lockout;
 use crate::osc::WakeFn;
+use crate::share::{
+    clean_share_code, list_json, parse_target, valid_share_code, ShareBoard, FILES_PAGE,
+    SHARE_HEADER,
+};
 use crate::status::StatusBoard;
 
 /// Default web remote port (TCP).
@@ -54,19 +70,23 @@ pub struct WebConfig {
     pub bind: IpAddr,
     /// TCP port; 0 picks a free one (tests).
     pub port: u16,
-    /// The 4-digit PIN (see [`valid_pin`], [`generate_pin`]).
-    pub pin: String,
+    /// The 4-digit PIN (see [`valid_pin`], [`generate_pin`]); `None`: the
+    /// remote's commands are off and only the Files page answers.
+    pub pin: Option<String>,
+    /// The share code (FR-43); `None`: Share is off.
+    pub share_code: Option<String>,
     /// How long an address is refused after 5 wrong PINs.
     pub lockout: Duration,
 }
 
 impl WebConfig {
-    /// Default settings with this PIN.
+    /// Default settings with this PIN, Share off.
     pub fn new(pin: impl Into<String>) -> Self {
         WebConfig {
             bind: IpAddr::V4(Ipv4Addr::UNSPECIFIED),
             port: DEFAULT_WEB_PORT,
-            pin: pin.into(),
+            pin: Some(pin.into()),
+            share_code: None,
             lockout: Duration::from_secs(60),
         }
     }
@@ -112,7 +132,29 @@ impl WebServer {
         status: StatusBoard,
         wake: WakeFn,
     ) -> Result<Self> {
-        if !valid_pin(&config.pin) {
+        Self::start_shared(config, requests, status, ShareBoard::new(), wake)
+    }
+
+    /// [`start`](Self::start) with the board the Files page reads (FR-43);
+    /// it is used when `config.share_code` is set.
+    pub fn start_shared(
+        config: &WebConfig,
+        requests: Sender<RemoteRequest>,
+        status: StatusBoard,
+        share: ShareBoard,
+        wake: WakeFn,
+    ) -> Result<Self> {
+        if config.pin.as_deref().is_some_and(|p| !valid_pin(p)) {
+            return Err(RemoteError::InvalidPin);
+        }
+        if config
+            .share_code
+            .as_deref()
+            .is_some_and(|c| !valid_share_code(c))
+        {
+            return Err(RemoteError::InvalidShareCode);
+        }
+        if config.pin.is_none() && config.share_code.is_none() {
             return Err(RemoteError::InvalidPin);
         }
         let want = SocketAddr::new(config.bind, config.port);
@@ -127,6 +169,10 @@ impl WebServer {
             status,
             wake,
             pin: config.pin.clone(),
+            share: config
+                .share_code
+                .as_deref()
+                .map(|c| (clean_share_code(c), share)),
             lockout: Lockout::new(config.lockout),
         };
         let flag = stop.clone();
@@ -342,8 +388,16 @@ fn error(code: u16, error: &str, message: &str) -> Answer {
     )
 }
 
+fn files_page() -> Answer {
+    page_answer(FILES_PAGE)
+}
+
 fn page() -> Answer {
-    let r = answer(200, "text/html; charset=utf-8", PAGE.as_bytes().to_vec());
+    page_answer(PAGE)
+}
+
+fn page_answer(html: &str) -> Answer {
+    let r = answer(200, "text/html; charset=utf-8", html.as_bytes().to_vec());
     let r = with_header(
         r,
         "Content-Security-Policy",
@@ -358,7 +412,9 @@ struct Worker {
     requests: Sender<RemoteRequest>,
     status: StatusBoard,
     wake: WakeFn,
-    pin: String,
+    pin: Option<String>,
+    /// The share code and what it shares (FR-43).
+    share: Option<(String, ShareBoard)>,
     lockout: Lockout,
 }
 
@@ -368,10 +424,28 @@ impl Worker {
             let _ = req.respond(error(400, "request", "No sender address"));
             return;
         };
-        let path = req.url().split(['?', '#']).next().unwrap_or("").to_owned();
+        let url = req.url().to_owned();
+        let path = url.split(['?', '#']).next().unwrap_or("").to_owned();
         let method = req.method().clone();
+        let commands = self.pin.is_some();
+        let sharing = self.share.is_some();
+        if sharing && path.starts_with("/files/") && method == Method::Get {
+            self.download(req, &url, &path, from);
+            return;
+        }
         let resp = match (path.as_str(), &method) {
-            ("/" | "/index.html", Method::Get | Method::Head) => page(),
+            ("/" | "/index.html", Method::Get | Method::Head) if commands => page(),
+            ("/" | "/index.html", Method::Get | Method::Head) => {
+                with_header(answer(303, "text/plain", Vec::new()), "Location", "/files")
+            }
+            ("/files", Method::Get | Method::Head) if sharing => files_page(),
+            ("/api/files", Method::Get) if sharing => {
+                match self.auth_share(&req, from.ip(), None) {
+                    Ok(board) => answer(200, "application/json; charset=utf-8", list_json(&board)),
+                    Err(r) => r,
+                }
+            }
+            ("/api/status" | "/api/command", _) if !commands => error(404, "path", "Not found"),
             ("/api/status", Method::Get) => match self.auth(&req, from.ip()) {
                 Ok(()) => json(200, &self.status.get()),
                 Err(r) => r,
@@ -390,12 +464,80 @@ impl Worker {
         }
     }
 
+    /// A download (FR-43): the code from the query, then the list's file
+    /// by its numbers; never a path from the request.
+    fn download(&mut self, req: Request, url: &str, path: &str, from: SocketAddr) {
+        let code = url
+            .split_once('?')
+            .map(|(_, q)| q.split('#').next().unwrap_or(""))
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("code=")))
+            .map(str::to_owned);
+        let board = match self.auth_share(&req, from.ip(), Some(code.as_deref().unwrap_or(""))) {
+            Ok(b) => b,
+            Err(r) => {
+                let _ = req.respond(r);
+                return;
+            }
+        };
+        match parse_target(path) {
+            Some(t) => crate::share::download(req, t, &board, from, error),
+            None => {
+                let _ = req.respond(error(404, "path", "Not found"));
+            }
+        }
+    }
+
+    /// Checks the lockout and the share code (from `given`, else the
+    /// header); the same lockout as the PIN.
+    fn auth_share(
+        &mut self,
+        req: &Request,
+        ip: IpAddr,
+        given: Option<&str>,
+    ) -> std::result::Result<ShareBoard, Answer> {
+        let Some((code, board)) = &self.share else {
+            return Err(error(404, "path", "Not found"));
+        };
+        let (code, board) = (code.clone(), board.clone());
+        let now = Instant::now();
+        if let Some(left) = self.lockout.locked(ip, now) {
+            return Err(locked(left));
+        }
+        let given = given.map(str::to_owned).or_else(|| {
+            req.headers()
+                .iter()
+                .find(|h| h.field.equiv(SHARE_HEADER))
+                .map(|h| h.value.as_str().to_owned())
+        });
+        match given.as_deref().map(clean_share_code) {
+            None => Err(error(401, "code", "Share code needed")),
+            Some(c) if c.is_empty() => Err(error(401, "code", "Share code needed")),
+            Some(c) if c == code => {
+                self.lockout.right(ip);
+                Ok(board)
+            }
+            Some(_) => {
+                tracing::info!("share: wrong code from {ip}");
+                match self.lockout.wrong(ip, now) {
+                    Some(left) => {
+                        tracing::warn!("share: {ip} locked out after wrong codes");
+                        Err(locked(left))
+                    }
+                    None => Err(error(401, "code", "Wrong share code")),
+                }
+            }
+        }
+    }
+
     /// Checks the lockout and the PIN.
     fn auth(&mut self, req: &Request, ip: IpAddr) -> std::result::Result<(), Answer> {
         let now = Instant::now();
         if let Some(left) = self.lockout.locked(ip, now) {
             return Err(locked(left));
         }
+        let Some(pin) = self.pin.clone() else {
+            return Err(error(404, "path", "Not found"));
+        };
         let given = req
             .headers()
             .iter()
@@ -403,7 +545,7 @@ impl Worker {
             .map(|h| h.value.as_str().trim());
         match given {
             None => Err(error(401, "pin", "PIN needed")),
-            Some(p) if p == self.pin => {
+            Some(p) if p == pin => {
                 self.lockout.right(ip);
                 Ok(())
             }

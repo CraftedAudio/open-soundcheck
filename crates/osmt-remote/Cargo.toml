@@ -25,6 +25,8 @@ tracing.workspace = true
 midir.workspace = true
 
 [dev-dependencies]
+# Reads back the Files page's zip (FR-43).
+zip.workspace = true
 rosc.workspace = true
 crossbeam-channel.workspace = true
 serde_json.workspace = true
