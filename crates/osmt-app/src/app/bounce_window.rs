@@ -177,7 +177,7 @@ impl OsmtApp {
                     ui.checkbox(&mut c.normalize, "Normalize to");
                     ui.add_enabled(
                         c.normalize,
-                        egui::DragValue::new(&mut c.target_lufs)
+                        super::number_field(&mut c.target_lufs)
                             .range(TARGET_LUFS_RANGE.0..=TARGET_LUFS_RANGE.1)
                             .speed(0.1)
                             .fixed_decimals(1)

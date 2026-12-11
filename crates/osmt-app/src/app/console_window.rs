@@ -272,7 +272,7 @@ impl OsmtApp {
                     ui.label("MIDI channel");
                     let mut ch = s.midi_channel();
                     let r = ui
-                        .add(egui::DragValue::new(&mut ch).range(MIDI_CHANNELS))
+                        .add(super::number_field(&mut ch).range(MIDI_CHANNELS))
                         .on_hover_text(
                             "The console's base MIDI channel, set on the console under Utility / Control / MIDI.",
                         );

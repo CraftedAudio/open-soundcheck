@@ -651,7 +651,7 @@ impl OsmtApp {
             changed |= ui.checkbox(&mut on, "Every").changed();
             let mut v = minutes.unwrap_or(30.0);
             changed |= ui
-                .add_enabled(on, egui::DragValue::new(&mut v).range(1.0..=600.0))
+                .add_enabled(on, number_field(&mut v).range(1.0..=600.0))
                 .changed();
             ui.label("minutes");
             minutes = on.then_some(v);
@@ -661,7 +661,7 @@ impl OsmtApp {
             changed |= ui.checkbox(&mut on, "When files reach").changed();
             let mut v = gb.unwrap_or(2.0);
             changed |= ui
-                .add_enabled(on, egui::DragValue::new(&mut v).range(0.1..=1000.0))
+                .add_enabled(on, number_field(&mut v).range(0.1..=1000.0))
                 .changed();
             ui.label("GB");
             gb = on.then_some(v);
@@ -1013,7 +1013,7 @@ Click to switch on or off; right-click for the length.",
                 changed |= ui
                     .add_enabled(
                         on,
-                        egui::DragValue::new(&mut secs)
+                        number_field(&mut secs)
                             .range(osmt_core::MIN_PRE_ROLL_S..=osmt_core::MAX_PRE_ROLL_S)
                             .speed(0.2)
                             .fixed_decimals(1)
@@ -1773,7 +1773,7 @@ Click to switch on or off; right-click for the length.",
             let mut ch = t.channel;
             let r = ui.add_enabled(
                 !lc.recording,
-                egui::DragValue::new(&mut ch)
+                number_field(&mut ch)
                     .range(1..=1024)
                     .prefix("ch ")
                     .speed(0.1),
@@ -2321,13 +2321,13 @@ Click to switch on or off; right-click for the length.",
                 };
                 ui.horizontal(|ui| {
                     ui.add(
-                        egui::DragValue::new(bpm)
+                        number_field(bpm)
                             .range(BPM_RANGE.0..=BPM_RANGE.1)
                             .speed(0.5)
                             .max_decimals(0)
                             .suffix(" BPM"),
                     );
-                    ui.add(egui::DragValue::new(&mut sig[0]).range(1..=32));
+                    ui.add(number_field(&mut sig[0]).range(1..=32));
                     ui.label("/");
                     egui::ComboBox::from_id_salt(("tempo-note", m.id))
                         .width(40.0)
@@ -2387,7 +2387,7 @@ Click to switch on or off; right-click for the length.",
         });
         ui.horizontal(|ui| {
             ui.label("Tracks");
-            ui.add(egui::DragValue::new(&mut self.track_count).range(MIN_TRACKS..=MAX_TRACKS));
+            ui.add(number_field(&mut self.track_count).range(MIN_TRACKS..=MAX_TRACKS));
             let current = self.ctl.show().track_count();
             if ui
                 .add_enabled(self.track_count != current, Button::new("Apply"))
@@ -2406,7 +2406,7 @@ Click to switch on or off; right-click for the length.",
             ui.label("Play offset");
             if ui
                 .add(
-                    egui::DragValue::new(&mut off)
+                    number_field(&mut off)
                         .range(-MAX_PLAY_OFFSET_MS..=MAX_PLAY_OFFSET_MS)
                         .suffix(" ms"),
                 )
@@ -2535,7 +2535,7 @@ Click to switch on or off; right-click for the length.",
                             }
                             let mut ch = t.channel;
                             if ui
-                                .add(egui::DragValue::new(&mut ch).range(1..=1024).speed(0.1))
+                                .add(number_field(&mut ch).range(1..=1024).speed(0.1))
                                 .changed()
                             {
                                 let _ = self.ctl.edit_show(|s| s.set_channel(t.id, ch));
@@ -2617,7 +2617,7 @@ Click to switch on or off; right-click for the length.",
                         _ => t.channel,
                     };
                     if ui
-                        .add(egui::DragValue::new(&mut n).range(1..=256).speed(0.1))
+                        .add(number_field(&mut n).range(1..=256).speed(0.1))
                         .changed()
                     {
                         route = Some(ConsoleRoute::Channel(n));
@@ -2973,6 +2973,15 @@ fn playhead_color(ctl: &Controller) -> Color32 {
 /// fonts (checked by a test), or egui shows a placeholder box. (The
 /// window title is drawn by the OS and may use others.)
 pub const UI_SYMBOLS: &str = "©…·–−⏩⏪⏮⏵⏸⏹⏺⚑☰⚠✂✖🔁♩Ø";
+
+/// A number field that takes typed text when Enter is pressed or the field
+/// loses focus, not on every key. Storing each key's partial number (the
+/// "1" of "120", below the BPM range, is stored as no tempo) changes the
+/// value under the field, and egui then throws the typing away. Dragging
+/// still updates live.
+fn number_field<Num: egui::emath::Numeric>(value: &mut Num) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).update_while_editing(false)
+}
 
 /// Seconds as `10 s` or `2.5 s`.
 fn seconds_text(s: f64) -> String {

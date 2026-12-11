@@ -507,9 +507,9 @@ impl OsmtApp {
         egui::CollapsingHeader::new("Ports").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Phone page (TCP)");
-                ui.add(egui::DragValue::new(&mut web).range(1024..=65535));
+                ui.add(super::number_field(&mut web).range(1024..=65535));
                 ui.label("OSC (UDP)");
-                ui.add(egui::DragValue::new(&mut osc).range(1024..=65535));
+                ui.add(super::number_field(&mut osc).range(1024..=65535));
             });
             let changed = (web, osc) != current;
             ui.horizontal(|ui| {

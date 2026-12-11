@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use eframe::egui::{self, Button, Color32, DragValue, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Button, Color32, RichText, ScrollArea, Ui};
 use osmt_core::click::LEVEL_DB_RANGE;
 use osmt_core::setlist::{
     ahead_text, bpm_text, format_duration, parse_duration, round_bpm, BPM_RANGE, MAX_SECONDS,
@@ -304,7 +304,7 @@ impl OsmtApp {
             let mut c = f64::from(setlist.changeover_s);
             let r = ui
                 .add(
-                    DragValue::new(&mut c)
+                    super::number_field(&mut c)
                         .range(0.0..=600.0)
                         .speed(1.0)
                         .custom_formatter(|v, _| format_duration(v as u32))
@@ -420,7 +420,7 @@ impl OsmtApp {
                 ui.checkbox(&mut c.accent, "Accent beat 1");
                 ui.label("Level");
                 ui.add(
-                    DragValue::new(&mut c.level_db)
+                    super::number_field(&mut c.level_db)
                         .range(LEVEL_DB_RANGE.0..=LEVEL_DB_RANGE.1)
                         .speed(0.5)
                         .max_decimals(1)
@@ -486,7 +486,7 @@ impl OsmtApp {
         let mut t = f64::from(song.target_s.unwrap_or(0));
         let r = ui
             .add(
-                DragValue::new(&mut t)
+                super::number_field(&mut t)
                     .range(0.0..=f64::from(MAX_SECONDS))
                     .speed(1.0)
                     .custom_formatter(|v, _| {
@@ -514,7 +514,7 @@ impl OsmtApp {
         let mut b = song.bpm.unwrap_or(0.0);
         let r = ui
             .add(
-                DragValue::new(&mut b)
+                super::number_field(&mut b)
                     .range(0.0..=BPM_RANGE.1)
                     .speed(0.5)
                     .max_decimals(0)
@@ -524,6 +524,10 @@ impl OsmtApp {
                         } else {
                             bpm_text(v)
                         }
+                    })
+                    .custom_parser(|s| match s.trim() {
+                        "" | "-" | "–" => Some(0.0),
+                        s => s.trim_end_matches("BPM").trim().parse().ok(),
                     }),
             )
             .on_hover_text(format!(
@@ -542,7 +546,9 @@ impl OsmtApp {
         let [mut beats, mut note] = song.time_signature();
         let mut changed = false;
         ui.horizontal(|ui| {
-            changed |= ui.add(DragValue::new(&mut beats).range(1..=32)).changed();
+            changed |= ui
+                .add(super::number_field(&mut beats).range(1..=32))
+                .changed();
             ui.label("/");
             egui::ComboBox::from_id_salt(("timesig", id))
                 .width(44.0)

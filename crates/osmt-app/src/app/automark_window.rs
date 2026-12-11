@@ -3,7 +3,7 @@
 //! Auto-markers in the app (FR-27): the transport toggle and the settings
 //! window (Options → Auto-markers…).
 
-use eframe::egui::{self, Color32, DragValue, RichText, ScrollArea, Slider, Ui};
+use eframe::egui::{self, Color32, RichText, ScrollArea, Slider, Ui};
 use osmt_core::automark::{MIN_SOUND_RANGE_S, SILENCE_RANGE_S, THRESHOLD_RANGE_DB};
 use osmt_core::{AutoMarkerSettings, AutoState, Marker, MarkerKind, MarkerSource};
 
@@ -124,7 +124,7 @@ impl OsmtApp {
                 ui.end_row();
                 ui.label("Silence");
                 ui.add(
-                    DragValue::new(&mut s.silence_s)
+                    super::number_field(&mut s.silence_s)
                         .range(SILENCE_RANGE_S.0..=SILENCE_RANGE_S.1)
                         .speed(0.5)
                         .suffix(" s"),
@@ -133,7 +133,7 @@ impl OsmtApp {
                 ui.end_row();
                 ui.label("Minimum sound");
                 ui.add(
-                    DragValue::new(&mut s.min_sound_s)
+                    super::number_field(&mut s.min_sound_s)
                         .range(MIN_SOUND_RANGE_S.0..=MIN_SOUND_RANGE_S.1)
                         .speed(0.05)
                         .suffix(" s"),

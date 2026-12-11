@@ -355,7 +355,7 @@ impl OsmtApp {
                 // Typed value.
                 let mut db = t.mix.level_db;
                 let r = ui.add(
-                    egui::DragValue::new(&mut db)
+                    super::number_field(&mut db)
                         .range(MIX_OFF_DB..=MAX_MIX_DB)
                         .speed(0.1)
                         .custom_formatter(|x, _| level_text(x))
@@ -394,7 +394,7 @@ impl OsmtApp {
         let mut db = t.send_db;
         let r = ui
             .add(
-                egui::DragValue::new(&mut db)
+                super::number_field(&mut db)
                     .range(MIN_SEND_DB..=MAX_SEND_DB)
                     .speed(0.1)
                     .fixed_decimals(1)
@@ -454,7 +454,7 @@ impl OsmtApp {
                 let mut db = master;
                 if ui
                     .add(
-                        egui::DragValue::new(&mut db)
+                        super::number_field(&mut db)
                             .range(MIX_OFF_DB..=MAX_MIX_DB)
                             .speed(0.1)
                             .custom_formatter(|x, _| level_text(x)),

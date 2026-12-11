@@ -391,7 +391,7 @@ impl OsmtApp {
                     ui.label("Time from record start");
                     if ui
                         .add(
-                            egui::DragValue::new(&mut v)
+                            super::number_field(&mut v)
                                 .speed(0.001)
                                 .suffix(" s")
                                 .max_decimals(4),
@@ -421,7 +421,7 @@ impl OsmtApp {
                     ui.label("Offset from the song start");
                     if ui
                         .add(
-                            egui::DragValue::new(&mut v)
+                            super::number_field(&mut v)
                                 .speed(0.001)
                                 .suffix(" s")
                                 .max_decimals(4),
@@ -597,7 +597,7 @@ impl OsmtApp {
                     ui.radio_value(&mut d.tied, false, "Fixed");
                     ui.add_enabled_ui(!d.tied, |ui| {
                         ui.add(
-                            egui::DragValue::new(&mut d.time_s)
+                            super::number_field(&mut d.time_s)
                                 .speed(0.01)
                                 .range(0.0..=86_400.0)
                                 .suffix(" s from the record start"),
@@ -623,7 +623,7 @@ impl OsmtApp {
                                 }
                             });
                         ui.add(
-                            egui::DragValue::new(&mut d.offset_s)
+                            super::number_field(&mut d.offset_s)
                                 .speed(0.01)
                                 .prefix("offset ")
                                 .suffix(" s"),
