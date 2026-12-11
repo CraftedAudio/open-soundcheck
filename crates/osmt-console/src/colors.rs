@@ -22,28 +22,15 @@ pub const X32_PALETTE: [Option<&str>; 8] = [
     Some("light gray"),
 ];
 
-/// Wing `col` values 1–16 (strips and input sources; 1 is the default,
-/// 0 is not used, as in a firmware 3.1 snapshot): gray, dark blue, medium
-/// blue, light blue, turquoise, green, olive, yellow, amber, orange, coral,
-/// red, pink, purple, lavender, white. Coral goes to red, its nearest
-/// preset.
-pub const WING_PALETTE: [&str; 16] = [
-    "gray",
-    "indigo",
-    "blue",
-    "cyan",
-    "teal",
-    "green",
-    "lime",
-    "yellow",
-    "amber",
-    "orange",
-    "red",
-    "red",
-    "pink",
+/// Wing `col` values 1–12 (strips and input sources; 1 is the default,
+/// 0 is not used), in the order of the color picker (left column top to
+/// bottom, then the right): gray blue, light blue, dark blue, turquoise,
+/// green, olive, yellow, orange, red, coral, magenta, purple. Checked
+/// against the maintainer's Wing (firmware 3.1 picker and snapshot).
+/// Later firmware adds colors above 12; those are not mapped yet.
+pub const WING_PALETTE: [&str; 12] = [
+    "indigo", "blue", "violet", "cyan", "green", "lime", "yellow", "orange", "red", "red", "pink",
     "purple",
-    "violet",
-    "light gray",
 ];
 
 /// Yamaha `InCh/Label/Color` names (TF: Blue, Orange, Yellow, Purple,
@@ -93,12 +80,12 @@ pub fn x32_color(value: i32) -> Option<String> {
     X32_PALETTE[i].and_then(preset)
 }
 
-/// Preset color for a Wing color value (1–16), or `None` for an unknown
+/// Preset color for a Wing color value (1–12), or `None` for an unknown
 /// value.
 pub fn wing_color(value: i32) -> Option<String> {
     let i = usize::try_from(value)
         .ok()
-        .filter(|v| (1..=16).contains(v))?;
+        .filter(|v| (1..=12).contains(v))?;
     preset(WING_PALETTE[i - 1])
 }
 
@@ -136,7 +123,7 @@ mod tests {
             assert!(c.is_some(), "x32 {v}");
             assert_eq!(c, x32_color(v + 8), "inverted {v}");
         }
-        for v in 1..=16 {
+        for v in 1..=12 {
             let c = wing_color(v).unwrap_or_default();
             assert!(PRESET_COLORS.contains(&c.as_str()), "wing {v}");
         }
@@ -155,7 +142,7 @@ mod tests {
         assert_eq!(x32_color(16), None);
         assert_eq!(x32_color(-1), None);
         assert_eq!(wing_color(0), None);
-        assert_eq!(wing_color(17), None);
+        assert_eq!(wing_color(13), None);
         assert_eq!(wing_color(-1), None);
         assert_eq!(yamaha_color("Off"), None);
         assert_eq!(yamaha_color(""), None);
@@ -168,11 +155,11 @@ mod tests {
     fn colors_land_on_the_obvious_preset() {
         assert_eq!(x32_color(1), named("red"));
         assert_eq!(x32_color(12), named("blue"), "BLi");
-        assert_eq!(wing_color(1), named("gray"), "the default");
-        assert_eq!(wing_color(2), named("indigo"));
-        assert_eq!(wing_color(10), named("orange"));
-        assert_eq!(wing_color(12), named("red"));
-        assert_eq!(wing_color(16), named("light gray"));
+        assert_eq!(wing_color(1), named("indigo"), "gray blue, the default");
+        assert_eq!(wing_color(4), named("cyan"), "turquoise");
+        assert_eq!(wing_color(7), named("yellow"));
+        assert_eq!(wing_color(8), named("orange"));
+        assert_eq!(wing_color(12), named("purple"));
         assert_eq!(yamaha_color("SKYBLUE"), named("cyan"));
         assert_eq!(yamaha_color("Sky Blue"), named("cyan"));
         assert_eq!(yamaha_color("\"Yellow\""), named("yellow"));

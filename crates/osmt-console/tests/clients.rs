@@ -66,17 +66,17 @@ fn x32_names_and_colors() {
 
 #[test]
 fn wing_names_and_colors() {
-    let sim = OscSim::wing(vec![("Kick", 12), ("Bass DI", 3), ("Gtr", 1)]);
+    let sim = OscSim::wing(vec![("Kick", 9), ("Bass DI", 2), ("Gtr", 1)]);
     let r = read(ConsoleKind::Wing, sim.addr).unwrap();
     assert_eq!(r.channels.len(), 40);
     assert_eq!(r.channels[0].name, "Kick");
-    assert_eq!(r.channels[0].color, colors::wing_color(12));
+    assert_eq!(r.channels[0].color, colors::wing_color(9));
     assert_eq!(r.channels[0].color, preset("red"));
     assert_eq!(r.channels[1].color, preset("blue"));
     assert_eq!(
         r.channels[2].color,
-        preset("gray"),
-        "1, the default, is gray"
+        preset("indigo"),
+        "1, the default, is gray blue"
     );
     assert_eq!(r.channels[39].channel, 40);
 

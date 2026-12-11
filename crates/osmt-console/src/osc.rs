@@ -11,7 +11,7 @@
 //!   `/ch/01…32/config/name` → `,s` (12 characters max);
 //!   `/ch/01…32/config/color` → `,i` 0–15.
 //! - Wing: `/ch/1…40/name` → `,s` (16 characters max);
-//!   `/ch/1…40/col` → `,sfi` (text, raw, value 1–16; 1 is the default).
+//!   `/ch/1…40/col` → `,sfi` (text, raw, value 1–12; 1 is the default).
 //!   A strip with `/ch/N/clink` on shows its input source's name and
 //!   color, so those come from `/io/in/G/K/name` and `/col` of its active
 //!   input (`/ch/N/in/conn/…`, `/ch/N/in/set/altsrc`) (v0.7.2).
