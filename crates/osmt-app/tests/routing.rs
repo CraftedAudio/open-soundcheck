@@ -16,8 +16,8 @@ use osmt_app::controller::GrabTarget;
 use osmt_app::settings::Settings;
 use osmt_app::Controller;
 use osmt_console::{
-    ChannelMix, ConsoleFader, ConsoleMixRead, ConsoleRoute, Mapping, MixPlan, RoutePlan,
-    StripInput, WingRouting, WingSource,
+    ChannelMix, ConsoleFader, ConsoleMixRead, ConsoleRoute, Mapping, MixPlan, StripInput,
+    WingRouting, WingSource,
 };
 use osmt_core::ShowConfig;
 use osmt_engine::{Device, FakeConfig, FakeSignal, FakeSpeed};
@@ -98,7 +98,7 @@ fn routing() -> WingRouting {
 fn routes_apply_save_and_steer_the_grab() {
     let dir = TestDir::new("apply");
     let mut ctl = controller();
-    let plan = RoutePlan::new(ctl.show(), &routing().matches());
+    let plan = routing().plan(ctl.show());
     let mut picks = BTreeMap::new();
     picks.insert(3, ConsoleRoute::Channel(2));
     assert_eq!(ctl.apply_console_routes(&plan, &picks).unwrap(), 3);
@@ -153,7 +153,7 @@ fn routes_are_locked_while_recording() {
     assert!(ctl
         .set_console_route(1, Some(ConsoleRoute::Channel(9)))
         .is_err());
-    let plan = RoutePlan::new(ctl.show(), &routing().matches());
+    let plan = routing().plan(ctl.show());
     assert!(ctl.apply_console_routes(&plan, &BTreeMap::new()).is_err());
     assert_eq!(ctl.show().tracks()[0].console, None);
 }

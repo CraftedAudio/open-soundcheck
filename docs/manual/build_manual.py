@@ -475,6 +475,10 @@ def content():
         "<b>0.7.1</b>: a <b>console channel</b> per track, for consoles whose recorder "
         "channels do not follow their channel strips, and <b>Console channels from "
         "Wing…</b>, which reads it from a Behringer Wing's routing (chapter 10).",
+        "<b>0.7.2</b>: Wing names and colors come from each strip's input source when "
+        "the strip is linked to it, as the console shows them; play tracks find their "
+        "Wing strip from the USB input they play into; setlist BPM and other number "
+        "fields take typed values on Enter.",
     ])
     h2(s, "New in version 0.6")
     s += bullets([
@@ -1198,7 +1202,8 @@ def content():
         "several strips asks you to pick one; a source on no strip gives <i>None</i>. "
         "The preview shows each track's console channel before and after; nothing "
         "changes until you click <b>Apply</b>. Read-only, like everything the app does "
-        "with a console. Aux strips are not included.",
+        "with a console. Aux strips are not included. A play track plays into USB "
+        "input N, so its strip is the one whose input is that USB input.",
         "If you re-patch the console, read the routing again.",
         "The console channels are saved in the show; version 0.7.0 and older ignore them.",
     ])

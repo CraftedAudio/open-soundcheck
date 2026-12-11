@@ -95,7 +95,14 @@ cargo run -p osmt-cli -- wing-routing --address 192.168.1.55 --show MyTour.osmt 
 cargo run -p osmt-cli -- wing-routing --address 192.168.1.55 --show MyTour.osmt --save    # save them in the show
 ```
 
-The track on channel N is recorded from USB output N. Its strip is the one a User Signal on that output taps, or the strip whose active input is the output's source; a source on no strip gives *none* (names and the grab leave that track alone), and a source on several strips leaves the track unchanged (pick in the app's Show editor → Console channels from Wing…).
+The track on channel N is recorded from USB output N. Its strip is the one a User Signal on that output taps, or the strip whose active input is the output's source; a source on no strip gives *none* (names and the grab leave that track alone), and a source on several strips leaves the track unchanged (pick in the app's Show editor → Console channels from Wing…). A play track on channel N plays into USB input N, so its strip is the one whose input is that USB input (v0.7.2).
+
+To check what a Wing actually answers (for bug reports), `wing-raw` prints each query's address with the raw reply (type tags and values), read-only:
+
+```sh
+cargo run -p osmt-cli -- wing-raw --address 192.168.1.55              # names, colors and channel links of strips 1–40
+cargo run -p osmt-cli -- wing-raw --address 192.168.1.55 --routing    # also every USB output, strip input and User Signal
+```
 
 ## Remote control
 

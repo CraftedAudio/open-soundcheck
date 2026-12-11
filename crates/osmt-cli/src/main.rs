@@ -341,7 +341,8 @@ enum Command {
         #[arg(long, default_value_t = 1000)]
         timeout_ms: u64,
     },
-    /// Print a Behringer Wing's raw replies to the name and color queries
+    /// Print a Behringer Wing's raw replies to the name, color and channel
+    /// link queries
     /// (and with --routing the routing queries), to check its reply
     /// formats (read-only: only queries on the Wing's list are sent).
     WingRaw {

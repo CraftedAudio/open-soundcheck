@@ -16,7 +16,7 @@ use common::OscSim;
 use osmt_console::{
     read_wing_routing, ChannelMix, ConsoleChannel, ConsoleError, ConsoleFader, ConsoleKind,
     ConsoleMixRead, ConsoleRoute, ConsoleSettings, ImportOptions, ImportPlan, Mapping, MixPlan,
-    RoutePlan, UsbStrip, WingQuery,
+    UsbStrip, WingQuery,
 };
 use osmt_core::{ShowConfig, TrackMix};
 use rosc::OscType;
@@ -152,7 +152,7 @@ fn wing_routing_plan_applies_to_the_show() {
     let r = read_wing_routing(&console(&sim), TIMEOUT, &mut |_, _| true).unwrap();
     let mut show = ShowConfig::new("Wing", 4).unwrap();
     let ids: Vec<u32> = show.tracks().iter().map(|t| t.id).collect();
-    let plan = RoutePlan::new(&show, &r.matches());
+    let plan = r.plan(&show);
     assert_eq!(plan.change_count(), 3, "track 4 is ambiguous");
     let mut picks = BTreeMap::new();
     picks.insert(ids[3], ConsoleRoute::Channel(3));

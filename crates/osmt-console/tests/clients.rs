@@ -66,15 +66,73 @@ fn x32_names_and_colors() {
 
 #[test]
 fn wing_names_and_colors() {
-    let sim = OscSim::wing(vec![("Kick", 11), ("Bass DI", 2), ("Gtr", 0)]);
+    let sim = OscSim::wing(vec![("Kick", 12), ("Bass DI", 3), ("Gtr", 1)]);
     let r = read(ConsoleKind::Wing, sim.addr).unwrap();
     assert_eq!(r.channels.len(), 40);
     assert_eq!(r.channels[0].name, "Kick");
-    assert_eq!(r.channels[0].color, colors::wing_color(11));
+    assert_eq!(r.channels[0].color, colors::wing_color(12));
     assert_eq!(r.channels[0].color, preset("red"));
     assert_eq!(r.channels[1].color, preset("blue"));
-    assert_eq!(r.channels[2].color, preset("gray"), "0 is gray, not off");
+    assert_eq!(
+        r.channels[2].color,
+        preset("gray"),
+        "1, the default, is gray"
+    );
     assert_eq!(r.channels[39].channel, 40);
+
+    let allowed: HashSet<String> = WingQuery::all().into_iter().map(|q| q.address()).collect();
+    assert_only_osc_queries(&sim, &allowed);
+}
+
+/// A Wing `,s` text value.
+fn text(v: &str) -> Vec<rosc::OscType> {
+    vec![rosc::OscType::String(v.into())]
+}
+
+/// A Wing `,sfi` value.
+fn int(v: i32) -> Vec<rosc::OscType> {
+    vec![
+        rosc::OscType::String(v.to_string()),
+        rosc::OscType::Float(0.0),
+        rosc::OscType::Int(v),
+    ]
+}
+
+#[test]
+fn wing_linked_strips_take_their_source_name_and_color() {
+    // As in a real Wing snapshot (firmware 3.1): strips 1 and 2 link to
+    // AES50 A 1 and A 2 and keep stale names of their own; strip 2 uses its
+    // alt input; strip 3 is not linked; strip 4 links to an input that is
+    // off.
+    let sim = OscSim::wing(vec![("CRD 1", 1), ("CRD 2", 1), ("Own", 6), ("", 1)]);
+    sim.with_state(|s| {
+        let mut set = |a: &str, v| {
+            s.mix.insert(a.to_owned(), v);
+        };
+        for n in 1..=40 {
+            set(&format!("/ch/{n}/clink"), int(i32::from(n != 3)));
+            set(&format!("/ch/{n}/in/set/altsrc"), int(0));
+            set(&format!("/ch/{n}/in/conn/grp"), text("OFF"));
+            set(&format!("/ch/{n}/in/conn/in"), int(1));
+        }
+        set("/ch/1/in/conn/grp", text("A"));
+        set("/ch/2/in/set/altsrc", int(1));
+        set("/ch/2/in/conn/altgrp", text("CRD"));
+        set("/ch/2/in/conn/altin", int(2));
+        set("/io/in/A/1/name", text("HH1 Black"));
+        set("/io/in/A/1/col", int(8));
+        set("/io/in/CRD/2/name", text("WMic 2"));
+        set("/io/in/CRD/2/col", int(2));
+    });
+    let r = read(ConsoleKind::Wing, sim.addr).unwrap();
+    let c = &r.channels;
+    assert_eq!(c[0].name, "HH1 Black");
+    assert_eq!(c[0].color, colors::wing_color(8));
+    assert_eq!(c[1].name, "WMic 2", "the alt input is the active one");
+    assert_eq!(c[1].color, colors::wing_color(2));
+    assert_eq!(c[2].name, "Own", "not linked: the strip's own name");
+    assert_eq!(c[2].color, colors::wing_color(6));
+    assert_eq!(c[3].name, "", "linked to nothing: the strip's own name");
 
     let allowed: HashSet<String> = WingQuery::all().into_iter().map(|q| q.address()).collect();
     assert_only_osc_queries(&sim, &allowed);
@@ -237,8 +295,9 @@ fn progress_can_cancel() {
     );
     assert!(matches!(e, Err(ConsoleError::Cancelled)));
     assert_eq!(calls, [(0, 40), (1, 40), (2, 40), (3, 40)]);
-    // Name and color for channels 1–3 only.
-    assert_eq!(sim.received().len(), 6);
+    // Name and color for channels 1–3 only, and strip 1's channel link
+    // twice (no answer: older firmware, not asked again).
+    assert_eq!(sim.received().len(), 8);
 }
 
 fn read_ah(

@@ -29,9 +29,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use osmt_core::{ConsoleKind, ConsoleRoute, ConsoleSettings, ShowConfig};
+use osmt_core::{ConsoleKind, ConsoleRoute, ConsoleSettings, ShowConfig, TrackMode};
 
-use crate::osc::{int_arg, string_arg, OscLink, WingQuery};
+use crate::osc::{bool_arg, int_arg, string_arg, OscLink, WingQuery};
 use crate::read::resolve_address;
 use crate::ConsoleError;
 
@@ -157,6 +157,48 @@ impl WingRouting {
         covers(active, s) || covers(&self.physical(active), &self.physical(s))
     }
 
+    /// The strips that mix `src`: none, one, or several (the user picks).
+    fn strips_using(&self, src: &WingSource) -> UsbStrip {
+        let users: Vec<u32> = self
+            .strips
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.as_ref().is_some_and(|s| self.strip_uses(s, src)))
+            .map(|(n, _)| n as u32 + 1)
+            .collect();
+        match users.as_slice() {
+            [] => UsbStrip::NoStrip,
+            [one] => UsbStrip::Strip(*one),
+            _ => UsbStrip::Ambiguous(users),
+        }
+    }
+
+    /// The strip each USB *input* (from the computer) goes to: the strip
+    /// a play track plays into (v0.7.2). `usb` is the input's number.
+    pub fn input_matches(&self) -> Vec<UsbMatch> {
+        (1..=WING_USB_OUTPUTS)
+            .map(|usb| {
+                let src = WingSource::new("USB", usb);
+                let strip = if self.strips.iter().all(Option::is_none) {
+                    UsbStrip::Unknown
+                } else {
+                    self.strips_using(&src)
+                };
+                UsbMatch {
+                    usb,
+                    source: format!("{} (USB input)", src.label()),
+                    strip,
+                }
+            })
+            .collect()
+    }
+
+    /// What this routing changes in `show`: [`RoutePlan::new`] with the
+    /// USB outputs for record tracks and the USB inputs for play tracks.
+    pub fn plan(&self, show: &ShowConfig) -> RoutePlan {
+        RoutePlan::new(show, &self.matches(), &self.input_matches())
+    }
+
     /// The strip each USB output comes from (see the module docs).
     pub fn matches(&self) -> Vec<UsbMatch> {
         self.usb
@@ -198,18 +240,7 @@ impl WingRouting {
                         return UsbMatch { usb, source, strip };
                     }
                 }
-                let users: Vec<u32> = self
-                    .strips
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.as_ref().is_some_and(|s| self.strip_uses(s, src)))
-                    .map(|(n, _)| n as u32 + 1)
-                    .collect();
-                let strip = match users.as_slice() {
-                    [] => UsbStrip::NoStrip,
-                    [one] => UsbStrip::Strip(*one),
-                    _ => UsbStrip::Ambiguous(users),
-                };
+                let strip = self.strips_using(src);
                 UsbMatch { usb, source, strip }
             })
             .collect()
@@ -336,8 +367,8 @@ fn read_routing(
         let alt = a.source("alt", WingQuery::AltGroup(n), WingQuery::AltIndex(n), first)?;
         let alt_on = a
             .ask("altsrc", WingQuery::AltSwitch(n), first)?
-            .and_then(|v| int_arg(&v))
-            .is_some_and(|v| v != 0);
+            .and_then(|v| bool_arg(&v))
+            .unwrap_or(false);
         let stereo = a
             .ask("mode", WingQuery::InputMode(n), first)?
             .and_then(|v| string_arg(&v))
@@ -395,7 +426,8 @@ pub struct RouteRow {
     pub track_number: usize,
     /// Track name.
     pub track_name: String,
-    /// The track's channel (its USB output).
+    /// The track's channel: its USB output (a record track) or USB input
+    /// (a play track).
     pub channel: u32,
     /// What the Wing said about that USB output (`None`: the channel is
     /// above the Wing's 48 USB outputs).
@@ -422,16 +454,21 @@ pub struct RoutePlan {
 }
 
 impl RoutePlan {
-    /// Works out each track's console channel from `matches` (the show is
-    /// not changed): the track on channel N takes USB output N's strip.
-    /// A strip equal to the track's channel is stored as the default.
-    pub fn new(show: &ShowConfig, matches: &[UsbMatch]) -> Self {
+    /// Works out each track's console channel (the show is not changed): a
+    /// record track on channel N takes the strip of USB output N in
+    /// `outputs`, a play track the strip that USB input N in `inputs` goes
+    /// to. A strip equal to the track's channel is stored as the default.
+    pub fn new(show: &ShowConfig, outputs: &[UsbMatch], inputs: &[UsbMatch]) -> Self {
         let rows = show
             .tracks()
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let found = matches.iter().find(|m| m.usb == t.channel).cloned();
+                let side = match t.mode {
+                    TrackMode::Record => outputs,
+                    TrackMode::Play => inputs,
+                };
+                let found = side.iter().find(|m| m.usb == t.channel).cloned();
                 let new = found.as_ref().and_then(|m| match &m.strip {
                     UsbStrip::Strip(s) if *s == t.channel => Some(None),
                     UsbStrip::Strip(s) => Some(Some(ConsoleRoute::Channel(*s))),
@@ -572,6 +609,39 @@ mod tests {
     }
 
     #[test]
+    fn play_tracks_follow_the_usb_inputs() {
+        // As in the maintainer's Wing: USB out 1 carries A 1 (strip 1);
+        // the computer's USB inputs 1/2 go to stereo strip 39.
+        let mut r = WingRouting {
+            usb: vec![src("A", 1), src("A", 2)],
+            strips: vec![None; 40],
+            user: BTreeMap::new(),
+        };
+        r.strips[0] = strip("A", 1);
+        r.strips[1] = strip("A", 2);
+        r.strips[38] = Some(StripInput {
+            main: src("USB", 1),
+            stereo: true,
+            ..StripInput::default()
+        });
+        let inputs = r.input_matches();
+        assert_eq!(inputs[0].strip, UsbStrip::Strip(39));
+        assert_eq!(inputs[1].strip, UsbStrip::Strip(39), "stereo pair");
+        assert_eq!(inputs[2].strip, UsbStrip::NoStrip);
+
+        let mut show = ShowConfig::new("t", 2).unwrap();
+        let ids: Vec<u32> = show.tracks().iter().map(|t| t.id).collect();
+        show.set_mode(ids[1], TrackMode::Play).unwrap();
+        let plan = r.plan(&show);
+        assert_eq!(plan.rows[0].new, Some(None), "record: USB out 1 is strip 1");
+        assert_eq!(
+            plan.rows[1].new,
+            Some(Some(ConsoleRoute::Channel(39))),
+            "play: USB in 2 goes to strip 39, not USB out 2's strip 2"
+        );
+    }
+
+    #[test]
     fn plan_sets_routes_and_keeps_unknowns() {
         let mut show = ShowConfig::new("t", 5).unwrap();
         let ids: Vec<u32> = show.tracks().iter().map(|t| t.id).collect();
@@ -589,7 +659,7 @@ mod tests {
             m(4, UsbStrip::Ambiguous(vec![4, 9])),
             m(5, UsbStrip::Unknown),
         ];
-        let plan = RoutePlan::new(&show, &matches);
+        let plan = RoutePlan::new(&show, &matches, &[]);
         assert_eq!(plan.change_count(), 2);
         assert_eq!(plan.rows[0].new, Some(None));
         assert_eq!(plan.rows[3].new, None);

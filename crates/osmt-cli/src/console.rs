@@ -13,8 +13,8 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use osmt_console::{
     read_console, read_console_mix, read_wing_raw, read_wing_routing, scene_marker_name,
-    ConsoleKind, ConsoleMixRead, ConsoleRoute, ConsoleSettings, Mapping, MixPlan, RoutePlan,
-    SceneWatch, UsbStrip, WatchEvent, WatchTiming, WingQuery, WING_CHANNELS, WING_USB_OUTPUTS,
+    ConsoleKind, ConsoleMixRead, ConsoleRoute, ConsoleSettings, Mapping, MixPlan, SceneWatch,
+    UsbStrip, WatchEvent, WatchTiming, WingQuery, WING_CHANNELS, WING_USB_OUTPUTS,
     WING_USER_SIGNALS,
 };
 use osmt_core::{MixEdit, ShowConfig, TrackMix, MIX_OFF_DB};
@@ -296,7 +296,7 @@ pub fn wing_routing(
     };
     let mut cfg =
         ShowConfig::load(path).with_context(|| format!("loading show {}", path.display()))?;
-    let plan = RoutePlan::new(&cfg, &matches);
+    let plan = read.plan(&cfg);
     for r in &plan.rows {
         let track = format!("{} {}", r.track_number, r.track_name);
         let old = route_text(r.old, r.channel);
@@ -326,11 +326,17 @@ pub fn wing_routing(
     Ok(())
 }
 
-/// The queries `wing-raw` sends: names and colors, and with `routing` the
+/// The queries `wing-raw` sends: names, colors and channel links, and with `routing` the
 /// USB outputs, channel inputs and User Signals (all on the Wing's list).
 fn wing_raw_queries(routing: bool) -> Vec<WingQuery> {
     let mut q: Vec<WingQuery> = (1..=WING_CHANNELS)
-        .flat_map(|n| [WingQuery::ChannelName(n), WingQuery::ChannelColor(n)])
+        .flat_map(|n| {
+            [
+                WingQuery::ChannelName(n),
+                WingQuery::ChannelColor(n),
+                WingQuery::ChannelLink(n),
+            ]
+        })
         .collect();
     if routing {
         for n in 1..=WING_USB_OUTPUTS {
@@ -440,9 +446,9 @@ mod tests {
     #[test]
     fn wing_raw_sends_only_listed_queries() {
         let all = WingQuery::all();
-        assert_eq!(wing_raw_queries(false).len(), 80);
+        assert_eq!(wing_raw_queries(false).len(), 120);
         let q = wing_raw_queries(true);
-        assert_eq!(q.len(), 80 + 96 + 240 + 96);
+        assert_eq!(q.len(), 120 + 96 + 240 + 96);
         assert!(q.iter().all(|q| all.contains(q)));
     }
 

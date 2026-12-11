@@ -14,8 +14,8 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Color32, RichText, Ui};
 use osmt_console::{
-    read_wing_routing, ConsoleKind, ConsoleRoute, ConsoleSettings, RoutePlan, RouteRow, UsbStrip,
-    WingRouting, MIX_TIMEOUT, WING_USB_OUTPUTS,
+    read_wing_routing, ConsoleKind, ConsoleRoute, ConsoleSettings, RouteRow, UsbStrip, WingRouting,
+    MIX_TIMEOUT, WING_USB_OUTPUTS,
 };
 
 use super::OsmtApp;
@@ -227,7 +227,7 @@ impl OsmtApp {
         let Some(read) = self.routing.read.clone() else {
             return;
         };
-        let plan = RoutePlan::new(self.ctl.show(), &read.matches());
+        let plan = read.plan(self.ctl.show());
         // What Apply would change, with the picks.
         let mut probe = self.ctl.show().clone();
         let changes = plan.apply(&mut probe, &self.routing.picks).unwrap_or(0);

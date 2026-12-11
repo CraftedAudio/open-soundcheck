@@ -11,7 +11,10 @@
 //!   `/ch/01…32/config/name` → `,s` (12 characters max);
 //!   `/ch/01…32/config/color` → `,i` 0–15.
 //! - Wing: `/ch/1…40/name` → `,s` (16 characters max);
-//!   `/ch/1…40/col` → `,sfi` (text, raw, value 0–15 from firmware 3.1).
+//!   `/ch/1…40/col` → `,sfi` (text, raw, value 1–16; 1 is the default).
+//!   A strip with `/ch/N/clink` on shows its input source's name and
+//!   color, so those come from `/io/in/G/K/name` and `/col` of its active
+//!   input (`/ch/N/in/conn/…`, `/ch/N/in/set/altsrc`) (v0.7.2).
 //!
 //! Mix grab (FR-41, v0.6), sent once per channel when the user grabs:
 //!
@@ -132,6 +135,13 @@ pub enum WingQuery {
     UserGroup(u32),
     /// `/io/in/USR/K/user/in` for User Signal or Patch 1–48.
     UserIndex(u32),
+    /// `/ch/N/clink` for channel 1–40: the strip shows its input source's
+    /// name and color (v0.7.2).
+    ChannelLink(u32),
+    /// `/io/in/G/K/name`: an input source's name (v0.7.2).
+    SourceName(WingInputGroup, u32),
+    /// `/io/in/G/K/col`: an input source's color (v0.7.2).
+    SourceColor(WingInputGroup, u32),
 }
 
 impl WingQuery {
@@ -156,6 +166,9 @@ impl WingQuery {
             WingQuery::InputMode(n) => format!("/ch/{n}/in/set/$mode"),
             WingQuery::UserGroup(k) => format!("/io/in/USR/{k}/user/grp"),
             WingQuery::UserIndex(k) => format!("/io/in/USR/{k}/user/in"),
+            WingQuery::ChannelLink(n) => format!("/ch/{n}/clink"),
+            WingQuery::SourceName(g, k) => format!("/io/in/{}/{k}/name", g.key()),
+            WingQuery::SourceColor(g, k) => format!("/io/in/{}/{k}/col", g.key()),
         }
     }
 
@@ -184,10 +197,107 @@ impl WingQuery {
         for n in 1..=crate::wing_routing::WING_USB_OUTPUTS {
             v.extend([WingQuery::UsbOutGroup(n), WingQuery::UsbOutIndex(n)]);
         }
+        v.extend((1..=WING_CHANNELS).map(WingQuery::ChannelLink));
+        for g in WingInputGroup::ALL {
+            for k in 1..=g.count() {
+                v.extend([WingQuery::SourceName(g, k), WingQuery::SourceColor(g, k)]);
+            }
+        }
         for k in 1..=crate::wing_routing::WING_USER_SIGNALS {
             v.extend([WingQuery::UserGroup(k), WingQuery::UserIndex(k)]);
         }
         v
+    }
+}
+
+/// A Wing input group, as named in `/io/in/G/K` (firmware 3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum WingInputGroup {
+    /// Local inputs 1–24.
+    Lcl,
+    /// Aux inputs 1–8.
+    Aux,
+    /// AES50 A 1–48.
+    A,
+    /// AES50 B 1–48.
+    B,
+    /// AES50 C 1–48.
+    C,
+    /// StageConnect 1–32.
+    Sc,
+    /// USB from the computer 1–48.
+    Usb,
+    /// Expansion card 1–64.
+    Crd,
+    /// Module 1–64.
+    Mod,
+    /// USB player 1–4.
+    Play,
+    /// AES/EBU 1–2.
+    Aes,
+    /// User Signals and Patches 1–48.
+    Usr,
+    /// Oscillator 1–2.
+    Osc,
+}
+
+impl WingInputGroup {
+    /// Every group.
+    pub const ALL: [WingInputGroup; 13] = [
+        WingInputGroup::Lcl,
+        WingInputGroup::Aux,
+        WingInputGroup::A,
+        WingInputGroup::B,
+        WingInputGroup::C,
+        WingInputGroup::Sc,
+        WingInputGroup::Usb,
+        WingInputGroup::Crd,
+        WingInputGroup::Mod,
+        WingInputGroup::Play,
+        WingInputGroup::Aes,
+        WingInputGroup::Usr,
+        WingInputGroup::Osc,
+    ];
+
+    /// The group's name in addresses (`LCL`, `A`, `CRD`…).
+    pub fn key(self) -> &'static str {
+        match self {
+            WingInputGroup::Lcl => "LCL",
+            WingInputGroup::Aux => "AUX",
+            WingInputGroup::A => "A",
+            WingInputGroup::B => "B",
+            WingInputGroup::C => "C",
+            WingInputGroup::Sc => "SC",
+            WingInputGroup::Usb => "USB",
+            WingInputGroup::Crd => "CRD",
+            WingInputGroup::Mod => "MOD",
+            WingInputGroup::Play => "PLAY",
+            WingInputGroup::Aes => "AES",
+            WingInputGroup::Usr => "USR",
+            WingInputGroup::Osc => "OSC",
+        }
+    }
+
+    /// Inputs in the group.
+    pub fn count(self) -> u32 {
+        match self {
+            WingInputGroup::Lcl => 24,
+            WingInputGroup::Aux => 8,
+            WingInputGroup::A | WingInputGroup::B | WingInputGroup::C => 48,
+            WingInputGroup::Sc => 32,
+            WingInputGroup::Usb | WingInputGroup::Usr => 48,
+            WingInputGroup::Crd | WingInputGroup::Mod => 64,
+            WingInputGroup::Play => 4,
+            WingInputGroup::Aes | WingInputGroup::Osc => 2,
+        }
+    }
+
+    /// The group named `key` (case ignored), if it is one.
+    pub fn from_key(key: &str) -> Option<Self> {
+        let key = key.trim();
+        Self::ALL
+            .into_iter()
+            .find(|g| g.key().eq_ignore_ascii_case(key))
     }
 }
 
@@ -390,7 +500,10 @@ pub(crate) fn read_x32(
     Ok(ConsoleRead { model, channels })
 }
 
-/// Reads a Wing (see the module docs).
+/// Reads a Wing (see the module docs). A strip with channel link on
+/// (`/ch/N/clink`) shows its active input source's name and color, so
+/// those are read instead of the strip's own (often stale) ones; without
+/// a link, an answer, or a source, the strip's own are used.
 pub(crate) fn read_wing(
     addr: SocketAddr,
     timeout: Duration,
@@ -399,6 +512,10 @@ pub(crate) fn read_wing(
     let mut link = OscLink::open(addr, timeout)?;
     let total = WING_CHANNELS as usize;
     let mut channels = Vec::with_capacity(total);
+    // `None` until strip 1 answers (or not: older firmware, never asked again).
+    let mut has_link: Option<bool> = None;
+    let mut sources: std::collections::HashMap<(WingInputGroup, u32), (String, Option<String>)> =
+        std::collections::HashMap::new();
     for n in 1..=WING_CHANNELS {
         if !progress(channels.len(), total) {
             return Err(ConsoleError::Cancelled);
@@ -409,17 +526,95 @@ pub(crate) fn read_wing(
         let color = link
             .ask(&WingQuery::ChannelColor(n).address())?
             .ok_or_else(|| link.no_reply())?;
-        channels.push(ConsoleChannel {
+        let mut channel = ConsoleChannel {
             channel: n,
             name: string_arg(&name).unwrap_or_default(),
             color: int_arg(&color).and_then(wing_color),
-        });
+        };
+        if has_link != Some(false) {
+            let tries = if has_link.is_none() { 2 } else { 1 };
+            let linked = link.ask_tries(&WingQuery::ChannelLink(n).address(), tries)?;
+            if has_link.is_none() {
+                has_link = Some(linked.is_some());
+            }
+            if linked.as_deref().and_then(bool_arg) == Some(true) {
+                if let Some(src) = active_source(&mut link, n)? {
+                    if let std::collections::hash_map::Entry::Vacant(e) = sources.entry(src) {
+                        let (g, k) = src;
+                        let name = link
+                            .ask_tries(&WingQuery::SourceName(g, k).address(), 1)?
+                            .and_then(|a| string_arg(&a));
+                        let color = link
+                            .ask_tries(&WingQuery::SourceColor(g, k).address(), 1)?
+                            .and_then(|a| int_arg(&a))
+                            .and_then(wing_color);
+                        if let Some(name) = name {
+                            e.insert((name, color));
+                        }
+                    }
+                    if let Some((name, color)) = sources.get(&src) {
+                        channel.name = name.clone();
+                        channel.color = color.clone();
+                    }
+                }
+            }
+        }
+        channels.push(channel);
     }
     progress(total, total);
     Ok(ConsoleRead {
         model: Some("Wing".to_owned()),
         channels,
     })
+}
+
+/// The input source strip `n` mixes now (main, or alt when its alt switch
+/// is on), if it has one in a known group.
+fn active_source(
+    link: &mut OscLink,
+    n: u32,
+) -> Result<Option<(WingInputGroup, u32)>, ConsoleError> {
+    let alt = link
+        .ask_tries(&WingQuery::AltSwitch(n).address(), 1)?
+        .as_deref()
+        .and_then(bool_arg)
+        .unwrap_or(false);
+    let (gq, iq) = if alt {
+        (WingQuery::AltGroup(n), WingQuery::AltIndex(n))
+    } else {
+        (WingQuery::InputGroup(n), WingQuery::InputIndex(n))
+    };
+    let Some(group) = link
+        .ask_tries(&gq.address(), 1)?
+        .and_then(|a| string_arg(&a))
+        .and_then(|g| WingInputGroup::from_key(&g))
+    else {
+        return Ok(None);
+    };
+    let index = link
+        .ask_tries(&iq.address(), 1)?
+        .and_then(|a| int_arg(&a))
+        .and_then(|i| u32::try_from(i).ok())
+        .filter(|i| (1..=group.count()).contains(i));
+    Ok(index.map(|i| (group, i)))
+}
+
+/// An on/off value: an int (`,sfi` value or `,i`), an OSC bool, or text
+/// (`1`, `ON`, `true`).
+pub(crate) fn bool_arg(args: &[OscType]) -> Option<bool> {
+    for a in args {
+        match a {
+            OscType::Int(i) => return Some(*i != 0),
+            OscType::Bool(b) => return Some(*b),
+            _ => {}
+        }
+    }
+    let s = string_arg(args)?;
+    match s.to_ascii_uppercase().as_str() {
+        "1" | "ON" | "TRUE" => Some(true),
+        "0" | "OFF" | "FALSE" => Some(false),
+        _ => None,
+    }
 }
 
 /// A reply's type tags and values as text, e.g. `,sfi "3" 0.2 3`
@@ -593,7 +788,21 @@ mod tests {
         assert_eq!(WingQuery::Mute(40).address(), "/ch/40/mute");
         assert_eq!(WingQuery::Pan(7).address(), "/ch/7/pan");
         assert_eq!(X32Query::all().len(), 262);
-        assert_eq!(WingQuery::all().len(), 203 + 40 * 6 + 48 * 2 + 48 * 2);
+        assert_eq!(
+            WingQuery::all().len(),
+            203 + 40 * 6 + 48 * 2 + 48 * 2 + 40 + 440 * 2
+        );
+        assert_eq!(WingQuery::ChannelLink(5).address(), "/ch/5/clink");
+        assert_eq!(
+            WingQuery::SourceName(WingInputGroup::A, 1).address(),
+            "/io/in/A/1/name"
+        );
+        assert_eq!(
+            WingQuery::SourceColor(WingInputGroup::Crd, 64).address(),
+            "/io/in/CRD/64/col"
+        );
+        assert_eq!(WingInputGroup::from_key(" crd "), Some(WingInputGroup::Crd));
+        assert_eq!(WingInputGroup::from_key("OFF"), None);
         assert_eq!(WingQuery::UsbOutGroup(48).address(), "/io/out/USB/48/grp");
         assert_eq!(WingQuery::InputIndex(1).address(), "/ch/1/in/conn/in");
         assert_eq!(WingQuery::AltSwitch(2).address(), "/ch/2/in/set/altsrc");
@@ -611,6 +820,9 @@ mod tests {
         assert_eq!(int_arg(&args), Some(9));
         assert_eq!(int_arg(&[OscType::String(" 4 ".into())]), Some(4));
         assert_eq!(int_arg(&[]), None);
+        assert_eq!(bool_arg(&[OscType::String("OFF".into())]), Some(false));
+        assert_eq!(bool_arg(&[OscType::Bool(true)]), Some(true));
+        assert_eq!(bool_arg(&args), Some(true));
         assert_eq!(reply_text(&args), ",sfi \"9\" 0.7 9");
         assert_eq!(reply_text(&[]), ",");
     }
