@@ -275,7 +275,9 @@ See SPEC "Bounce, sharing and show report" and "Big clock". The "Done when" chec
 40. **Big clock.** Big clock window with switchable lines, the phone's read-only Clock page (PIN or share code), warnings line.
 41. **Release v0.7.** Version 0.7.0, manual, release candidate, human checks, draft release.
 
-### v0.8: unattended show (FR-45, FR-46, NFR-14)
+v0.7 shipped on 2026-12-09; v0.7.1 (console channel per track, Wing routing) on 2026-12-10.
+
+### v0.8: unattended show (FR-45, FR-46, NFR-14; v0.7.1 shipped on 2026-12-10)
 
 See SPEC "Preflight and scheduled recording". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
 

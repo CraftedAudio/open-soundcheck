@@ -808,7 +808,7 @@ Build bottom-up: file format, then headless engine, then GUI. Hand Claude Code o
 
 **v0.6 (released 2026-12-08):** mixer with a base mix per track (FR-38), stereo mix to headphones or a second output (FR-39), section mixes on setlist songs and markers (FR-40), grabbing the mix from the console (FR-41), the play tracks' send level replacing trims (FR-34), the mix in DAW exports (FR-37), and pre-roll on by default at 30 s, waiting for a signal (FR-35); milestones 30 to 35.
 
-**v0.7 (planned):** bounce the stereo mix to WAV, FLAC and MP3 per song or section with loudness normalization (FR-42), sharing bounces and reports to phones with a download-only code (FR-43), the show report with per-channel clip and signal checks (FR-44), the Big clock on a second screen and on phones (FR-47); milestones 36 to 41.
+**v0.7 (released 2026-12-09):** bounce the stereo mix to WAV, FLAC and MP3 per song or section with loudness normalization (FR-42), sharing bounces and reports to phones with a download-only code (FR-43), the show report with per-channel clip and signal checks (FR-44), the Big clock on a second screen and on phones (FR-47); milestones 36 to 41. **v0.7.1 (released 2026-12-10):** a console channel per track, and reading it from the Wing's USB routing (FR-28, FR-41).
 
 **v0.8 (planned):** the preflight check with its report in the recording folder (FR-45), scheduled arming and recording from the show file, start on signal and stop after silence, keeping the computer awake (FR-46), both shown on the Big clock (FR-47); milestones 42 to 44.
 
