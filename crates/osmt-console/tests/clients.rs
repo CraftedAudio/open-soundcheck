@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use common::{ah_messages, AhOptions, AhSim, OscSim, YamahaOptions, YamahaSim};
 use osmt_console::{
-    colors, read_channels, read_console, AhQuery, ConsoleError, ConsoleKind, ConsoleRead,
-    ConsoleSettings, WingQuery, X32Query, YamahaQuery,
+    colors, read_channels, read_console, read_wing_raw, AhQuery, ConsoleError, ConsoleKind,
+    ConsoleRead, ConsoleSettings, WingQuery, X32Query, YamahaQuery,
 };
 use osmt_core::preset_color;
 
@@ -78,6 +78,29 @@ fn wing_names_and_colors() {
 
     let allowed: HashSet<String> = WingQuery::all().into_iter().map(|q| q.address()).collect();
     assert_only_osc_queries(&sim, &allowed);
+}
+
+#[test]
+fn wing_raw_replies_as_sent() {
+    let sim = OscSim::wing(vec![("Kick", 11)]);
+    let console = ConsoleSettings::new(ConsoleKind::Wing, &sim.addr.to_string());
+    let q = [
+        WingQuery::ChannelName(1),
+        WingQuery::ChannelColor(1),
+        WingQuery::UsbOutGroup(1),
+    ];
+    let r = read_wing_raw(&console, &q, TIMEOUT, &mut |_, _| true).unwrap();
+    assert_eq!(r[0], ("/ch/1/name".into(), Some(",s \"Kick\"".into())));
+    let col = r[1].1.as_deref().unwrap();
+    assert!(
+        col.starts_with(",sfi \"11\" ") && col.ends_with(" 11"),
+        "{col}"
+    );
+    assert_eq!(r[2], ("/io/out/USB/1/grp".into(), None));
+
+    let silent = OscSim::silent();
+    let console = ConsoleSettings::new(ConsoleKind::Wing, &silent.addr.to_string());
+    assert!(read_wing_raw(&console, &q, TIMEOUT, &mut |_, _| true).is_err());
 }
 
 fn assert_only_yamaha_queries(sim: &YamahaSim) {

@@ -422,6 +422,69 @@ pub(crate) fn read_wing(
     })
 }
 
+/// A reply's type tags and values as text, e.g. `,sfi "3" 0.2 3`
+/// (diagnostics: what the console actually sent).
+pub fn reply_text(args: &[OscType]) -> String {
+    let mut tags = String::from(",");
+    let mut vals = Vec::new();
+    for a in args {
+        let (t, v) = match a {
+            OscType::String(s) => ('s', format!("{s:?}")),
+            OscType::Int(i) => ('i', i.to_string()),
+            OscType::Long(i) => ('h', i.to_string()),
+            OscType::Float(f) => ('f', f.to_string()),
+            OscType::Double(d) => ('d', d.to_string()),
+            OscType::Bool(b) => (if *b { 'T' } else { 'F' }, String::new()),
+            OscType::Nil => ('N', String::new()),
+            other => ('?', format!("{other:?}")),
+        };
+        tags.push(t);
+        if !v.is_empty() {
+            vals.push(v);
+        }
+    }
+    if vals.is_empty() {
+        tags
+    } else {
+        format!("{tags} {}", vals.join(" "))
+    }
+}
+
+/// Sends each of `queries` (all from the Wing's fixed list) once and
+/// returns its address with the reply as [`reply_text`] (`None`: no reply
+/// within `timeout`), for checking reply formats on a real Wing. No reply
+/// to the first query is an error. Blocking; `progress(done, total)`
+/// returning `false` cancels.
+pub fn read_wing_raw(
+    console: &crate::ConsoleSettings,
+    queries: &[WingQuery],
+    timeout: Duration,
+    progress: &mut dyn FnMut(usize, usize) -> bool,
+) -> Result<Vec<(String, Option<String>)>, ConsoleError> {
+    if console.kind != crate::ConsoleKind::Wing {
+        return Err(ConsoleError::NotSupported(format!(
+            "the raw read works with a Behringer Wing, not {}",
+            console.kind.label()
+        )));
+    }
+    let addr = crate::read::resolve_address(console.kind, &console.address)?;
+    let mut link = OscLink::open(addr, timeout)?;
+    let mut out = Vec::with_capacity(queries.len());
+    for (i, q) in queries.iter().enumerate() {
+        if !progress(i, queries.len()) {
+            return Err(ConsoleError::Cancelled);
+        }
+        let address = q.address();
+        let reply = link.ask_tries(&address, if i == 0 { 2 } else { 1 })?;
+        if i == 0 && reply.is_none() {
+            return Err(link.no_reply());
+        }
+        out.push((address, reply.as_deref().map(reply_text)));
+    }
+    progress(queries.len(), queries.len());
+    Ok(out)
+}
+
 /// One channel's fader, on/mute and pan replies, asked once each
 /// (FR-41): `None` if any of them did not come.
 fn ask_mix(
@@ -548,5 +611,7 @@ mod tests {
         assert_eq!(int_arg(&args), Some(9));
         assert_eq!(int_arg(&[OscType::String(" 4 ".into())]), Some(4));
         assert_eq!(int_arg(&[]), None);
+        assert_eq!(reply_text(&args), ",sfi \"9\" 0.7 9");
+        assert_eq!(reply_text(&[]), ",");
     }
 }

@@ -341,6 +341,20 @@ enum Command {
         #[arg(long, default_value_t = 1000)]
         timeout_ms: u64,
     },
+    /// Print a Behringer Wing's raw replies to the name and color queries
+    /// (and with --routing the routing queries), to check its reply
+    /// formats (read-only: only queries on the Wing's list are sent).
+    WingRaw {
+        /// Wing IP address or host name, optionally with :port.
+        #[arg(long)]
+        address: String,
+        /// Also the USB output, channel input and User Signal queries.
+        #[arg(long)]
+        routing: bool,
+        /// Wait for each reply this long, in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        timeout_ms: u64,
+    },
     /// List MIDI input ports, for `record --midi-in` (FR-36).
     MidiInputs,
     /// Show an audio file's channels, sample rate and length.
@@ -554,6 +568,11 @@ fn main() -> Result<()> {
             save,
             Duration::from_millis(timeout_ms),
         ),
+        Command::WingRaw {
+            address,
+            routing,
+            timeout_ms,
+        } => console::wing_raw(&address, routing, Duration::from_millis(timeout_ms)),
         Command::ConsoleWatch {
             kind,
             address,
