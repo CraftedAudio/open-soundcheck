@@ -118,8 +118,12 @@ fn nine_pm() -> NaiveTime {
 fn stopped_recording_with_pre_roll_and_playing() {
     let dir = TestDir::new("states");
     let mut ctl = controller(&dir.0);
-    // The input runs (the pre-roll has a signal).
+    // The input runs (the pre-roll has a signal). The disk writer sees it
+    // on its own thread: wait for that before reading the warnings.
     step(&mut ctl, 100);
+    tick_until(&mut ctl, "the pre-roll signal", |c| {
+        c.clock_status_at(nine_pm()).warning.is_none()
+    });
 
     // Stopped, nothing recorded.
     let c = ctl.clock_status_at(nine_pm());
