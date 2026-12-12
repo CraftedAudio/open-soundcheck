@@ -181,7 +181,7 @@ impl OscSim {
             let (name, color) = channels.get(n - 1).copied().unwrap_or(("", 1));
             match param {
                 "name" => Some(vec![OscType::String(name.into())]),
-                "col" => Some(wing_int(color)),
+                "col" => Some(wing_pos(color)),
                 _ => None,
             }
         }))
@@ -204,6 +204,16 @@ fn wing_int(v: i32) -> Vec<OscType> {
         OscType::String(v.to_string()),
         OscType::Float(v as f32 / 15.0),
         OscType::Int(v),
+    ]
+}
+
+/// A Wing `,sfi` position (color, input number): the text is the number
+/// the console shows, the int its 0-based place in the list.
+fn wing_pos(v: i32) -> Vec<OscType> {
+    vec![
+        OscType::String(v.to_string()),
+        OscType::Float(0.0),
+        OscType::Int(v - 1),
     ]
 }
 

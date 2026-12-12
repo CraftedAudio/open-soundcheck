@@ -27,6 +27,16 @@ fn text(s: &str) -> Vec<OscType> {
     vec![OscType::String(s.into())]
 }
 
+/// A Wing `,sfi` position (input number): the text is the number the
+/// console shows, the int its 0-based place in the list.
+fn pos(v: i32) -> Vec<OscType> {
+    vec![
+        OscType::String(v.to_string()),
+        OscType::Float(v as f32),
+        OscType::Int(v - 1),
+    ]
+}
+
 fn int(v: i32) -> Vec<OscType> {
     vec![
         OscType::String(v.to_string()),
@@ -46,7 +56,7 @@ fn wing(usb: &[(&str, i32)], strips: &[(&str, i32, bool)], user: &[(u32, &str, i
         for n in 1..=48u32 {
             let (g, i) = usb.get(n as usize - 1).copied().unwrap_or(("OFF", 1));
             set(WingQuery::UsbOutGroup(n), text(g));
-            set(WingQuery::UsbOutIndex(n), int(i));
+            set(WingQuery::UsbOutIndex(n), pos(i));
         }
         for n in 1..=40u32 {
             let (g, i, st) = strips
@@ -54,15 +64,15 @@ fn wing(usb: &[(&str, i32)], strips: &[(&str, i32, bool)], user: &[(u32, &str, i
                 .copied()
                 .unwrap_or(("OFF", 1, false));
             set(WingQuery::InputGroup(n), text(g));
-            set(WingQuery::InputIndex(n), int(i));
+            set(WingQuery::InputIndex(n), pos(i));
             set(WingQuery::AltGroup(n), text("OFF"));
-            set(WingQuery::AltIndex(n), int(1));
+            set(WingQuery::AltIndex(n), pos(1));
             set(WingQuery::AltSwitch(n), int(0));
             set(WingQuery::InputMode(n), text(if st { "ST" } else { "M" }));
         }
         for &(k, g, i) in user {
             set(WingQuery::UserGroup(k), text(g));
-            set(WingQuery::UserIndex(k), int(i));
+            set(WingQuery::UserIndex(k), pos(i));
         }
     });
     sim

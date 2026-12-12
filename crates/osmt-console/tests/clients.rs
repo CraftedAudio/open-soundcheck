@@ -89,6 +89,16 @@ fn text(v: &str) -> Vec<rosc::OscType> {
     vec![rosc::OscType::String(v.into())]
 }
 
+/// A Wing `,sfi` position (color, input number): the text is the number
+/// the console shows, the int its 0-based place in the list.
+fn pos(v: i32) -> Vec<rosc::OscType> {
+    vec![
+        rosc::OscType::String(v.to_string()),
+        rosc::OscType::Float(0.0),
+        rosc::OscType::Int(v - 1),
+    ]
+}
+
 /// A Wing `,sfi` value.
 fn int(v: i32) -> Vec<rosc::OscType> {
     vec![
@@ -113,16 +123,16 @@ fn wing_linked_strips_take_their_source_name_and_color() {
             set(&format!("/ch/{n}/clink"), int(i32::from(n != 3)));
             set(&format!("/ch/{n}/in/set/altsrc"), int(0));
             set(&format!("/ch/{n}/in/conn/grp"), text("OFF"));
-            set(&format!("/ch/{n}/in/conn/in"), int(1));
+            set(&format!("/ch/{n}/in/conn/in"), pos(1));
         }
         set("/ch/1/in/conn/grp", text("A"));
         set("/ch/2/in/set/altsrc", int(1));
         set("/ch/2/in/conn/altgrp", text("CRD"));
-        set("/ch/2/in/conn/altin", int(2));
+        set("/ch/2/in/conn/altin", pos(2));
         set("/io/in/A/1/name", text("HH1 Black"));
-        set("/io/in/A/1/col", int(8));
+        set("/io/in/A/1/col", pos(8));
         set("/io/in/CRD/2/name", text("WMic 2"));
-        set("/io/in/CRD/2/col", int(2));
+        set("/io/in/CRD/2/col", pos(2));
     });
     let r = read(ConsoleKind::Wing, sim.addr).unwrap();
     let c = &r.channels;
@@ -151,7 +161,7 @@ fn wing_raw_replies_as_sent() {
     assert_eq!(r[0], ("/ch/1/name".into(), Some(",s \"Kick\"".into())));
     let col = r[1].1.as_deref().unwrap();
     assert!(
-        col.starts_with(",sfi \"11\" ") && col.ends_with(" 11"),
+        col.starts_with(",sfi \"11\" ") && col.ends_with(" 10"),
         "{col}"
     );
     assert_eq!(r[2], ("/io/out/USB/1/grp".into(), None));

@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use osmt_core::{ConsoleKind, ConsoleRoute, ConsoleSettings, ShowConfig, TrackMode};
 
-use crate::osc::{bool_arg, int_arg, string_arg, OscLink, WingQuery};
+use crate::osc::{bool_arg, string_arg, wing_number_arg, OscLink, WingQuery};
 use crate::read::resolve_address;
 use crate::ConsoleError;
 
@@ -322,7 +322,7 @@ impl Asker<'_> {
         }
         let i = self
             .ask(kind, index, first)?
-            .and_then(|a| int_arg(&a))
+            .and_then(|a| wing_number_arg(&a))
             .and_then(|i| u32::try_from(i).ok());
         Ok(i.map(|i| WingSource { index: i, ..g }))
     }

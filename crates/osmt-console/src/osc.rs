@@ -464,6 +464,16 @@ pub(crate) fn int_arg(args: &[OscType]) -> Option<i32> {
     string_arg(args).and_then(|s| s.parse().ok())
 }
 
+/// A Wing setting's number as the console shows it: the text of a `,sfi`
+/// reply, else the int. For colors and input numbers the Wing's int is the
+/// 0-based position in the list (color 7 comes back as `"7"`, 6): a Wing
+/// read on 2026-12-11 had every name and color one strip off.
+pub(crate) fn wing_number_arg(args: &[OscType]) -> Option<i32> {
+    string_arg(args)
+        .and_then(|s| s.parse().ok())
+        .or_else(|| int_arg(args))
+}
+
 /// Reads an X32/M32 (see the module docs).
 pub(crate) fn read_x32(
     addr: SocketAddr,
@@ -529,7 +539,7 @@ pub(crate) fn read_wing(
         let mut channel = ConsoleChannel {
             channel: n,
             name: string_arg(&name).unwrap_or_default(),
-            color: int_arg(&color).and_then(wing_color),
+            color: wing_number_arg(&color).and_then(wing_color),
         };
         if has_link != Some(false) {
             let tries = if has_link.is_none() { 2 } else { 1 };
@@ -546,7 +556,7 @@ pub(crate) fn read_wing(
                             .and_then(|a| string_arg(&a));
                         let color = link
                             .ask_tries(&WingQuery::SourceColor(g, k).address(), 1)?
-                            .and_then(|a| int_arg(&a))
+                            .and_then(|a| wing_number_arg(&a))
                             .and_then(wing_color);
                         if let Some(name) = name {
                             e.insert((name, color));
@@ -593,7 +603,7 @@ fn active_source(
     };
     let index = link
         .ask_tries(&iq.address(), 1)?
-        .and_then(|a| int_arg(&a))
+        .and_then(|a| wing_number_arg(&a))
         .and_then(|i| u32::try_from(i).ok())
         .filter(|i| (1..=group.count()).contains(i));
     Ok(index.map(|i| (group, i)))
@@ -811,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn wing_color_reply_uses_the_int_value() {
+    fn wing_numbers_come_from_the_text() {
         let args = vec![
             OscType::String("9".into()),
             OscType::Float(0.7),
@@ -820,6 +830,14 @@ mod tests {
         assert_eq!(int_arg(&args), Some(9));
         assert_eq!(int_arg(&[OscType::String(" 4 ".into())]), Some(4));
         assert_eq!(int_arg(&[]), None);
+        let pos = [
+            OscType::String("7".into()),
+            OscType::Float(0.5),
+            OscType::Int(6),
+        ];
+        assert_eq!(wing_number_arg(&pos), Some(7));
+        assert_eq!(wing_number_arg(&[OscType::Int(3)]), Some(3));
+        assert_eq!(wing_number_arg(&[OscType::String("OFF".into())]), None);
         assert_eq!(bool_arg(&[OscType::String("OFF".into())]), Some(false));
         assert_eq!(bool_arg(&[OscType::Bool(true)]), Some(true));
         assert_eq!(bool_arg(&args), Some(true));
