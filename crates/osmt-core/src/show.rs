@@ -276,6 +276,11 @@ pub struct ShowConfig {
     /// songs and markers apply; off, the base mix applies everywhere.
     #[serde(default, skip_serializing_if = "is_false")]
     pub section_mixes: bool,
+    /// How long Preflight's signal check listens, in seconds (FR-45,
+    /// v0.8); omitted at [`DEFAULT_PREFLIGHT_LISTEN_S`]. Set it with
+    /// [`set_preflight_listen_s`](Self::set_preflight_listen_s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preflight_listen_s: Option<u32>,
 }
 
 // The pre-roll is kept finite by `set_pre_roll` and `validate`; tracks are Eq.
@@ -294,6 +299,20 @@ pub const MIN_PRE_ROLL_S: f64 = 1.0;
 pub const MAX_PRE_ROLL_S: f64 = 60.0;
 /// Pre-roll length of a new show, and when it is switched on (FR-35).
 pub const DEFAULT_PRE_ROLL_S: f64 = 30.0;
+
+/// Preflight's default listening time in seconds (FR-45).
+pub const DEFAULT_PREFLIGHT_LISTEN_S: u32 = 10;
+/// Shortest listening time Preflight takes, in seconds (FR-45).
+pub const MIN_PREFLIGHT_LISTEN_S: u32 = 5;
+/// Longest listening time Preflight takes, in seconds (FR-45).
+pub const MAX_PREFLIGHT_LISTEN_S: u32 = 60;
+
+/// A listening time as stored: clamped to 5–60 s, `None` at the default.
+fn clean_listen(seconds: Option<u32>) -> Option<u32> {
+    seconds
+        .map(|s| s.clamp(MIN_PREFLIGHT_LISTEN_S, MAX_PREFLIGHT_LISTEN_S))
+        .filter(|&s| s != DEFAULT_PREFLIGHT_LISTEN_S)
+}
 
 /// A pre-roll length as stored (FR-35): `None` stays off; a length is
 /// clamped to 1–60 s and rounded to 0.1 s; a non-finite one switches it off.
@@ -335,6 +354,7 @@ impl ShowConfig {
             pre_roll_s: Some(DEFAULT_PRE_ROLL_S),
             stereo_mix: StereoMix::default(),
             section_mixes: false,
+            preflight_listen_s: None,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -855,6 +875,7 @@ impl ShowConfig {
             .play_offset_ms
             .clamp(-MAX_PLAY_OFFSET_MS, MAX_PLAY_OFFSET_MS);
         self.pre_roll_s = clean_pre_roll(self.pre_roll_s);
+        self.preflight_listen_s = clean_listen(self.preflight_listen_s);
         for t in &mut self.tracks {
             if t.is_play() {
                 t.armed = false;
@@ -863,6 +884,18 @@ impl ShowConfig {
             }
         }
         Ok(())
+    }
+
+    /// How long Preflight's signal check listens, in seconds (FR-45): 5 to
+    /// 60, 10 by default.
+    pub fn preflight_listen_s(&self) -> u32 {
+        self.preflight_listen_s
+            .unwrap_or(DEFAULT_PREFLIGHT_LISTEN_S)
+    }
+
+    /// Sets Preflight's listening time (FR-45), clamped to 5–60 s.
+    pub fn set_preflight_listen_s(&mut self, seconds: u32) {
+        self.preflight_listen_s = clean_listen(Some(seconds));
     }
 
     /// Switches pre-roll off (`None`) or sets its length in seconds (FR-35),

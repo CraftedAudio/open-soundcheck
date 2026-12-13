@@ -45,6 +45,9 @@ pub struct ReportInput<'a> {
     pub run: Option<ReportRun>,
     /// Files that could not be read (`Audio/T001/Kick_001.wav: reason`).
     pub unreadable: Vec<String>,
+    /// The file name of the folder's latest preflight report (FR-45), in
+    /// the same `Reports/`, linked from this one.
+    pub preflight: Option<String>,
 }
 
 /// `Show report yyyy-mm-dd hh-mm.html` for local time `at`.
@@ -265,6 +268,14 @@ pub fn report_html(input: &ReportInput) -> String {
             "not known: this report was made after the recording".to_owned(),
         ),
     }
+    if let Some(p) = &input.preflight {
+        let _ = writeln!(
+            h,
+            "<tr><th>Preflight</th><td><a href=\"{}\">{}</a></td></tr>",
+            esc(&href(p)),
+            esc(p)
+        );
+    }
     h.push_str("</table>\n");
 
     // ---- takes
@@ -424,7 +435,7 @@ const ZERO: FileStats = FileStats {
     signal: false,
 };
 
-const STYLE: &str = "<style>
+pub(crate) const STYLE: &str = "<style>
 @page { margin: 14mm; }
 body { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; font-size: 10pt; color: #111; max-width: 180mm; margin: 0 auto; padding: 8px; }
 h1 { font-size: 16pt; margin: 0 0 2px; }
@@ -454,7 +465,7 @@ fn track_label(t: &TrackReport) -> String {
 }
 
 /// `-3.2 dBFS`, or `−∞` for silence.
-fn db(v: f64, unit: &str) -> String {
+pub(crate) fn db(v: f64, unit: &str) -> String {
     if v <= SILENCE_DB {
         format!("−∞ {unit}")
     } else {
@@ -475,8 +486,23 @@ fn seconds(frames: u64, rate: u32) -> String {
     format!("{:.3} s", frames as f64 / f64::from(rate.max(1)))
 }
 
+/// A file name as a relative link (spaces and `%`, `#`, `?` encoded).
+fn href(name: &str) -> String {
+    let mut o = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            ' ' => o.push_str("%20"),
+            '%' => o.push_str("%25"),
+            '#' => o.push_str("%23"),
+            '?' => o.push_str("%3F"),
+            _ => o.push(c),
+        }
+    }
+    o
+}
+
 /// Escapes text for HTML.
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

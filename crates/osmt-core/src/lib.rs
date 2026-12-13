@@ -32,6 +32,7 @@ mod folder;
 mod io;
 pub mod mix;
 pub mod naming;
+pub mod preflight;
 pub mod report;
 pub mod segment;
 mod session;
@@ -57,6 +58,10 @@ pub use mix::{
     mix_level_gain, pan_gains, send_gain, GainSchedule, MixEdit, MixEntry, MixSnapshot, StereoMix,
     TrackGains, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
 };
+pub use preflight::{
+    preflight_file_name, preflight_html, Check, CheckKind, CheckStatus, DeviceFacts, DriveFacts,
+    DriveRole, PreflightResult, TrackLevel,
+};
 pub use report::{report_file_name, report_html, ReportInput, ReportRun};
 pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{
@@ -66,9 +71,10 @@ pub use session::{
 pub use setlist::{pacing, Pacing, Setlist, SetlistCursor, Song, TapTempo};
 pub use show::{
     clean_pre_roll, default_track_name, normalize_color, preset_color, ConsoleRoute, SampleFormat,
-    ShowConfig, Track, TrackMode, DEFAULT_PRE_ROLL_S, DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS,
-    MAX_PRE_ROLL_S, MAX_TRACKS, MIN_PRE_ROLL_S, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES,
-    SHOW_FORMAT, SHOW_VERSION,
+    ShowConfig, Track, TrackMode, DEFAULT_PREFLIGHT_LISTEN_S, DEFAULT_PRE_ROLL_S,
+    DEFAULT_SAMPLE_RATE, MAX_PLAY_OFFSET_MS, MAX_PREFLIGHT_LISTEN_S, MAX_PRE_ROLL_S, MAX_TRACKS,
+    MIN_PREFLIGHT_LISTEN_S, MIN_PRE_ROLL_S, MIN_TRACKS, PRESET_COLORS, PRESET_NAMES, SHOW_FORMAT,
+    SHOW_VERSION,
 };
 pub use stats::{FileStats, LevelStats};
 

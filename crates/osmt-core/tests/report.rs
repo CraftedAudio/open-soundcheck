@@ -173,6 +173,7 @@ fn show_report_golden() {
             print_silence_frames: 0,
         }),
         unreadable: vec!["Audio/T002/Bass_002.wav: file not found".into()],
+        preflight: None,
     });
     // Self-contained: no script, no external resource.
     for bad in ["<script", "src=", "href=", "http", "@import", "url("] {
@@ -190,6 +191,7 @@ fn a_later_report_says_the_run_is_unknown_and_spare_tracks_are_left_out() {
         made_at: DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z").unwrap(),
         run: None,
         unreadable: Vec::new(),
+        preflight: Some("Preflight 2026-12-06 09-30.html".into()),
     });
     assert!(html.contains("not known: this report was made after the recording"));
     assert!(!html.contains("Dropouts:"));
@@ -199,6 +201,10 @@ fn a_later_report_says_the_run_is_unknown_and_spare_tracks_are_left_out() {
     assert!(html.contains("<li>Kick (ch 1) clipped: 3 clipped runs, peak 0.0 dBFS</li>"));
     assert!(html.contains("<li>Vox (ch 4): no signal</li>"));
     assert!(!html.contains("Click (printed) (ch 33): no signal"));
+    // FR-45: the folder's latest preflight report is linked.
+    assert!(html.contains(
+        "<tr><th>Preflight</th><td><a href=\"Preflight%202026-12-06%2009-30.html\">Preflight 2026-12-06 09-30.html</a></td></tr>"
+    ));
 }
 
 /// What 0.6.0 reads from a session's takes (no `deny_unknown_fields`).

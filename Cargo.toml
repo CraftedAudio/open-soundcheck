@@ -93,6 +93,14 @@ ebur128 = "0.1.11"
 # Local time for bounce folder names and tags (approved 2026-12-09, MIT OR
 # Apache-2.0); the v0.8 scheduler uses it too.
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# v0.8 Preflight (FR-45; maintainer-approved 2026-12-12): drives (file
+# system, free space, mount point) and free memory (MIT). Only the disk and
+# memory parts.
+sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "system"] }
+# v0.8: ask the system not to sleep (FR-45 check, FR-46), MIT.
+keepawake = "0.6.1"
+# v0.8 Preflight: whether the computer runs on battery (ISC).
+starship-battery = "0.12.0"
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 

@@ -112,7 +112,7 @@ Breaking any of these is a bug, even if tests pass.
 - The Files page uses its own download-only share code, which opens no command; besides the Files page it opens only the read-only Clock page (FR-47). It serves only files from the app's own list, by index, never a path from the request; never `.part` files; refused while recording, and Record cuts off downloads.
 
 ### v0.8 preflight and scheduled recording (FR-45, FR-46, NFR-14)
-- Formats stay version 2; v0.8 only adds the optional show `schedule`.
+- Formats stay version 2; v0.8 only adds the optional show `schedule` and `preflight_listen_s`.
 - Preflight never runs while recording and never blocks Record. Its disk test writes only its own temporary file in `Recovery/` and removes it; it never touches `Audio/`. Its report goes into `Reports/`.
 - The scheduler is a state machine in `osmt-core` driven by a clock it is given, so tests use a simulated clock. A scheduled start goes through the same Record as the button. A scheduled stop ends only a recording the schedule started, only after its stop time and full silence period; a person's start or stop always wins.
 - Keeping the computer awake goes through a crate (no `unsafe` outside the engine's audio boundary).

@@ -104,6 +104,8 @@ pub fn make_report(
         made_at: now.fixed_offset(),
         run,
         unreadable,
+        preflight: latest_named(folder, "Preflight ")
+            .and_then(|p| Some(p.file_name()?.to_string_lossy().into_owned())),
     });
     let path = write_new(
         &folder.reports_dir(),
@@ -116,7 +118,7 @@ pub fn make_report(
 
 /// Writes `bytes` as a new file `name` in `dir` (created if needed), or
 /// `<stem> 2.<ext>`… if it exists; never overwrites.
-fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
+pub(crate) fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
     std::fs::create_dir_all(dir).map_err(|e| EngineError::Io(dir.to_path_buf(), e))?;
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     for k in 1u32.. {
@@ -161,12 +163,18 @@ fn write_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf> {
 
 /// The newest show report in `folder`'s `Reports/`, by modification time.
 pub fn latest_report(folder: &RecordingFolder) -> Option<PathBuf> {
+    latest_named(folder, "Show report ")
+}
+
+/// The newest `<prefix>….html` in `folder`'s `Reports/`, by modification
+/// time.
+pub(crate) fn latest_named(folder: &RecordingFolder, prefix: &str) -> Option<PathBuf> {
     std::fs::read_dir(folder.reports_dir())
         .ok()?
         .flatten()
         .filter(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            n.starts_with("Show report ") && n.ends_with(".html")
+            n.starts_with(prefix) && n.ends_with(".html")
         })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .max()
