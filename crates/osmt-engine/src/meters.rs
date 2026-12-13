@@ -5,8 +5,9 @@
 //! [`Meters`] is shared between the audio callback (writer) and one UI
 //! reader through atomics only (NFR-01). The callback records each block's
 //! peak; the reader takes the peak since its last read. A second set of
-//! peaks is kept for Preflight's listening (FR-45), so it never takes peaks
-//! away from the meters on screen. [`MeterReader`] turns
+//! peaks is kept for Preflight's listening (FR-45) and a third for the
+//! schedule's signal and silence (FR-46), so neither takes peaks away from
+//! the meters on screen or from each other. [`MeterReader`] turns
 //! those readings into display values with peak hold, fall-off and clip.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -25,6 +26,7 @@ pub struct Meters {
     peaks: Box<[AtomicU32]>,
     clips: Box<[AtomicBool]>,
     listen: Box<[AtomicU32]>,
+    watch: Box<[AtomicU32]>,
 }
 
 impl Meters {
@@ -34,6 +36,7 @@ impl Meters {
             peaks: (0..channels).map(|_| AtomicU32::new(0)).collect(),
             clips: (0..channels).map(|_| AtomicBool::new(false)).collect(),
             listen: (0..channels).map(|_| AtomicU32::new(0)).collect(),
+            watch: (0..channels).map(|_| AtomicU32::new(0)).collect(),
         }
     }
 
@@ -53,6 +56,9 @@ impl Meters {
                 p.fetch_max(peak.to_bits(), Ordering::Relaxed);
                 if let Some(l) = self.listen.get(channel) {
                     l.fetch_max(peak.to_bits(), Ordering::Relaxed);
+                }
+                if let Some(w) = self.watch.get(channel) {
+                    w.fetch_max(peak.to_bits(), Ordering::Relaxed);
                 }
             }
             if peak >= CLIP_LEVEL {
@@ -74,6 +80,15 @@ impl Meters {
     /// [`take_peak`](Self::take_peak). Use from one reader only.
     pub fn take_listen_peak(&self, channel: usize) -> f32 {
         self.listen
+            .get(channel)
+            .map_or(0.0, |p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
+
+    /// Takes the peak since the last call for a 0-based channel, for the
+    /// schedule's signal and silence (FR-46): independent of the other two.
+    /// Use from one reader only.
+    pub fn take_watch_peak(&self, channel: usize) -> f32 {
+        self.watch
             .get(channel)
             .map_or(0.0, |p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
     }
@@ -214,6 +229,8 @@ mod tests {
         // Preflight's peaks are kept apart from the screen's.
         assert_eq!(m.take_listen_peak(0), 0.5);
         assert_eq!(m.take_listen_peak(0), 0.0);
+        assert_eq!(m.take_watch_peak(0), 0.5);
+        assert_eq!(m.take_watch_peak(0), 0.0);
         assert_eq!(m.take_peak(1), 0.0);
         assert_eq!(m.take_peak(7), 0.0);
     }

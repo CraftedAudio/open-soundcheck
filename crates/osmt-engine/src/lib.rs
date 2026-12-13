@@ -32,6 +32,7 @@
 //! Front ends use only this public API.
 
 mod automark;
+mod awake;
 mod backup;
 mod bounce;
 mod capture;
@@ -63,6 +64,7 @@ mod stereo;
 mod asio_panel;
 #[cfg(windows)]
 pub use asio_panel::open_asio_control_panel;
+pub use awake::StayAwake;
 pub use backup::{BackupHook, BackupOptions, BackupState};
 pub use bounce::{bounce, BounceEvent, BounceResult, BouncedFile, Bouncer, LOUDNESS_TOLERANCE_LU};
 pub use click::click_sound;

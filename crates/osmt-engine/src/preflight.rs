@@ -460,15 +460,7 @@ fn free_memory() -> Option<u64> {
 /// go at once (holding it while armed and recording comes with the
 /// schedule).
 fn can_keep_awake() -> std::result::Result<(), String> {
-    keepawake::Builder::default()
-        .idle(true)
-        .sleep(true)
-        .reason("Open Soundcheck MT Preflight")
-        .app_name("Open Soundcheck MT")
-        .app_reverse_domain("io.github.craftedaudio.open-soundcheck")
-        .create()
-        .map(drop)
-        .map_err(|e| e.to_string())
+    crate::StayAwake::new("Open Soundcheck MT Preflight").map(drop)
 }
 
 /// Whether the computer runs on battery: `None` when it has none or does
