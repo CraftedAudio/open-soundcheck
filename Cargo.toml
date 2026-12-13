@@ -93,6 +93,8 @@ ebur128 = "0.1.11"
 # Local time for bounce folder names and tags (approved 2026-12-09, MIT OR
 # Apache-2.0); the v0.8 scheduler uses it too.
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# osmt-cli: Ctrl+C while recording only reminds to type stop (FR-46; approved 2026-12-13).
+ctrlc = "3.5.4"
 # v0.8 Preflight (FR-45; maintainer-approved 2026-12-12): drives (file
 # system, free space, mount point) and free memory (MIT). Only the disk and
 # memory parts.

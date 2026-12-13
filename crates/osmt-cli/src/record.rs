@@ -28,16 +28,20 @@
 //! or Go (`--midi-action`), while recording only (FR-36). MIDI is only
 //! read; nothing is ever sent.
 //!
+//! Ctrl+C while recording only reminds to type `stop`; the recording goes
+//! on. Before recording it quits (after removing Preflight's test file).
+//!
 //! `--stereo-out <device>[:<left channel>]` adds a headphone mix of the
 //! live inputs and play tracks (the show's base mix); the device outputs
 //! are never touched, and a failing stereo device never affects the
 //! recording (FR-39, NFR-12).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use crossbeam_channel::{never, select, unbounded, Receiver};
+use crossbeam_channel::{never, select, unbounded, Receiver, RecvTimeoutError};
 use osmt_core::click::initial_tempo;
 use osmt_core::setlist::bpm_text;
 use osmt_core::{
@@ -82,6 +86,47 @@ pub(crate) enum Ended {
     Disarmed,
     /// `stop` typed before recording.
     Quit,
+}
+
+/// A take is being recorded: Ctrl+C then only reminds to type stop.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Ctrl+C was pressed while not recording: the waiting loops quit.
+static QUIT: AtomicBool = AtomicBool::new(false);
+
+/// Whether Ctrl+C asked to quit (while not recording).
+pub(crate) fn quit_requested() -> bool {
+    QUIT.load(Ordering::SeqCst)
+}
+
+/// Catches Ctrl+C: while recording it only prints a reminder, so a stray
+/// press never ends a show; otherwise the waiting loops quit.
+fn guard_ctrl_c() {
+    let r = ctrlc::set_handler(|| {
+        if RECORDING.load(Ordering::SeqCst) {
+            eprintln!("\nStill recording. Type stop and press Enter to stop.");
+        } else {
+            QUIT.store(true, Ordering::SeqCst);
+        }
+    });
+    if let Err(e) = r {
+        eprintln!("WARNING: Ctrl+C is not caught ({e}): it would end a recording.");
+    }
+}
+
+/// Sets [`RECORDING`] until dropped.
+struct RecordingFlag;
+
+impl RecordingFlag {
+    fn on() -> Self {
+        RECORDING.store(true, Ordering::SeqCst);
+        RecordingFlag
+    }
+}
+
+impl Drop for RecordingFlag {
+    fn drop(&mut self) {
+        RECORDING.store(false, Ordering::SeqCst);
+    }
 }
 
 /// A second Go within this time is ignored (the double-Go rule, FR-31).
@@ -193,6 +238,7 @@ fn hms_tenths(seconds: f64) -> String {
 }
 
 pub fn record(args: RecordArgs) -> Result<()> {
+    guard_ctrl_c();
     let input = read_stdin();
     if args.schedule {
         return crate::schedule::scheduled(&args, &input);
@@ -422,13 +468,18 @@ pub(crate) fn record_into(
                 if sched.is_none() {
                     eprintln!("Listening. Press Enter to record (or type stop to quit).");
                     loop {
-                        match input.recv() {
-                            Ok(Input::Stop) | Err(_) => {
+                        if quit_requested() {
+                            eprintln!("Stopped before recording.");
+                            return Ok(Ended::Quit);
+                        }
+                        match input.recv_timeout(Duration::from_millis(200)) {
+                            Ok(Input::Stop) | Err(RecvTimeoutError::Disconnected) => {
                                 eprintln!("Stopped before recording.");
                                 return Ok(Ended::Quit);
                             }
                             Ok(Input::Help(t)) if t.is_empty() => break,
                             Ok(_) => eprintln!("Not recording yet: press Enter to record."),
+                            Err(RecvTimeoutError::Timeout) => {}
                         }
                     }
                 }
@@ -463,6 +514,7 @@ pub(crate) fn record_into(
     // Kept for the section mixes of the stereo mix (FR-40).
     let mix_show = session.show.clone();
     let take = rec.record_with_backup(folder.clone(), session, backup)?;
+    let recording = RecordingFlag::on();
     let pre_s = rec.last_pre_roll_samples() as f64 / f64::from(rec.input().sample_rate());
     if pre_s > 0.0 {
         let what = if sched.is_some() {
@@ -699,6 +751,7 @@ pub(crate) fn record_into(
         }
     };
 
+    drop(recording);
     let total: u64 = session.takes.iter().map(|t| t.length_samples).sum();
     let dropped = rec.input().stats().dropped_frames();
     eprintln!(

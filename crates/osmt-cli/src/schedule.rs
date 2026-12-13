@@ -31,7 +31,7 @@ use osmt_engine::{
     device_facts, PreflightEvent, PreflightJob, PreflightRequest, Recorder, StayAwake, WriteTest,
 };
 
-use crate::record::{record_into, Ended, Input, RecordArgs};
+use crate::record::{quit_requested, record_into, Ended, Input, RecordArgs};
 
 /// The schedule while `record --schedule` runs.
 pub(crate) struct Sched {
@@ -203,12 +203,19 @@ pub(crate) fn wait_armed(
     eprintln!("Armed. Enter records now; stop quits.");
     let mut last_line = Instant::now();
     loop {
-        match input.recv_timeout(Duration::from_millis(100)) {
-            Ok(Input::Stop) => {
-                end_job(&mut job);
-                eprintln!("Stopped before recording.");
-                return Ok(Wait::Quit);
+        let key = input.recv_timeout(Duration::from_millis(100));
+        if quit_requested() || matches!(key, Ok(Input::Stop)) {
+            // Quitting (stop or Ctrl+C): Preflight removes its test file
+            // before the program ends, so wait for it here.
+            if let Some(j) = job.take() {
+                j.cancel();
+                drop(j);
             }
+            eprintln!("Stopped before recording.");
+            return Ok(Wait::Quit);
+        }
+        match key {
+            Ok(Input::Stop) => {}
             Ok(Input::Help(t)) if t.is_empty() => {
                 end_job(&mut job);
                 return Ok(Wait::Start);
@@ -304,6 +311,9 @@ pub(crate) fn scheduled(args: &RecordArgs, input: &Receiver<Input>) -> Result<()
         args.out.display()
     );
     loop {
+        if quit_requested() {
+            return Ok(());
+        }
         match input.recv_timeout(Duration::from_millis(500)) {
             Ok(Input::Stop) => return Ok(()),
             Ok(_) => eprintln!("Waiting for the schedule; type stop to quit."),
