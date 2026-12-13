@@ -697,3 +697,20 @@ fn folder_names() {
     assert_eq!(unique_folder(&dir, "Other"), dir.join("Other"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn levels_from_peaks() {
+    let mut show = crate::ShowConfig::new("S", 3).unwrap();
+    for id in 1..=3 {
+        show.set_armed(id, true, None).unwrap();
+    }
+    show.schedule = Some(on_signal());
+    // -26 dBFS on 1, -46 on 2, nothing on 3; 3 is on channel 3 of only 2.
+    let (loud, silent) = schedule_levels(&show, &[0.05, 0.005]);
+    assert_eq!(loud, [1]);
+    assert!(!silent, "-26 and -46 dBFS are above the -50 dBFS threshold");
+    let (loud, silent) = schedule_levels(&show, &[0.001, 0.0]);
+    assert!(loud.is_empty());
+    assert!(silent);
+    assert_eq!(schedule_levels(&show, &[]), (vec![], false));
+}

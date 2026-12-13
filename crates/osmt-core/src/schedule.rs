@@ -908,6 +908,39 @@ mod opt_date {
     }
 }
 
+/// The scheduler's level inputs from one reading of per-channel peaks
+/// (index 0 = device input 1): the armed, available record tracks at or
+/// above the schedule's start level, and whether all of them were below
+/// the auto-marker threshold (silence, FR-46). Not silent without any such
+/// track.
+pub fn schedule_levels(show: &crate::ShowConfig, peaks: &[f32]) -> (Vec<u32>, bool) {
+    let start = show.schedule.as_ref().map_or(
+        10f32.powf(DEFAULT_START_LEVEL_DB as f32 / 20.0),
+        Schedule::start_level_linear,
+    );
+    let quiet = show.auto_marker_settings().threshold_linear() as f32;
+    let channels = u32::try_from(peaks.len()).unwrap_or(u32::MAX);
+    let mut loud = Vec::new();
+    let mut silent = true;
+    let mut any = false;
+    for t in show.recordable_tracks(channels) {
+        let Some(&p) = (t.channel as usize)
+            .checked_sub(1)
+            .and_then(|i| peaks.get(i))
+        else {
+            continue;
+        };
+        any = true;
+        if p >= start {
+            loud.push(t.id);
+        }
+        if p >= quiet {
+            silent = false;
+        }
+    }
+    (loud, any && silent)
+}
+
 /// Parses `"HH:MM"` (for editors).
 pub fn parse_hm(s: &str) -> Option<NaiveTime> {
     hm::parse(s)

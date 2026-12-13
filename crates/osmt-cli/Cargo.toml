@@ -26,6 +26,8 @@ assert_no_alloc.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+# Local time for the schedule (FR-46).
+chrono.workspace = true
 
 # Windows .exe icon and version info (build.rs).
 [target.'cfg(windows)'.build-dependencies]

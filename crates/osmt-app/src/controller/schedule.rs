@@ -211,32 +211,10 @@ impl Controller {
             return (Vec::new(), false);
         };
         let meters = r.input().meters();
-        let channels = u32::from(r.input().channels());
         let peaks: Vec<f32> = (0..meters.channels())
             .map(|c| meters.take_watch_peak(c))
             .collect();
-        let start = self
-            .show
-            .schedule
-            .as_ref()
-            .map_or(0.01, osmt_core::Schedule::start_level_linear);
-        let quiet = self.show.auto_marker_settings().threshold_linear() as f32;
-        let mut loud = Vec::new();
-        let mut silent = true;
-        let mut any = false;
-        for t in self.show.recordable_tracks(channels) {
-            let Some(&p) = peaks.get(t.channel as usize - 1) else {
-                continue;
-            };
-            any = true;
-            if p >= start {
-                loud.push(t.id);
-            }
-            if p >= quiet {
-                silent = false;
-            }
-        }
-        (loud, any && silent)
+        osmt_core::schedule::schedule_levels(&self.show, &peaks)
     }
 
     fn track_name(&self, id: u32) -> String {

@@ -33,7 +33,7 @@
 //! are never touched, and a failing stereo device never affects the
 //! recording (FR-39, NFR-12).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -69,6 +69,19 @@ pub struct RecordArgs {
     pub midi_channel: Option<u8>,
     pub midi_action: MidiAction,
     pub stereo_out: Option<crate::stereo::StereoArg>,
+    /// Wait for the show's schedule and record into dated folders inside
+    /// `out`, day after day (FR-46).
+    pub schedule: bool,
+}
+
+/// How one recording run ended.
+pub(crate) enum Ended {
+    /// Recorded, then stopped.
+    Stopped,
+    /// Armed by the schedule, which disarmed without a start.
+    Disarmed,
+    /// `stop` typed before recording.
+    Quit,
 }
 
 /// A second Go within this time is ignored (the double-Go rule, FR-31).
@@ -122,7 +135,7 @@ fn go(
     Ok(())
 }
 
-enum Input {
+pub(crate) enum Input {
     Splice,
     Marker(String),
     Go,
@@ -180,6 +193,22 @@ fn hms_tenths(seconds: f64) -> String {
 }
 
 pub fn record(args: RecordArgs) -> Result<()> {
+    let input = read_stdin();
+    if args.schedule {
+        return crate::schedule::scheduled(&args, &input);
+    }
+    record_into(&args, &args.out, &input, None).map(|_| ())
+}
+
+/// One recording run into `out`; with `sched`, armed by the schedule: it
+/// waits for the schedule's start (or Enter) instead of Enter alone, and
+/// the schedule may stop it (FR-46).
+pub(crate) fn record_into(
+    args: &RecordArgs,
+    out: &Path,
+    input: &Receiver<Input>,
+    mut sched: Option<&mut crate::schedule::Sched>,
+) -> Result<Ended> {
     let show = ShowConfig::load(&args.show)
         .with_context(|| format!("loading show {}", args.show.display()))?;
     let dev =
@@ -205,19 +234,19 @@ pub fn record(args: RecordArgs) -> Result<()> {
     let channels = u32::from(rec.input().channels());
 
     // New folder, or continue an existing recording folder with new takes.
-    let (folder, mut session) = if args.out.join(osmt_core::SESSION_FILE).exists() {
-        let folder = RecordingFolder::open(&args.out)?;
+    let (folder, mut session) = if out.join(osmt_core::SESSION_FILE).exists() {
+        let folder = RecordingFolder::open(out)?;
         let mut session = folder.load_session().context("loading session.json")?;
         eprintln!(
             "Continuing {} ({} takes so far).",
-            args.out.display(),
+            out.display(),
             session.takes.len()
         );
         session.show = show;
         (folder, session)
     } else {
-        let folder = RecordingFolder::create(&args.out)
-            .with_context(|| format!("creating {}", args.out.display()))?;
+        let folder =
+            RecordingFolder::create(out).with_context(|| format!("creating {}", out.display()))?;
         let device = DeviceInfo {
             host: dev.info.host.clone(),
             name: dev.info.name.clone(),
@@ -361,11 +390,19 @@ pub fn record(args: RecordArgs) -> Result<()> {
     };
 
     // Pre-roll (FR-35): the flag (0 = off), else the show's setting.
-    let input = read_stdin();
     let pre_roll = match args.pre_roll {
         Some(s) if s <= 0.0 => None,
         Some(s) => osmt_core::clean_pre_roll(Some(s)),
         None => session.show.pre_roll_s,
+    };
+    // At least 10 s while a schedule is armed (FR-46).
+    let pre_roll = match sched {
+        Some(_) => Some(
+            pre_roll
+                .unwrap_or(0.0)
+                .max(osmt_core::schedule::ARMED_PRE_ROLL_S),
+        ),
+        None => pre_roll,
     };
     session.show.set_pre_roll(pre_roll);
     if let Some(s) = pre_roll {
@@ -382,22 +419,45 @@ pub fn record(args: RecordArgs) -> Result<()> {
                         ""
                     }
                 );
-                eprintln!("Listening. Press Enter to record (or type stop to quit).");
-                loop {
-                    match input.recv() {
-                        Ok(Input::Stop) | Err(_) => {
-                            eprintln!("Stopped before recording.");
-                            return Ok(());
+                if sched.is_none() {
+                    eprintln!("Listening. Press Enter to record (or type stop to quit).");
+                    loop {
+                        match input.recv() {
+                            Ok(Input::Stop) | Err(_) => {
+                                eprintln!("Stopped before recording.");
+                                return Ok(Ended::Quit);
+                            }
+                            Ok(Input::Help(t)) if t.is_empty() => break,
+                            Ok(_) => eprintln!("Not recording yet: press Enter to record."),
                         }
-                        Ok(Input::Help(t)) if t.is_empty() => break,
-                        Ok(_) => eprintln!("Not recording yet: press Enter to record."),
                     }
                 }
-                if rec.pre_roll_waiting() {
+                if sched.is_none() && rec.pre_roll_waiting() {
                     eprintln!("Pre-roll: no input had a signal yet, so nothing is pre-rolled.");
                 }
             }
             None => eprintln!("Pre-roll: no available record track, nothing is kept."),
+        }
+    }
+    // Armed by the schedule: Preflight, then its start or Enter (FR-46).
+    if let Some(sc) = sched.as_deref_mut() {
+        let wait = crate::schedule::wait_armed(
+            sc,
+            &rec,
+            &dev.info,
+            &session.show,
+            &args.show,
+            &folder,
+            args.backup.as_deref(),
+            input,
+        )?;
+        match wait {
+            crate::schedule::Wait::Start => {}
+            crate::schedule::Wait::Disarmed => return Ok(Ended::Disarmed),
+            crate::schedule::Wait::Quit => return Ok(Ended::Quit),
+        }
+        if rec.pre_roll_waiting() {
+            eprintln!("Pre-roll: no input had a signal yet, so nothing is pre-rolled.");
         }
     }
     // Kept for the section mixes of the stereo mix (FR-40).
@@ -405,7 +465,12 @@ pub fn record(args: RecordArgs) -> Result<()> {
     let take = rec.record_with_backup(folder.clone(), session, backup)?;
     let pre_s = rec.last_pre_roll_samples() as f64 / f64::from(rec.input().sample_rate());
     if pre_s > 0.0 {
-        eprintln!("Pre-roll: the take starts {pre_s:.1} s before Enter.");
+        let what = if sched.is_some() {
+            "the start"
+        } else {
+            "Enter"
+        };
+        eprintln!("Pre-roll: the take starts {pre_s:.1} s before {what}.");
     }
     eprintln!(
         "Recording {armed} tracks into {}, take {take:03}. Type: {HELP}.",
@@ -433,6 +498,12 @@ pub fn record(args: RecordArgs) -> Result<()> {
             .is_some_and(|s| start.elapsed().as_secs_f64() >= s)
         {
             break rec.stop()?;
+        }
+        // The schedule stops only a recording it started (FR-46).
+        if let Some(sc) = sched.as_deref_mut() {
+            if sc.should_stop(&rec, &mix_show) {
+                break rec.stop()?;
+            }
         }
         // Keyboard and MIDI, whichever comes first.
         let line = select! {
@@ -664,7 +735,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
         dropout_frames: dropped,
         backup_stopped,
         print_silence_frames: rec.print_missing_frames(),
-        schedule: Vec::new(),
+        schedule: sched.as_ref().map_or_else(Vec::new, |s| s.events.clone()),
     };
     let no = std::sync::atomic::AtomicBool::new(false);
     match osmt_engine::make_report(&folder, &session, Some(run), &no, &mut |_| {}) {
@@ -672,7 +743,12 @@ pub fn record(args: RecordArgs) -> Result<()> {
         Err(e) => eprintln!("WARNING: no show report: {e}"),
     }
     if dropped > 0 {
-        bail!("{dropped} frames were dropped (replaced by silence)");
+        if sched.is_some() {
+            // The schedule goes on to the next day.
+            eprintln!("WARNING: {dropped} frames were dropped (replaced by silence).");
+        } else {
+            bail!("{dropped} frames were dropped (replaced by silence)");
+        }
     }
-    Ok(())
+    Ok(Ended::Stopped)
 }

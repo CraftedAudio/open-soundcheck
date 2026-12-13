@@ -32,6 +32,7 @@ mod play;
 mod preflight;
 mod record;
 mod report;
+mod schedule;
 mod stereo;
 
 use std::io::{IsTerminal, Write};
@@ -157,6 +158,11 @@ enum Command {
         /// pair of this device's outputs (FR-39).
         #[arg(long, value_name = "DEVICE[:CH]", value_parser = stereo::parse_stereo_out)]
         stereo_out: Option<stereo::StereoArg>,
+        /// Wait for the show's schedule (FR-46) and record each day into a
+        /// dated folder `<yyyy-mm-dd> <show name>` inside --out, then wait
+        /// for the next day. Type stop (or Ctrl+C) to quit while waiting.
+        #[arg(long)]
+        schedule: bool,
     },
     /// Play a recording folder back to a device's outputs (virtual soundcheck).
     ///
@@ -480,6 +486,7 @@ fn main() -> Result<()> {
             midi_channel,
             midi_action,
             stereo_out,
+            schedule,
         } => record::record(record::RecordArgs {
             show,
             out,
@@ -496,6 +503,7 @@ fn main() -> Result<()> {
             midi_channel,
             midi_action,
             stereo_out,
+            schedule,
         }),
         Command::Play {
             folder,
@@ -840,6 +848,24 @@ mod tests {
         assert!(matches!(
             cli.command,
             Command::Meter { seconds: Some(s), .. } if s == 1.5
+        ));
+    }
+
+    #[test]
+    fn record_takes_schedule() {
+        let cli = Cli::try_parse_from([
+            "osmt-cli",
+            "record",
+            "--show",
+            "s.osmt",
+            "--out",
+            "Shows",
+            "--schedule",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Record { schedule: true, .. }
         ));
     }
 

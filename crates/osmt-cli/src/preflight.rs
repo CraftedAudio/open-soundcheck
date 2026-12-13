@@ -6,14 +6,15 @@
 //! Never while the folder is being recorded (NFR-14); nothing is recorded.
 
 use std::io::{IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use osmt_core::{
-    CheckStatus, RecordingFolder, ShowConfig, MAX_PREFLIGHT_LISTEN_S, MIN_PREFLIGHT_LISTEN_S,
+    CheckStatus, PreflightResult, RecordingFolder, ShowConfig, MAX_PREFLIGHT_LISTEN_S,
+    MIN_PREFLIGHT_LISTEN_S,
 };
 use osmt_engine::{
     device_facts, needs_recovery, open_device, open_input, run_preflight, InputConfig,
@@ -115,7 +116,12 @@ pub fn run(args: PreflightArgs) -> Result<bool> {
         eprintln!();
     }
     drop(input);
+    print_result(&result, report.as_deref());
+    Ok(result.status() != CheckStatus::Failed)
+}
 
+/// Prints each check, the summary and where the report went.
+pub fn print_result(result: &PreflightResult, report: Option<&Path>) {
     for c in &result.checks {
         println!(
             "{:<8} {:<18} {}",
@@ -129,9 +135,8 @@ pub fn run(args: PreflightArgs) -> Result<bool> {
     }
     println!();
     println!("Preflight: {}", result.summary());
-    match &report {
+    match report {
         Some(p) => println!("Report: {}", p.display()),
         None => eprintln!("The report could not be written (see the log)."),
     }
-    Ok(result.status() != CheckStatus::Failed)
 }
