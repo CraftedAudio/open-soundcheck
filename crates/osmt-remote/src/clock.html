@@ -71,6 +71,7 @@
   <div id="l-song" class="line sub hidden"><span class="k">Song</span><span id="song" class="v"></span><span id="song-time" class="t"></span></div>
   <div id="l-set" class="line sub hidden"><span class="k">Set</span><span id="set" class="v"></span></div>
   <div id="l-next" class="line sub hidden"><span class="k">Next</span><span id="next" class="v"></span></div>
+  <div id="sch" class="line sub hidden"></div>
   <div id="pf" class="line warn hidden"></div>
   <div id="warn" class="line warn hidden"></div>
   <div id="offline" class="off hidden">Not connected</div>
@@ -141,6 +142,8 @@
     $("set").textContent = c.set || "–";
     $("set").classList.toggle("behind", c.behind);
     $("next").textContent = c.next || "–";
+    $("sch").textContent = c.schedule || "";
+    show("sch", !!c.schedule);
     $("pf").textContent = c.preflight || "";
     show("pf", !!c.preflight);
     $("warn").textContent = c.warning || "";

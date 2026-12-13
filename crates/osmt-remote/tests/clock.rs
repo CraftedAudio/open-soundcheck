@@ -43,6 +43,7 @@ fn clock() -> ClockStatus {
         next: "Ballad (waits for Go)".into(),
         warning: Some("Dropouts: 12".into()),
         preflight: Some("Preflight failed: Main drive".into()),
+        schedule: Some("Stops after 10 min of silence".into()),
     }
 }
 
@@ -121,6 +122,8 @@ fn the_clock_page_loads_without_a_key_and_holds_no_show_data() {
     assert!(!CLOCK_PAGE.contains("Secret show"));
     // v0.8: the preflight line (FR-45) is shown when it is set.
     assert!(CLOCK_PAGE.contains("c.preflight"));
+    // And the schedule line (FR-46).
+    assert!(CLOCK_PAGE.contains("c.schedule"));
     // Share alone: the Clock page answers too.
     let r = rig(None, Some(CODE));
     assert_eq!(r.request("GET", "/clock", &[], b"").code, 200);

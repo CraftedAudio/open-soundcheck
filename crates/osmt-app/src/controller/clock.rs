@@ -32,6 +32,7 @@ impl Controller {
             time_of_day: time_text(time_of_day, self.settings.clock_12h),
             warning: self.clock_warning(),
             preflight: self.preflight_clock_line(),
+            schedule: self.schedule_line(),
             ..ClockStatus::default()
         };
         if self.setlist().is_some() {

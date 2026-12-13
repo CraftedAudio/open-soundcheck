@@ -58,11 +58,13 @@ impl Controller {
         let channels = self
             .show
             .pre_roll_channels(u32::from(rec.input().channels()));
-        let key = (self.show.pre_roll_s.map(f64::to_bits), channels);
+        // At least 10 s while a schedule is armed (FR-46).
+        let seconds = self.effective_pre_roll();
+        let key = (seconds.map(f64::to_bits), channels);
         if self.pre_roll.sent.as_ref() == Some(&key) {
             return;
         }
-        let info = match rec.set_pre_roll(self.show.pre_roll_s, &key.1) {
+        let info = match rec.set_pre_roll(seconds, &key.1) {
             Ok(info) => info,
             Err(e) => {
                 self.error(format!("Pre-roll: {e}"));

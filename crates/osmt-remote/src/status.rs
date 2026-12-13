@@ -155,6 +155,22 @@ pub struct PreflightStatus {
     pub warnings: Vec<String>,
 }
 
+/// The schedule as a remote sees it (FR-46).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct ScheduleStatus {
+    /// `off`, `waiting`, `armed`, `recording`, `done` or `skipped`.
+    pub state: String,
+    /// One line, e.g. `Armed: starts in 12:40`; empty without a schedule.
+    pub line: String,
+    /// What happens next: `arms`, `starts`, `starts at the latest` or
+    /// `silence counts`; empty when nothing is due.
+    pub next: String,
+    /// When, local time `yyyy-mm-dd HH:MM`; empty when nothing is due.
+    pub next_at: String,
+    /// Whether Skip today would do something.
+    pub can_skip: bool,
+}
+
 /// Snapshot of the app's state for remotes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct RemoteStatus {
@@ -195,6 +211,8 @@ pub struct RemoteStatus {
     pub clock: ClockStatus,
     /// The latest Preflight (FR-45, v0.8).
     pub preflight: PreflightStatus,
+    /// The schedule (FR-46, v0.8).
+    pub schedule: ScheduleStatus,
 }
 
 /// Shared [`RemoteStatus`]: cheap to clone, safe to use from any thread

@@ -42,6 +42,6 @@ pub use share::{
 };
 pub use status::{
     BackupStatus, MarkerStatus, PreflightState, PreflightStatus, RemoteMessage, RemoteStatus,
-    SetlistStatus, StatusBoard, TransportMode,
+    ScheduleStatus, SetlistStatus, StatusBoard, TransportMode,
 };
 pub use web::{generate_pin, valid_pin, WebConfig, WebServer, DEFAULT_WEB_PORT};

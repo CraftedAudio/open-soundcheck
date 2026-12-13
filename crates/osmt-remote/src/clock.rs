@@ -48,4 +48,6 @@ pub struct ClockStatus {
     /// The preflight line (v0.8, FR-45): shown in red while a check of the
     /// latest Preflight has failed, e.g. `Preflight failed: Main drive`.
     pub preflight: Option<String>,
+    /// The schedule line (v0.8, FR-46), e.g. `Armed: starts in 12:40`.
+    pub schedule: Option<String>,
 }

@@ -278,7 +278,7 @@ struct ErrorBody<'a> {
 }
 
 /// Command names of the API, for [`command_from`].
-pub const COMMAND_NAMES: [&str; 24] = [
+pub const COMMAND_NAMES: [&str; 25] = [
     "play",
     "pause",
     "toggle",
@@ -303,6 +303,7 @@ pub const COMMAND_NAMES: [&str; 24] = [
     "delete_marker",
     "goto_marker",
     "preflight",
+    "schedule_skip",
 ];
 
 /// Maps an API command to a [`RemoteCommand`]. `Err` has the error code and
@@ -360,6 +361,7 @@ fn command_from(
             None => return Err(("id", "Which marker?")),
         },
         "preflight" => C::Preflight,
+        "schedule_skip" => C::ScheduleSkip,
         "stop_recording" if body.confirm => C::StopRecording,
         "stop_recording" => return Err(("confirm", "Hold Stop for 1 second to stop recording")),
         _ => return Err(("command", "Unknown command")),

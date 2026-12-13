@@ -353,6 +353,7 @@ impl Controller {
             C::DeleteMarker(id) => self.delete_marker(id),
             C::GoToMarker(id) => not_recording().and_then(|()| self.go_to_marker(id)),
             C::Preflight => self.preflight(),
+            C::ScheduleSkip => self.skip_schedule(),
         };
         match result {
             Ok(()) if quiet => {}
@@ -445,6 +446,7 @@ impl Controller {
             message: self.remote.note.as_ref().map(|(m, _)| m.clone()),
             clock: self.clock_status(),
             preflight: self.preflight_status(),
+            schedule: self.schedule_status(),
         }
     }
 }
@@ -536,6 +538,7 @@ fn command_label(c: &RemoteCommand) -> String {
         C::DeleteMarker(_) => "Delete marker".into(),
         C::GoToMarker(_) => "Go to marker".into(),
         C::Preflight => "Preflight".into(),
+        C::ScheduleSkip => "Skip today's schedule".into(),
     }
 }
 

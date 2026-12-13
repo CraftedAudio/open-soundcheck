@@ -51,6 +51,30 @@ pub struct Settings {
     pub clock_12h: bool,
     /// The Big clock window (FR-47).
     pub big_clock: BigClockSettings,
+    /// Where scheduled recordings make their dated folders (FR-46);
+    /// `None`: see [`Settings::recordings_folder`].
+    pub recordings_folder: Option<PathBuf>,
+}
+
+impl Settings {
+    /// The folder scheduled recordings go into (FR-46): the setting, else
+    /// the parent of the last recording folder, else
+    /// `Documents/Open Soundcheck MT`.
+    pub fn recordings_folder(&self) -> Option<PathBuf> {
+        self.recordings_folder
+            .clone()
+            .or_else(|| {
+                self.recent_folders
+                    .first()
+                    .and_then(|p| p.parent())
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(PathBuf::from)
+            })
+            .or_else(|| {
+                directories::UserDirs::new()
+                    .and_then(|u| u.document_dir().map(|d| d.join("Open Soundcheck MT")))
+            })
+    }
 }
 
 /// The Big clock window (FR-47): whether it is open, where, and its lines.
@@ -88,6 +112,9 @@ pub struct ClockLines {
     /// The preflight line (v0.8, FR-45): only while a check of the latest
     /// Preflight has failed.
     pub preflight: bool,
+    /// The schedule line (v0.8, FR-46): armed, countdown, waiting for
+    /// signal, the silence stop.
+    pub schedule: bool,
 }
 
 impl Default for ClockLines {
@@ -100,6 +127,7 @@ impl Default for ClockLines {
             next: true,
             warnings: true,
             preflight: true,
+            schedule: true,
         }
     }
 }

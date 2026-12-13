@@ -297,6 +297,18 @@ fn stop_recording_needs_the_confirming_one() {
 }
 
 #[test]
+fn schedule_skip_needs_the_one() {
+    let r = rig();
+    // No argument, a release or another value: nothing (FR-46).
+    for args in [vec![], vec![OscType::Int(0)], vec![OscType::Int(2)]] {
+        r.send(&msg("/osmt/schedule/skip", args));
+    }
+    r.assert_nothing_before_sentinel();
+    r.send(&msg("/osmt/schedule/skip", vec![OscType::Int(1)]));
+    assert_eq!(r.next().command, RemoteCommand::ScheduleSkip);
+}
+
+#[test]
 fn status_reply_matches_the_board() {
     let r = rig();
     r.board.set(RemoteStatus {
@@ -354,6 +366,7 @@ fn status_reply_matches_the_board() {
         }),
         clock: osmt_remote::ClockStatus::default(),
         preflight: osmt_remote::PreflightStatus::default(),
+        schedule: osmt_remote::ScheduleStatus::default(),
     });
     r.send(&msg("/osmt/status", vec![]));
     let s = r.reply().expect("no status reply");

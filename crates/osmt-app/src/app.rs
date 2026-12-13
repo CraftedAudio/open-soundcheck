@@ -32,6 +32,7 @@ pub mod play_lanes;
 pub mod preflight_window;
 pub mod remote_window;
 mod routing_window;
+mod schedule_ui;
 pub mod setlist_window;
 pub mod stereo_window;
 
@@ -150,6 +151,11 @@ pub struct OsmtApp {
     /// Hack added as a fallback font (arrows such as → and ←).
     fonts_set: bool,
     remote_wake_set: bool,
+    /// The controller is ticked by `App::logic`, which runs also while
+    /// the window is minimized or hidden (FR-46: the schedule).
+    logic_ticks: bool,
+    /// Skip today's schedule is being confirmed.
+    skip_confirm: bool,
     /// Options → Backup (FR-32).
     pub backup: backup_window::BackupWindow,
     /// The Preflight window (FR-45).
@@ -207,6 +213,8 @@ impl OsmtApp {
             export_name: String::new(),
             remote: remote_window::RemoteWindow::default(),
             remote_wake_set: false,
+            logic_ticks: false,
+            skip_confirm: false,
             fonts_set: false,
             backup: backup_window::BackupWindow::default(),
             preflight_win: preflight_window::PreflightWindow::default(),
@@ -226,7 +234,10 @@ impl OsmtApp {
     /// Draws one frame (also used by headless tests).
     pub fn draw(&mut self, ui: &mut Ui) {
         let now = Instant::now();
-        self.ctl.tick(now);
+        if !self.logic_ticks {
+            // Headless tests draw without `logic`.
+            self.ctl.tick(now);
+        }
         let ctx = ui.ctx().clone();
         if !self.remote_wake_set {
             // A remote command redraws the window at once.
@@ -693,6 +704,14 @@ impl OsmtApp {
             self.report(r);
         }
         ui.separator();
+        if ui
+            .button("Recordings folder for schedules…")
+            .on_hover_text("Where scheduled recordings make their dated folders (FR-46)")
+            .clicked()
+        {
+            ui.close();
+            self.choose_recordings_folder();
+        }
         if ui
             .button("Auto-markers…")
             .on_hover_text("Mark song starts and ends by level (FR-27)")
@@ -1188,6 +1207,7 @@ Click to switch on or off; right-click for the length.",
                 );
             }
             self.preflight_button(ui);
+            self.schedule_transport(ui);
             let clock = self.big_clock_open();
             if ui
                 .selectable_label(clock, "Big clock")
@@ -2490,6 +2510,7 @@ Click to switch on or off; right-click for the length.",
                 self.dialog = Some(Dialog::RemoveSelected);
             }
         });
+        self.schedule_section(ui);
         ui.separator();
 
         let tracks: Vec<Track> = self.ctl.show().tracks().to_vec();
@@ -2957,6 +2978,15 @@ Click to switch on or off; right-click for the length.",
 }
 
 impl eframe::App for OsmtApp {
+    /// Ticks the controller: called also while the window is minimized or
+    /// hidden (throttled by eframe), so a schedule still arms and starts
+    /// and the remote still answers.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ctl.tick(Instant::now());
+        self.logic_ticks = true;
+        ctx.request_repaint_after(FRAME_INTERVAL);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }

@@ -225,6 +225,13 @@ fn status_json_matches_the_board() {
             failed: vec!["Main drive".into()],
             warnings: vec!["Signal".into()],
         },
+        schedule: osmt_remote::ScheduleStatus {
+            state: "armed".into(),
+            line: "Armed: starts in 12:40".into(),
+            next: "starts".into(),
+            next_at: "2026-12-12 20:00".into(),
+            can_skip: true,
+        },
     });
     let a = r.get("/api/status", Some(PIN));
     assert_eq!(a.code, 200);
@@ -268,8 +275,9 @@ fn status_json_matches_the_board() {
             "section": {"id": 4, "name": "Ballad", "time": 106.0, "bpm": 72.0, "time_sig": [6, 8]},
             "last_marker": null,
             "message": {"id": 3, "text": "Splice refused: not recording."},
-            "clock": {"mode": "stopped", "main": "", "time_of_day": "", "setlist": false, "song": "", "song_time": "", "song_over": false, "set": "", "behind": false, "next": "", "warning": null, "preflight": null},
+            "clock": {"mode": "stopped", "main": "", "time_of_day": "", "setlist": false, "song": "", "song_time": "", "song_over": false, "set": "", "behind": false, "next": "", "warning": null, "preflight": null, "schedule": null},
             "preflight": {"state": "failed", "summary": "Failed: Main drive (and 1 warning)", "at": "19:30", "failed": ["Main drive"], "warnings": ["Signal"]},
+            "schedule": {"state": "armed", "line": "Armed: starts in 12:40", "next": "starts", "next_at": "2026-12-12 20:00", "can_skip": true},
         })
     );
 }
@@ -385,6 +393,10 @@ fn every_command_arrives_from_the_phone() {
             RemoteCommand::GoToMarker(4),
         ),
         (json!({"command": "preflight"}), RemoteCommand::Preflight),
+        (
+            json!({"command": "schedule_skip"}),
+            RemoteCommand::ScheduleSkip,
+        ),
     ];
     let n = cases.len();
     for (body, want) in cases {
@@ -395,7 +407,7 @@ fn every_command_arrives_from_the_phone() {
         assert_eq!(got.from, RemoteSource::Web(a.me));
     }
     assert_eq!(r.wakes.load(Ordering::SeqCst), n);
-    assert_eq!(COMMAND_NAMES.len(), 24);
+    assert_eq!(COMMAND_NAMES.len(), 25);
 }
 
 #[test]
@@ -428,6 +440,7 @@ fn every_command_the_page_sends_is_accepted() {
         "delete_marker",
         "goto_marker",
         "preflight",
+        "schedule_skip",
     ] {
         assert!(used.contains(&want), "the page never sends {want}");
     }

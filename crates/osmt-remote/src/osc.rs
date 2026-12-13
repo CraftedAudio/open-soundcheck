@@ -19,6 +19,7 @@
 //! | `/osmt/tap` | one tap of tap tempo, timed on arrival (FR-30) |
 //! | `/osmt/click/on`, `/osmt/click/off` | click on / off (FR-30) |
 //! | `/osmt/tempo` (float BPM) | the click tempo, from the next beat (FR-30) |
+//! | `/osmt/schedule/skip 1` | skip today's schedule (needs the `1`; FR-46) |
 //! | `/osmt/status`, `/osmt/subscribe` | one status reply / updates for a while |
 //!
 //! Many OSC buttons send `1` when pressed and `0` when released, so a
@@ -104,6 +105,12 @@ pub fn parse_message(msg: &OscMessage) -> OscAction {
             Some(1.0) => OscAction::Command(C::StopRecording),
             _ if is_release(args) => OscAction::Ignore,
             _ => OscAction::UnconfirmedStop,
+        };
+    }
+    if msg.addr == "/osmt/schedule/skip" {
+        return match args.first().and_then(number) {
+            Some(1.0) => OscAction::Command(C::ScheduleSkip),
+            _ => OscAction::Ignore,
         };
     }
     if is_release(args) {

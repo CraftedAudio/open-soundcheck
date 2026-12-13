@@ -30,6 +30,7 @@ mod preflight;
 mod preroll;
 mod remote;
 mod report;
+mod schedule;
 mod section;
 mod setlist;
 mod share;
@@ -39,6 +40,7 @@ pub use grab::GrabTarget;
 pub use midi::MidiLink;
 pub use play::{AddMedia, LaneSegment, MediaWave};
 pub use remote::RemoteState;
+pub use schedule::ScheduleClock;
 pub use section::MixSection;
 pub use setlist::{GoResult, GO_GUARD};
 pub use share::ShareState;
@@ -189,6 +191,7 @@ pub struct Controller {
     bounce: bounce::BounceState,
     report: report::ReportState,
     preflight: preflight::PreflightCtl,
+    schedule: schedule::ScheduleCtl,
     share: share::ShareCtl,
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
@@ -286,6 +289,7 @@ impl Controller {
             bounce: bounce::BounceState::default(),
             report: report::ReportState::default(),
             preflight: preflight::PreflightCtl::default(),
+            schedule: schedule::ScheduleCtl::default(),
             share: share::ShareCtl::default(),
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
@@ -1761,6 +1765,8 @@ impl Controller {
         if input_errors > self.input_errors_handled {
             self.on_input_errors(input_errors, now);
         }
+        // After the meters: the schedule takes its own peaks (FR-46).
+        self.schedule_tick();
         // The output stream ends the same way: close the player; the next
         // play opens a new one.
         if self.player.as_ref().is_some_and(|p| p.stream_errors() > 0) {

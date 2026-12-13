@@ -53,7 +53,8 @@ impl Controller {
                     .as_ref()
                     .is_some_and(|r| r.backup_state() == BackupState::Stopped)
         });
-        let run = self.stop_run(backup);
+        let mut run = self.stop_run(backup);
+        run.schedule = self.schedule_report_events();
         self.start_report(Some(run));
     }
 

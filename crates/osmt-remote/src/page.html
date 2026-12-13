@@ -221,6 +221,10 @@
       <span class="what">Preflight <b id="pf-state">not run</b><small id="pf-list"></small></span>
       <button id="b-preflight">Run</button>
     </div>
+    <div id="sch-row" class="lastmk pf hidden">
+      <span class="what">Schedule <b id="sch-state"></b><small id="sch-line"></small></span>
+      <button id="b-skip">Skip today</button>
+    </div>
     <div class="tapzone">
       <div class="tapcard">
         <button id="b-tap" class="tappad">TAP<small id="tap-bpm">tap 4 times</small></button>
@@ -642,6 +646,19 @@
     $("b-preflight").disabled = rec || p.state === "running";
   }
 
+  // The schedule (FR-46): its state and line, and Skip today, which never
+  // stops a recording.
+  function renderSchedule(s) {
+    const c = s.schedule || { state: "off", line: "" };
+    const on = c.state !== "off" || !!c.line;
+    $("sch-row").classList.toggle("hidden", !on);
+    if (!on) return;
+    text($("sch-state"), c.state);
+    text($("sch-line"), c.line || "");
+    $("sch-row").classList.toggle("amber", c.state === "armed");
+    $("b-skip").disabled = !c.can_skip;
+  }
+
   function render(s) {
     // A note from the app (e.g. why a command was refused): each one once.
     const note = s.message;
@@ -678,6 +695,7 @@
     $("b-auto").setAttribute("aria-pressed", String(auto));
     text($("b-auto"), auto ? "Auto-markers: on" : "Auto-markers: off");
     renderPreflight(s, rec);
+    renderSchedule(s);
     renderSetlist(s);
     renderClick(s);
     renderTap();
@@ -726,6 +744,12 @@
   $("b-splice").addEventListener("click", () => cmd("splice"));
   $("b-preflight").addEventListener("click", async () => {
     if (await cmd("preflight")) toast("Preflight started");
+  });
+  $("b-skip").addEventListener("click", () => {
+    openSheet("Skip today's schedule?", "A recording that is running goes on; only the schedule's stop is cancelled.", [
+      { label: "Cancel" },
+      { label: "Skip today", cls: "danger", run: () => cmd("schedule_skip") },
+    ]);
   });
   $("b-auto").addEventListener("click", () => {
     if (status && status.auto_markers) cmd("automark_off");

@@ -69,6 +69,9 @@ pub enum RemoteCommand {
     GoToMarker(u32),
     /// Run Preflight (FR-45, v0.8). Phone only; refused while recording.
     Preflight,
+    /// Skip today's schedule (FR-46, v0.8): disarms, or cancels the
+    /// schedule's stop; never stops a recording. OSC needs the int `1`.
+    ScheduleSkip,
 }
 
 /// Where a remote command came from, for the app's log.
