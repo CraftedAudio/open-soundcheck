@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use eframe::egui;
 use osmt_app::settings::Settings;
 use osmt_app::Controller;
 use osmt_core::{CheckKind, CheckStatus};
@@ -168,4 +169,36 @@ fn record_cancels_a_running_preflight() {
         !reports.iter().any(|n| n.starts_with("Preflight ")),
         "{reports:?}"
     );
+}
+
+fn frame(ctx: &egui::Context, app: &mut osmt_app::OsmtApp) {
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1600.0, 1000.0),
+        )),
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+    out.textures_delta.clear(); // no GPU here
+    assert!(!ctx.tessellate(out.shapes, out.pixels_per_point).is_empty());
+}
+
+#[test]
+fn the_preflight_window_draws_idle_running_and_done() {
+    let dir = TestDir::new("window");
+    let mut app = osmt_app::OsmtApp::new(controller());
+    app.preflight_win.open = true;
+    let ctx = egui::Context::default();
+    // No folder yet.
+    frame(&ctx, &mut app);
+    app.ctl.new_folder(&dir.0.join("rec")).unwrap();
+    frame(&ctx, &mut app);
+    app.ctl.preflight().unwrap();
+    frame(&ctx, &mut app);
+    assert!(app.ctl.wait_preflight(WAIT));
+    frame(&ctx, &mut app);
+    frame(&ctx, &mut app);
+    assert!(app.preflight_win.open);
+    assert!(app.ctl.preflight_result().is_some());
 }

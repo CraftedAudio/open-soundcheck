@@ -29,6 +29,7 @@ mod grab_window;
 pub mod midi_window;
 mod mixer;
 pub mod play_lanes;
+pub mod preflight_window;
 pub mod remote_window;
 mod routing_window;
 pub mod setlist_window;
@@ -151,6 +152,8 @@ pub struct OsmtApp {
     remote_wake_set: bool,
     /// Options → Backup (FR-32).
     pub backup: backup_window::BackupWindow,
+    /// The Preflight window (FR-45).
+    pub preflight_win: preflight_window::PreflightWindow,
     /// Options → MIDI (FR-36).
     pub midi: midi_window::MidiWindow,
     /// Whether the Auto-markers window is open (FR-27).
@@ -206,6 +209,7 @@ impl OsmtApp {
             remote_wake_set: false,
             fonts_set: false,
             backup: backup_window::BackupWindow::default(),
+            preflight_win: preflight_window::PreflightWindow::default(),
             midi: midi_window::MidiWindow::default(),
             auto_markers_open: false,
             console: console_window::ConsoleWindows::default(),
@@ -260,6 +264,7 @@ impl OsmtApp {
         self.paste_window(&ctx);
         self.remote_window(&ctx, now);
         self.backup_window(&ctx);
+        self.preflight_window(&ctx);
         self.midi_window(&ctx);
         self.stereo_window(&ctx);
         self.auto_markers_window(&ctx);
@@ -460,6 +465,19 @@ impl OsmtApp {
                 }
             }
         });
+    }
+
+    /// Preflight in the Takes panel (FR-45): runs it and opens its window.
+    fn preflight_takes_button(&mut self, ui: &mut Ui) {
+        let can = !self.ctl.is_recording() && self.ctl.preflight_progress().is_none();
+        if ui
+            .add_enabled(can, Button::new("Preflight"))
+            .on_hover_text("Check the device, tracks, signal, drives, memory, power and console before the show; writes a report into Reports/")
+            .on_disabled_hover_text("Not while recording or while Preflight runs.")
+            .clicked()
+        {
+            self.run_preflight();
+        }
     }
 
     /// Report progress and Cancel in the status line.
@@ -1169,6 +1187,7 @@ Click to switch on or off; right-click for the length.",
                     RichText::new(format!("take {}", naming::take_label(take.id))).monospace(),
                 );
             }
+            self.preflight_button(ui);
             let clock = self.big_clock_open();
             if ui
                 .selectable_label(clock, "Big clock")
@@ -2174,12 +2193,14 @@ Click to switch on or off; right-click for the length.",
         let Some(session) = self.ctl.session().cloned() else {
             ui.heading("Takes");
             ui.label("No recording open.");
+            self.preflight_takes_button(ui);
             return;
         };
         let rate = session.show.sample_rate;
         ScrollArea::vertical().id_salt("takes").show(ui, |ui| {
             ui.heading("Takes");
             self.report_buttons(ui);
+            self.preflight_takes_button(ui);
             ui.add_enabled_ui(!recording, |ui| {
                 let mut pick = self.ctl.play_take();
                 ui.radio_value(&mut pick, None, "All takes, end to end");

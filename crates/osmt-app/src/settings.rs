@@ -85,6 +85,9 @@ pub struct ClockLines {
     pub next: bool,
     /// The warnings line (only when one applies).
     pub warnings: bool,
+    /// The preflight line (v0.8, FR-45): only while a check of the latest
+    /// Preflight has failed.
+    pub preflight: bool,
 }
 
 impl Default for ClockLines {
@@ -96,6 +99,7 @@ impl Default for ClockLines {
             set: true,
             next: true,
             warnings: true,
+            preflight: true,
         }
     }
 }

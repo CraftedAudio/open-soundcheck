@@ -93,6 +93,15 @@ fn clock_lines(c: &ClockStatus, lines: ClockLines) -> Vec<Line> {
             ));
         }
     }
+    if lines.preflight {
+        if let Some(p) = &c.preflight {
+            out.push(Line {
+                job: vec![(p.clone(), Color32::WHITE)],
+                weight: 1.1,
+                warning: true,
+            });
+        }
+    }
     if lines.warnings {
         if let Some(w) = &c.warning {
             out.push(Line {
@@ -223,6 +232,7 @@ impl OsmtApp {
         ui.checkbox(&mut l.song, "Song (with a setlist)");
         ui.checkbox(&mut l.set, "Set ahead/behind (with a setlist)");
         ui.checkbox(&mut l.next, "Next song (with a setlist)");
+        ui.checkbox(&mut l.preflight, "Preflight failure");
         ui.checkbox(&mut l.warnings, "Warnings");
         ui.separator();
         let mut twelve = self.ctl.clock_12h();
@@ -359,6 +369,7 @@ mod tests {
         c.set = "1:20 behind".into();
         c.behind = true;
         c.warning = Some("Dropouts: 3".into());
+        c.preflight = Some("Preflight failed: Main drive".into());
         let l = clock_lines(&c, all);
         assert_eq!(
             l.iter().map(text).collect::<Vec<_>>(),
@@ -368,16 +379,18 @@ mod tests {
                 "Song  Opener   4:12 / 4:00",
                 "Set  1:20 behind",
                 "Next  –",
+                "Preflight failed: Main drive",
                 "Dropouts: 3"
             ]
         );
         assert_eq!(l[2].job[2].1, AMBER);
         assert_eq!(l[3].job[1].1, AMBER);
-        assert!(l[5].warning);
+        assert!(l[5].warning && l[6].warning);
         let some = ClockLines {
             time_of_day: false,
             set: false,
             warnings: false,
+            preflight: false,
             ..all
         };
         let l = clock_lines(&c, some);
