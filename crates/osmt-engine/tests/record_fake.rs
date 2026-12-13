@@ -985,6 +985,7 @@ fn show_report_after_stop_and_for_an_older_recording() {
         dropout_frames: 0,
         backup_stopped: None,
         print_silence_frames: 0,
+        schedule: Vec::new(),
     };
     let a = make_report(&folder, &s, Some(run), &no, &mut |_| {}).unwrap();
     assert_eq!(a.parent().unwrap(), folder.reports_dir());

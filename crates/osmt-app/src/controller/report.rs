@@ -66,6 +66,7 @@ impl Controller {
             dropout_frames: self.dropout_frames,
             backup_stopped,
             print_silence_frames: printed.saturating_sub(self.report.print_base),
+            schedule: Vec::new(),
         }
     }
 

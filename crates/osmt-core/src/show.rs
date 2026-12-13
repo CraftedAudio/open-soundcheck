@@ -281,6 +281,9 @@ pub struct ShowConfig {
     /// [`set_preflight_listen_s`](Self::set_preflight_listen_s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preflight_listen_s: Option<u32>,
+    /// Scheduled recording (FR-46, v0.8); `None` when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<crate::schedule::Schedule>,
 }
 
 // The pre-roll is kept finite by `set_pre_roll` and `validate`; tracks are Eq.
@@ -355,6 +358,7 @@ impl ShowConfig {
             stereo_mix: StereoMix::default(),
             section_mixes: false,
             preflight_listen_s: None,
+            schedule: None,
         };
         show.add_tracks(track_count);
         Ok(show)
@@ -876,6 +880,9 @@ impl ShowConfig {
             .clamp(-MAX_PLAY_OFFSET_MS, MAX_PLAY_OFFSET_MS);
         self.pre_roll_s = clean_pre_roll(self.pre_roll_s);
         self.preflight_listen_s = clean_listen(self.preflight_listen_s);
+        if let Some(sc) = &mut self.schedule {
+            sc.repair();
+        }
         for t in &mut self.tracks {
             if t.is_play() {
                 t.armed = false;

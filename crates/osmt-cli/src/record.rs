@@ -664,6 +664,7 @@ pub fn record(args: RecordArgs) -> Result<()> {
         dropout_frames: dropped,
         backup_stopped,
         print_silence_frames: rec.print_missing_frames(),
+        schedule: Vec::new(),
     };
     let no = std::sync::atomic::AtomicBool::new(false);
     match osmt_engine::make_report(&folder, &session, Some(run), &no, &mut |_| {}) {

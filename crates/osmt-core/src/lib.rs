@@ -34,6 +34,7 @@ pub mod mix;
 pub mod naming;
 pub mod preflight;
 pub mod report;
+pub mod schedule;
 pub mod segment;
 mod session;
 pub mod setlist;
@@ -63,6 +64,10 @@ pub use preflight::{
     DriveRole, PreflightResult, TrackLevel,
 };
 pub use report::{report_file_name, report_html, ReportInput, ReportRun};
+pub use schedule::{
+    schedule_folder_name, unique_folder, Schedule, ScheduleAction, ScheduleInput, ScheduleState,
+    Scheduler, StartBy, StartMode,
+};
 pub use segment::{placements, Anchor, Placement, Run, Segment, Unplaced};
 pub use session::{
     rfc3339_utc, BackupLink, DeviceInfo, Marker, MarkerKind, MarkerSource, MarkerTempo, MarkerVia,

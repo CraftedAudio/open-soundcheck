@@ -171,6 +171,7 @@ fn show_report_golden() {
             dropout_frames: 128,
             backup_stopped: Some(false),
             print_silence_frames: 0,
+            schedule: Vec::new(),
         }),
         unreadable: vec!["Audio/T002/Bass_002.wav: file not found".into()],
         preflight: None,
@@ -180,6 +181,29 @@ fn show_report_golden() {
         assert!(!html.contains(bad), "report contains {bad}");
     }
     golden("show-report.html", &html);
+}
+
+#[test]
+fn a_scheduled_run_lists_what_the_schedule_did() {
+    let s = session();
+    let html = report_html(&ReportInput {
+        session: &s,
+        folder: Path::new("D:/Shows/2026-12-05 Club Night"),
+        made_at: DateTime::parse_from_rfc3339("2026-12-05T23:12:40+01:00").unwrap(),
+        run: Some(ReportRun {
+            schedule: vec![
+                "19:30:00 Armed".into(),
+                "20:04:12 Started on signal: Kick & Snare".into(),
+                "22:55:31 Stopped after 10 min of silence".into(),
+            ],
+            ..ReportRun::default()
+        }),
+        unreadable: Vec::new(),
+        preflight: None,
+    });
+    assert!(html.contains(
+        "<tr><th>Schedule</th><td>19:30:00 Armed<br>20:04:12 Started on signal: Kick &amp; Snare<br>22:55:31 Stopped after 10 min of silence</td></tr>"
+    ));
 }
 
 #[test]

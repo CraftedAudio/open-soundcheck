@@ -19,7 +19,7 @@ use crate::SampleFormat;
 
 /// What only the recorder knows about the recording that just stopped
 /// (absent in a report made later).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportRun {
     /// Frames lost to dropouts (written as silence).
     pub dropout_frames: u64,
@@ -29,6 +29,9 @@ pub struct ReportRun {
     /// Printed frames written as silence because the print audio did not
     /// arrive in time (FR-33).
     pub print_silence_frames: u64,
+    /// What a schedule did (FR-46): arming, the start and what started it,
+    /// the stop, each with its local time; empty without one.
+    pub schedule: Vec<String>,
 }
 
 /// Everything a report shows.
@@ -158,7 +161,7 @@ pub fn report_html(input: &ReportInput) -> String {
     for t in tracks.iter().filter(|t| t.no_signal()) {
         warnings.push(format!("{} (ch {}): no signal", track_label(t), t.channel));
     }
-    if let Some(run) = input.run {
+    if let Some(run) = &input.run {
         if run.dropout_frames > 0 {
             warnings.push(format!(
                 "Dropouts: {} frames ({}) written as silence",
@@ -232,7 +235,7 @@ pub fn report_html(input: &ReportInput) -> String {
             if splices == 1 { "" } else { "s" }
         ),
     );
-    match input.run {
+    match &input.run {
         Some(run) => {
             fact(
                 "Dropouts",
@@ -260,6 +263,14 @@ pub fn report_html(input: &ReportInput) -> String {
                 fact(
                     "Printed silence",
                     format!("{} frames", run.print_silence_frames),
+                );
+            }
+            if !run.schedule.is_empty() {
+                let lines: Vec<String> = run.schedule.iter().map(|l| esc(l)).collect();
+                let _ = writeln!(
+                    h,
+                    "<tr><th>Schedule</th><td>{}</td></tr>",
+                    lines.join("<br>")
                 );
             }
         }
