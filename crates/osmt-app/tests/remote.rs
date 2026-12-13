@@ -482,6 +482,50 @@ fn phone_records_and_stops_with_the_hold() {
     assert_eq!(ctl.session().unwrap().takes.len(), 2);
 }
 
+/// FR-45: the phone's Preflight button runs it; the status shows it
+/// running, then its result, with the remote's ports among the checks.
+#[test]
+fn the_phone_runs_preflight() {
+    let dir = TestDir::new("phone-preflight");
+    let mut ctl = controller(&dir.0, true);
+    ctl.set_preflight_test_timing(Duration::from_millis(200), 0.1);
+    let (_, web) = addrs(&ctl);
+    phone(web, json!({"command": "preflight"}));
+    tick_until(&mut ctl, "preflight starts", false, |c| {
+        c.preflight_progress().is_some()
+    });
+    // Status follows (it is published at least every 100 ms).
+    let deadline = Instant::now() + WAIT;
+    while phone_status(web)["preflight"]["state"] != "running" {
+        assert!(Instant::now() < deadline, "status never showed running");
+        ctl.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    tick_until(&mut ctl, "preflight result", false, |c| {
+        c.preflight_result().is_some()
+    });
+    let (r, _) = ctl.preflight_result().cloned().unwrap();
+    let ports = r
+        .checks
+        .iter()
+        .find(|c| c.kind == osmt_core::CheckKind::Ports)
+        .unwrap();
+    assert_eq!(ports.status, osmt_core::CheckStatus::Passed, "{ports:?}");
+    let deadline = Instant::now() + WAIT;
+    loop {
+        ctl.tick(Instant::now());
+        let st = phone_status(web);
+        let state = st["preflight"]["state"].as_str().unwrap_or("").to_owned();
+        if state != "running" && state != "none" {
+            assert_eq!(st["preflight"]["summary"], json!(r.summary()));
+            break;
+        }
+        assert!(Instant::now() < deadline, "status never showed the result");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(logged(&ctl, "Remote (phone 127.0.0.1): Preflight."));
+}
+
 #[test]
 fn record_with_nothing_armed_is_refused_and_shown() {
     let dir = TestDir::new("unarmed");

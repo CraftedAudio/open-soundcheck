@@ -218,6 +218,13 @@ fn status_json_matches_the_board() {
             text: "Splice refused: not recording.".into(),
         }),
         clock: osmt_remote::ClockStatus::default(),
+        preflight: osmt_remote::PreflightStatus {
+            state: osmt_remote::PreflightState::Failed,
+            summary: "Failed: Main drive (and 1 warning)".into(),
+            at: "19:30".into(),
+            failed: vec!["Main drive".into()],
+            warnings: vec!["Signal".into()],
+        },
     });
     let a = r.get("/api/status", Some(PIN));
     assert_eq!(a.code, 200);
@@ -261,7 +268,8 @@ fn status_json_matches_the_board() {
             "section": {"id": 4, "name": "Ballad", "time": 106.0, "bpm": 72.0, "time_sig": [6, 8]},
             "last_marker": null,
             "message": {"id": 3, "text": "Splice refused: not recording."},
-            "clock": {"mode": "stopped", "main": "", "time_of_day": "", "setlist": false, "song": "", "song_time": "", "song_over": false, "set": "", "behind": false, "next": "", "warning": null},
+            "clock": {"mode": "stopped", "main": "", "time_of_day": "", "setlist": false, "song": "", "song_time": "", "song_over": false, "set": "", "behind": false, "next": "", "warning": null, "preflight": null},
+            "preflight": {"state": "failed", "summary": "Failed: Main drive (and 1 warning)", "at": "19:30", "failed": ["Main drive"], "warnings": ["Signal"]},
         })
     );
 }
@@ -376,6 +384,7 @@ fn every_command_arrives_from_the_phone() {
             json!({"command": "goto_marker", "id": 4}),
             RemoteCommand::GoToMarker(4),
         ),
+        (json!({"command": "preflight"}), RemoteCommand::Preflight),
     ];
     let n = cases.len();
     for (body, want) in cases {
@@ -386,7 +395,7 @@ fn every_command_arrives_from_the_phone() {
         assert_eq!(got.from, RemoteSource::Web(a.me));
     }
     assert_eq!(r.wakes.load(Ordering::SeqCst), n);
-    assert_eq!(COMMAND_NAMES.len(), 23);
+    assert_eq!(COMMAND_NAMES.len(), 24);
 }
 
 #[test]
@@ -418,6 +427,7 @@ fn every_command_the_page_sends_is_accepted() {
         "rename_marker",
         "delete_marker",
         "goto_marker",
+        "preflight",
     ] {
         assert!(used.contains(&want), "the page never sends {want}");
     }

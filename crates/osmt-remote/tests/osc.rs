@@ -353,6 +353,7 @@ fn status_reply_matches_the_board() {
             text: "Record refused: arm at least one track.".into(),
         }),
         clock: osmt_remote::ClockStatus::default(),
+        preflight: osmt_remote::PreflightStatus::default(),
     });
     r.send(&msg("/osmt/status", vec![]));
     let s = r.reply().expect("no status reply");

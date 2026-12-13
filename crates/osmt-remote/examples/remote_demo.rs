@@ -275,5 +275,6 @@ fn clock(s: &RemoteStatus, day_s: Option<u64>) -> ClockStatus {
             None => String::new(),
         },
         warning: (s.dropouts > 0).then(|| format!("Dropouts: {}", s.dropouts)),
+        preflight: None,
     }
 }

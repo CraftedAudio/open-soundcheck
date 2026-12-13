@@ -67,6 +67,8 @@ pub enum RemoteCommand {
     /// Move the playhead to a marker (not while recording). Phone only,
     /// from its marker list.
     GoToMarker(u32),
+    /// Run Preflight (FR-45, v0.8). Phone only; refused while recording.
+    Preflight,
 }
 
 /// Where a remote command came from, for the app's log.

@@ -41,7 +41,7 @@ pub use share::{
     ShareKind, ShareList, SharedFile,
 };
 pub use status::{
-    BackupStatus, MarkerStatus, RemoteMessage, RemoteStatus, SetlistStatus, StatusBoard,
-    TransportMode,
+    BackupStatus, MarkerStatus, PreflightState, PreflightStatus, RemoteMessage, RemoteStatus,
+    SetlistStatus, StatusBoard, TransportMode,
 };
 pub use web::{generate_pin, valid_pin, WebConfig, WebServer, DEFAULT_WEB_PORT};

@@ -113,6 +113,11 @@
   .lastmk .what time, .lastmk .what .tempo { color: var(--grey); margin-left: 8px; }
   .lastmk button { min-height: 40px; padding: 0 16px; background: var(--tile2); }
   .small { min-height: 46px; }
+  .pf .what { white-space: normal; }
+  .pf .what small { display: block; color: var(--grey); font-size: 12px; margin-top: 2px; }
+  .pf.bad { box-shadow: inset 0 0 0 2px var(--rec); }
+  .pf.bad b { color: var(--rec); }
+  .pf.amber b { color: #E0A030; }
   /* The tap pad: its own card, below a clear gap, with nothing beside it
      and nothing below it but its result (stray touches, SPEC). */
   .tapzone { margin-top: 18px; padding-top: 12px; border-top: 2px solid var(--line); }
@@ -211,6 +216,10 @@
     <div class="grid two">
       <button id="b-click" class="small hidden" aria-pressed="false">Click: off<small id="click-bpm"></small></button>
       <button id="b-auto" class="small" aria-pressed="false">Auto-markers: off</button>
+    </div>
+    <div id="pf-row" class="lastmk pf">
+      <span class="what">Preflight <b id="pf-state">not run</b><small id="pf-list"></small></span>
+      <button id="b-preflight">Run</button>
     </div>
     <div class="tapzone">
       <div class="tapcard">
@@ -616,6 +625,23 @@
   let lastMarkers = "";
   let lastMessage = null;
   let wasRecording = false;
+  // Preflight (FR-45): its result, the failed and warning checks, and Run
+  // (not while recording or while it runs).
+  function renderPreflight(s, rec) {
+    const p = s.preflight || { state: "none" };
+    const labels = { none: "not run", running: "running…", passed: "passed",
+      warnings: "warnings", failed: "FAILED" };
+    const st = $("pf-state");
+    text(st, (labels[p.state] || p.state) + (p.at && p.state !== "running" ? " at " + p.at : ""));
+    $("pf-row").classList.toggle("bad", p.state === "failed");
+    $("pf-row").classList.toggle("amber", p.state === "warnings");
+    const list = [];
+    if (p.failed && p.failed.length) list.push("Failed: " + p.failed.join(", "));
+    if (p.warnings && p.warnings.length) list.push("Warnings: " + p.warnings.join(", "));
+    text($("pf-list"), list.join(" · "));
+    $("b-preflight").disabled = rec || p.state === "running";
+  }
+
   function render(s) {
     // A note from the app (e.g. why a command was refused): each one once.
     const note = s.message;
@@ -651,6 +677,7 @@
     $("b-auto").classList.toggle("on", auto);
     $("b-auto").setAttribute("aria-pressed", String(auto));
     text($("b-auto"), auto ? "Auto-markers: on" : "Auto-markers: off");
+    renderPreflight(s, rec);
     renderSetlist(s);
     renderClick(s);
     renderTap();
@@ -697,6 +724,9 @@
   $("b-loop").addEventListener("click", () => cmd("loop"));
   $("b-record").addEventListener("click", () => cmd("record"));
   $("b-splice").addEventListener("click", () => cmd("splice"));
+  $("b-preflight").addEventListener("click", async () => {
+    if (await cmd("preflight")) toast("Preflight started");
+  });
   $("b-auto").addEventListener("click", () => {
     if (status && status.auto_markers) cmd("automark_off");
     else cmd("automark_on");

@@ -122,6 +122,39 @@ pub struct SetlistStatus {
     pub click_available: bool,
 }
 
+/// Where Preflight stands (FR-45).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreflightState {
+    /// Not run since the app started, or cleared by Record.
+    #[default]
+    None,
+    /// Running now.
+    Running,
+    /// Every check passed.
+    Passed,
+    /// No failure, some warnings.
+    Warnings,
+    /// A check failed (Record still works).
+    Failed,
+}
+
+/// The latest Preflight as a remote sees it (FR-45).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
+pub struct PreflightStatus {
+    /// Not run, running, passed, warnings or failed.
+    pub state: PreflightState,
+    /// One line, e.g. `Failed: Main drive (and 1 warning)`; empty when
+    /// not run.
+    pub summary: String,
+    /// When it ran (local time, `19:30`), empty when not run.
+    pub at: String,
+    /// The failed checks' names.
+    pub failed: Vec<String>,
+    /// The checks with a warning.
+    pub warnings: Vec<String>,
+}
+
 /// Snapshot of the app's state for remotes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct RemoteStatus {
@@ -160,6 +193,8 @@ pub struct RemoteStatus {
     pub message: Option<RemoteMessage>,
     /// The Big clock's lines (FR-47), also served alone to the Clock page.
     pub clock: ClockStatus,
+    /// The latest Preflight (FR-45, v0.8).
+    pub preflight: PreflightStatus,
 }
 
 /// Shared [`RemoteStatus`]: cheap to clone, safe to use from any thread

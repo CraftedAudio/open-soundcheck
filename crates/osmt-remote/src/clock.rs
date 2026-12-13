@@ -45,4 +45,7 @@ pub struct ClockStatus {
     pub next: String,
     /// The most serious warning that applies, if any.
     pub warning: Option<String>,
+    /// The preflight line (v0.8, FR-45): shown in red while a check of the
+    /// latest Preflight has failed, e.g. `Preflight failed: Main drive`.
+    pub preflight: Option<String>,
 }

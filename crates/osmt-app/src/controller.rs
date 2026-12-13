@@ -26,6 +26,7 @@ mod console;
 mod grab;
 mod midi;
 mod play;
+mod preflight;
 mod preroll;
 mod remote;
 mod report;
@@ -187,6 +188,7 @@ pub struct Controller {
     play: play::PlayCtl,
     bounce: bounce::BounceState,
     report: report::ReportState,
+    preflight: preflight::PreflightCtl,
     share: share::ShareCtl,
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
@@ -283,6 +285,7 @@ impl Controller {
             play: play::PlayCtl::default(),
             bounce: bounce::BounceState::default(),
             report: report::ReportState::default(),
+            preflight: preflight::PreflightCtl::default(),
             share: share::ShareCtl::default(),
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
@@ -896,6 +899,7 @@ impl Controller {
         }
         self.cancel_bounce_for_recording();
         self.report_on_record();
+        self.preflight_on_record();
         self.share_on_record();
         let mut session = match &self.session {
             Some(s) => {
@@ -1748,6 +1752,7 @@ impl Controller {
         self.drain_export();
         self.drain_bounce();
         self.drain_report();
+        self.drain_preflight();
         let mut input_errors = 0;
         if let Some(r) = &mut self.recorder {
             input_errors = r.input_mut().poll_errors();
@@ -2108,6 +2113,7 @@ impl Controller {
         self.exporter = None;
         self.drop_bounce();
         self.drop_report();
+        self.drop_preflight();
         self.set_stereo_on(false);
         self.player = None;
         self.recorder = None;

@@ -31,6 +31,7 @@ impl Controller {
             main: format_position(self.position(), self.timeline_rate()),
             time_of_day: time_text(time_of_day, self.settings.clock_12h),
             warning: self.clock_warning(),
+            preflight: self.preflight_clock_line(),
             ..ClockStatus::default()
         };
         if self.setlist().is_some() {
