@@ -46,6 +46,7 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Backup copy** to a second drive, written at the same time on its own thread. If that drive is slow, full or unplugged, only the backup stops. The main recording never notices.
 - **Pre-roll** (on by default, 30 s) keeps the last seconds of every input in memory, so a late press on Record still gets the downbeat. It waits for a signal, so an unplugged cable or the wrong device fills no memory, and changing the device clears it. After Stop it fills up again for the next take.
 - **Record-safe stop**: Stop needs a 1-second hold or a double-click, so a stray click can't end the show. Disk time left, the backup state and a dropout counter are always on screen.
+- **Preflight** before doors: one button checks the device, every armed track's signal (silent or clipping), both drives (time for the show, a write-speed test, FAT32), memory, power, the console's names and the play tracks' media, and writes a report next to the recording. It runs from the phone and the command line too, and never holds up Record.
 - **Big clock** for a second monitor: REC in a red frame, the recording time, the time of day, the song against its target, ahead or behind for the set, the next song, and a warning line only when something needs you. The same clock opens read-only on a phone.
 - **Show report** after every recording: one HTML page with each track's peak, average level, clipping and a *no signal* flag, the takes, the setlist's planned and actual song lengths, and any dropouts or backup problems.
 
@@ -147,7 +148,7 @@ Walk the room during soundcheck, stand at the monitor desk, or hand the transpor
 ## Documentation
 
 - **[User manual (PDF)](docs/manual/OpenSoundcheckMT-Manual.pdf)**: setup, recording, the virtual soundcheck, export, the remote and troubleshooting, with screenshots.
-- **[Command line and remote reference](docs/CLI.md)**: `osmt-cli` records, plays, exports, bounces and writes reports headless (handy on a rack machine), plus the full OSC list.
+- **[Command line and remote reference](docs/CLI.md)**: `osmt-cli` records, plays, exports, bounces, writes reports and runs Preflight headless (handy on a rack machine), plus the full OSC list.
 - **[Building from source](docs/BUILDING.md)**: Rust workspace, ASIO setup on Windows, release builds and CI.
 - **[`SPEC.md`](SPEC.md)**: the full specification and file formats. **[`docs/decisions.md`](docs/decisions.md)**: why things are the way they are.
 

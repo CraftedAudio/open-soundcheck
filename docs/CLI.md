@@ -69,6 +69,15 @@ cargo run -p osmt-cli -- bounce --folder ./Recordings/2026-12-05 --bitrate 320  
 
 A bounce is the stereo mix as playback would play it (base mix, master level and, with **Section mixes** on, the section mixes), rendered from the files faster than real time; no audio device is needed. Lane mute and solo are ignored. `--songs` makes one file per song, from its start marker to its end marker (else to the next song), named after the song and numbered in setlist order; `--sections` one per marker-to-marker section. `--format` is `mp3` (default), `flac` or `wav`. MP3 is constant bit rate (`--bitrate` 128, 192, 256 (default) or 320 kbps), joint stereo, with a LAME/Xing header so players play songs gaplessly, and ID3v2.3 tags; recordings above 48 kHz are resampled to 48 kHz for MP3. FLAC is 24-bit with Vorbis comments; WAV is 24-bit with a BWF time reference and INFO tags. With normalizing on (default `--lufs -16`, from -23 to -9), each file is set to its loudness target and a true-peak limiter keeps it at or under -1 dBTP; `--no-normalize` uses the master level and the stereo mix's safety limiter. `--click` includes the click where its play track was printed. Files are written as `.part` and renamed when complete; nothing is overwritten and sources are never changed. Refused while the folder is being recorded (or needs recovery after a crash).
 
+Check everything before the show, without recording (Preflight, FR-45):
+
+```sh
+cargo run -p osmt-cli -- preflight --show MyTour.osmt --out ./Recordings/2026-12-05 --device "Dante"
+cargo run -p osmt-cli -- preflight --show MyTour.osmt --out ./Recordings/2026-12-05 --backup E:/Backup --listen 20
+```
+
+It opens the device as `record` would, listens for `--listen` seconds (5 to 60; default the show's `preflight_listen_s`, else 10) and checks: the device and sample rate; armed tracks above the device's channel count; each armed track's signal (silent under -60 dBFS, or clipping); the recording drive and the backup drive (free space for the planned show, the setlist's targets and changeovers or else 3 hours; a 10 s write test at 3× the recording's data rate; FAT32 refused, network drives and a backup on the main drive warned); free memory for the pre-roll; mains power and keeping the computer awake; the console's names, if a console is set in the show; and the play tracks' media and click. Each check prints *passed*, *warning* or *failed* with its reason, and a report goes into `Reports/Preflight <date time>.html` (linked from the next show report). The write test uses only a temporary file in `Recovery/`, removed afterwards; nothing is written to `Audio/`. The exit code is 1 if a check failed, else 0, so a script can stop before recording.
+
 Write a show report (FR-44) into `Reports/Show report <date time>.html`:
 
 ```sh

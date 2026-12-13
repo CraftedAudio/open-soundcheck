@@ -455,7 +455,18 @@ def content():
         "normalized, and share it with the band's phones from a download-only page.",
         "A show report after every recording, and a Big clock for a second monitor or "
         "a phone across the room.",
+        "<b>Preflight</b> before doors: device, signal, drives, memory, power and "
+        "console checked with one button.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
+    ])
+    h2(s, "New in version 0.8")
+    s += bullets([
+        "<b>Preflight</b>: one button checks the device, the armed tracks and their "
+        "signal, both drives (time for the show, write speed, file system), memory, "
+        "power, the console's names and the play tracks' media, with a report in "
+        "<i>Reports/</i>. It also runs from the phone and the command line, and a "
+        "failure shows on the Big clock (chapter 7).",
+        "Files saved by 0.8 are still format version 2, and version 0.7 opens them.",
     ])
     h2(s, "New in version 0.7")
     s += bullets([
@@ -918,6 +929,8 @@ def content():
         "A <b>warning</b> line only when something needs you, the most serious first: "
         "disk time under 30 minutes (main or backup drive), dropouts, the backup "
         "stopped, pre-roll waiting for a signal, play-track underruns.",
+        "A <b>Preflight</b> line in red when the last Preflight failed, naming the "
+        "failed checks, until the next Preflight or Record (chapter 7).",
         "Right-click the clock (or <i>View → Big clock lines</i>) to switch lines on "
         "or off. Double-click or " + key("F11") + " for full screen; " + key("Esc")
         + " leaves it.",
@@ -946,6 +959,53 @@ def content():
         "channel count is easy to spot.",
         "Meters show the inputs while idle or recording, and each track's playback level "
         "while playing.",
+    ])
+    h2(s, "Preflight")
+    s.append(p("<b>Preflight</b> checks everything the show depends on in about 20 "
+               "seconds, without recording. Press <b>Preflight</b> in the transport (or "
+               "in the Takes panel) and then <b>Run Preflight</b>. With no recording "
+               "folder open, it asks for one first: the report goes into it."))
+    s.append(table([
+        ["Check", "What it looks at"],
+        ["Device", "The device opens at the show's sample rate. On Windows, a host "
+         "other than ASIO is a warning."],
+        ["Tracks", "Armed tracks above the device's channel count fail: they would not "
+         "be recorded."],
+        ["Signal", "Listens to the armed tracks (10 seconds, set with <i>Listen for</i>; "
+         "kept in the show). A track that never reaches −60 dBFS or that clips is a "
+         "warning, listed by name."],
+        ["Main drive, Backup drive", "Free space against the planned show (the "
+         "setlist's targets and changeovers, else 3 hours): less fails, less than 1.5 "
+         "times is a warning. A 10-second write test at 3 times the recording's data "
+         "rate. FAT32 fails (no file over 4 GB); a network drive, or the backup on the "
+         "main drive, is a warning."],
+        ["Memory", "Room for the pre-roll fails if missing; less than 1 GB to spare is "
+         "a warning."],
+        ["Power", "On battery is a warning; so is a computer that cannot be kept "
+         "awake."],
+        ["Console", "If a console is set in the show: it answers, and its names match "
+         "the tracks' (differences are a warning)."],
+        ["Media", "Every play track's media file and the click are there and readable; "
+         "a missing one fails."],
+        ["Stereo mix, MIDI, Ports", "When they are on: the stereo-mix device and MIDI "
+         "input are connected, and the remote's and sharing's ports are open."],
+    ], [1.5 * inch, CONTENT_W - 1.5 * inch]))
+    s += bullets([
+        "Each check is <b>passed</b> (green), <b>warning</b> (amber) or <b>failed</b> "
+        "(red), with its reason and, for the signal, the tracks concerned. The "
+        "Preflight button takes the color of the result.",
+        "The report, <i>Reports/Preflight &lt;date time&gt;.html</i>, holds the same with "
+        "every track's level. <b>Open report</b> shows the newest; the next show "
+        "report links to it.",
+        "The write test uses only a temporary file in <i>Recovery/</i> and removes it. "
+        "Nothing is written to <i>Audio/</i>, and nothing about the show changes "
+        "except the listening time if you set it.",
+        "Preflight never runs while recording, and never holds up Record: pressing "
+        "Record while it runs cancels it at once. The result stays shown until the "
+        "next Preflight or Record.",
+        "A failure also shows on the Big clock (chapter 6) and on the phone, which "
+        "can run Preflight too (chapter 15). From the command line: "
+        "<i>osmt-cli preflight</i> (chapter 18).",
     ])
 
     # 8 ----------------------------------------------------------------
@@ -1600,6 +1660,9 @@ def content():
         "tap does nothing.",
         "<b>Click</b> switches the click on and off and shows its tempo; "
         "<b>Auto-markers</b> switches auto-markers (chapter 6) on and off.",
+        "<b>Preflight</b> shows the last result (passed, warnings or failed, with the "
+        "checks that need a look) and <b>Run</b> starts one, as the app's button does "
+        "(chapter 7). It is greyed out while recording.",
         "At the bottom, on its own, the <b>TAP</b> pad works like the app's tap tempo; "
         "the phone times the taps and sends only the BPM. Nothing else sits next to "
         "it, so a stray touch while tapping cannot press another button. Under it, "
@@ -1820,6 +1883,7 @@ osmt-cli export --folder "D:/Shows/2026-12-05" --daw dawproject --no-mix
 osmt-cli bounce --folder "D:/Shows/2026-12-05" --songs
 osmt-cli bounce --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --format flac --no-normalize
 osmt-cli report --folder "D:/Shows/2026-12-05"
+osmt-cli preflight --show MyTour.osmt --out "D:/Shows/2026-12-05" --backup "E:/Backup"
 osmt-cli console-mix --kind yamaha --address 192.168.1.60 --show MyTour.osmt --save
 osmt-cli wing-routing --address 192.168.1.55 --show MyTour.osmt --save
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
@@ -1829,6 +1893,10 @@ osmt-cli media-info "Intro Stem.flac"
 osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
 """))
     s += bullets([
+        "<b>preflight</b>: the app's Preflight (chapter 7) with the same device "
+        "options as <i>record</i>; <i>--listen S</i> sets the listening time. It prints "
+        "each check, writes the report into <i>Reports/</i>, and exits with 1 if a "
+        "check failed, so a script can stop before recording.",
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
         "marker, <i>g</i> for Go (the next setlist song, with its tied segments), "
         "<i>c</i> to switch the click on or off, <i>stop</i> + Enter to stop. "
