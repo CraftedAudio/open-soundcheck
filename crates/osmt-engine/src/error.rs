@@ -92,6 +92,10 @@ pub enum EngineError {
     /// The report was cancelled.
     #[error("report cancelled")]
     ReportCancelled,
+    /// Preflight was cancelled (FR-45): its test file is removed and no
+    /// report is written.
+    #[error("preflight cancelled")]
+    PreflightCancelled,
     /// An encoder failed (FR-42).
     #[error("encoding {0}: {1}")]
     Encode(std::path::PathBuf, String),

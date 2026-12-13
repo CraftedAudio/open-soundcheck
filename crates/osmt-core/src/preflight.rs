@@ -638,7 +638,13 @@ pub fn check_memory(pre_roll_bytes: Option<u64>, free: Option<u64>) -> Check {
     let Some(free) = free else {
         return Check::warning(CheckKind::Memory, "Free memory is not reported.");
     };
-    let gb = |b: u64| format!("{:.1} GB", b as f64 / 1e9);
+    let gb = |b: u64| {
+        if b < 1_000_000_000 {
+            format!("{} MB", (b as f64 / 1e6).round())
+        } else {
+            format!("{:.1} GB", b as f64 / 1e9)
+        }
+    };
     let Some(need) = pre_roll_bytes.filter(|&b| b > 0) else {
         return Check::passed(
             CheckKind::Memory,

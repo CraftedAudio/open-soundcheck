@@ -4,7 +4,9 @@
 //!
 //! [`Meters`] is shared between the audio callback (writer) and one UI
 //! reader through atomics only (NFR-01). The callback records each block's
-//! peak; the reader takes the peak since its last read. [`MeterReader`] turns
+//! peak; the reader takes the peak since its last read. A second set of
+//! peaks is kept for Preflight's listening (FR-45), so it never takes peaks
+//! away from the meters on screen. [`MeterReader`] turns
 //! those readings into display values with peak hold, fall-off and clip.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -22,6 +24,7 @@ pub const MIN_DB: f32 = -120.0;
 pub struct Meters {
     peaks: Box<[AtomicU32]>,
     clips: Box<[AtomicBool]>,
+    listen: Box<[AtomicU32]>,
 }
 
 impl Meters {
@@ -30,6 +33,7 @@ impl Meters {
         Meters {
             peaks: (0..channels).map(|_| AtomicU32::new(0)).collect(),
             clips: (0..channels).map(|_| AtomicBool::new(false)).collect(),
+            listen: (0..channels).map(|_| AtomicU32::new(0)).collect(),
         }
     }
 
@@ -47,6 +51,9 @@ impl Meters {
             // so an integer max is a float max. NaN is never > 0.0.
             if peak > 0.0 {
                 p.fetch_max(peak.to_bits(), Ordering::Relaxed);
+                if let Some(l) = self.listen.get(channel) {
+                    l.fetch_max(peak.to_bits(), Ordering::Relaxed);
+                }
             }
             if peak >= CLIP_LEVEL {
                 c.store(true, Ordering::Relaxed);
@@ -58,6 +65,15 @@ impl Meters {
     /// (linear, 0.0 to ~1.0) and resets it. Use from one reader only.
     pub fn take_peak(&self, channel: usize) -> f32 {
         self.peaks
+            .get(channel)
+            .map_or(0.0, |p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
+
+    /// Takes the peak since the last call for a 0-based channel, for
+    /// Preflight's listening (FR-45): independent of
+    /// [`take_peak`](Self::take_peak). Use from one reader only.
+    pub fn take_listen_peak(&self, channel: usize) -> f32 {
+        self.listen
             .get(channel)
             .map_or(0.0, |p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
     }
@@ -195,6 +211,9 @@ mod tests {
         m.record(7, 1.0); // out of range: ignored
         assert_eq!(m.take_peak(0), 0.5);
         assert_eq!(m.take_peak(0), 0.0);
+        // Preflight's peaks are kept apart from the screen's.
+        assert_eq!(m.take_listen_peak(0), 0.5);
+        assert_eq!(m.take_listen_peak(0), 0.0);
         assert_eq!(m.take_peak(1), 0.0);
         assert_eq!(m.take_peak(7), 0.0);
     }

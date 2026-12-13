@@ -19,6 +19,8 @@
 //! - [`Exporter`] / [`export_sections`]: export a range, or every marker
 //!   section, to stems in `Exports/` (FR-16).
 //!
+//! - [`PreflightJob`]: the checks before a show and their report (FR-45).
+//!
 //! - [`recover`]: rebuild a session after a crash; [`disk_time_left`]
 //!   (FR-07, FR-13, NFR-04).
 //!
@@ -49,6 +51,7 @@ mod output;
 mod peaks;
 mod player;
 mod playout;
+mod preflight;
 mod preroll;
 mod recorder;
 mod recovery;
@@ -85,6 +88,10 @@ pub use output::OutputConfig;
 pub use peaks::{load_media_peaks, load_peaks, PeakLoader, PeakResult};
 pub use player::{Player, PlayerEvent, PlayerOptions, Route, DEFAULT_PLAYBACK_RING_SECONDS};
 pub use playout::PlayLane;
+pub use preflight::{
+    latest_preflight, run_preflight, ExtraChecks, OpenTestFile, PreflightEvent, PreflightJob,
+    PreflightRequest, TestFile, WriteTest,
+};
 pub use preroll::{pre_roll_plan, PreRollInfo, PRE_ROLL_MAX_BYTES, PRE_ROLL_SIGNAL};
 pub use recorder::{
     AutoSplice, FreeSpaceFn, MarkerEdit, Recorder, RecorderEvent, RecorderOptions, StopReason,
