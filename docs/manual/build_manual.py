@@ -457,6 +457,8 @@ def content():
         "a phone across the room.",
         "<b>Preflight</b> before doors: device, signal, drives, memory, power and "
         "console checked with one button.",
+        "<b>Scheduled recording</b>: the show arms itself, starts on the first note "
+        "and stops after the last, into a dated folder, every night of a run.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
     ])
     h2(s, "New in version 0.8")
@@ -466,6 +468,10 @@ def content():
         "power, the console's names and the play tracks' media, with a report in "
         "<i>Reports/</i>. It also runs from the phone and the command line, and a "
         "failure shows on the Big clock (chapter 7).",
+        "<b>Scheduled recording</b>: the show arms at a set time (Preflight, device, "
+        "pre-roll), starts at a time or on the first signal, and can stop after "
+        "silence, into a dated folder; with a countdown in the transport, on the Big "
+        "clock and on the phone, which can Skip today (chapter 6).",
         "Files saved by 0.8 are still format version 2, and version 0.7 opens them.",
     ])
     h2(s, "New in version 0.7")
@@ -931,12 +937,58 @@ def content():
         "stopped, pre-roll waiting for a signal, play-track underruns.",
         "A <b>Preflight</b> line in red when the last Preflight failed, naming the "
         "failed checks, until the next Preflight or Record (chapter 7).",
+        "A <b>Schedule</b> line with a schedule: when it arms, <i>Armed</i> with the "
+        "countdown or <i>waiting for signal</i>, and how the silence stop stands.",
         "Right-click the clock (or <i>View → Big clock lines</i>) to switch lines on "
         "or off. Double-click or " + key("F11") + " for full screen; " + key("Esc")
         + " leaves it.",
         "The clock only shows: keys pressed in its window never reach the recorder, so "
         "nothing can be started or stopped from it. Closing it changes nothing else.",
         "The phone has the same clock, read-only (chapter 15).",
+    ])
+    h2(s, "Scheduled recording")
+    s.append(p("A show can record itself: open it, leave the computer on, and the "
+               "recording starts with the first note and stops after the last. Set it "
+               "in the <b>Show editor → Schedule</b>; it is saved in the show. Record "
+               "and Stop by hand always work."))
+    s.append(table([
+        ["Setting", "What it does"],
+        ["Days", "Every day the show is open, or one date."],
+        ["Arm at", "Opens the device if needed, runs Preflight (chapter 7) and starts "
+         "the pre-roll (at least 10 seconds). Recordings go into a new folder "
+         "<i>&lt;yyyy-mm-dd&gt; &lt;show name&gt;</i> inside the <b>recordings "
+         "folder</b> (<i>Options → Recordings folder for schedules…</i>, a setting of "
+         "this computer; by default next to your last recording folder)."],
+        ["Start", "<b>At a time</b>, or <b>on the first signal</b>: when an armed track "
+         "stays at or above the <b>level</b> (−40 dBFS by default) for half a second. "
+         "With a <b>latest start</b>, it starts then even without a signal. The "
+         "pre-roll puts the first notes in the take."],
+        ["Stop", "<b>By hand</b>, or <b>after N minutes of silence</b> (1 to 60), "
+         "counted <b>not before</b> a time: silence is every armed track below the "
+         "auto-marker threshold (chapter 6)."],
+    ], [1.2 * inch, CONTENT_W - 1.2 * inch]))
+    s += bullets([
+        "The transport shows the schedule: when it arms, <b>Armed</b> with the "
+        "countdown or <i>waiting for signal</i>, and while it records how the silence "
+        "stop stands. The Big clock and the phone show the same line.",
+        "<b>Skip today</b> (transport or phone) disarms until tomorrow. During a "
+        "scheduled recording it only cancels the schedule's stop: it never stops a "
+        "recording.",
+        "The schedule only stops a recording it started. Press Record yourself while "
+        "it is armed and the recording is yours: it is never stopped by the schedule. "
+        "Stopping a scheduled recording by hand ends the schedule for that day.",
+        "If the app was closed or the computer asleep at the start time, it arms when "
+        "it comes back but does not start by itself: the transport says the start was "
+        "missed, and you press Record. Opened after the day's last time, it waits for "
+        "the next day.",
+        "Changes to the schedule apply at once, also while armed.",
+        "While armed and while recording, the computer is kept awake (the screen may "
+        "still turn off). The app keeps running the schedule when its window is "
+        "minimized. Locking the screen is fine; do not let the computer sleep or shut "
+        "down by hand.",
+        "The app's messages and the show report list the arming, the start (and the "
+        "track that started it) and the stop.",
+        "From the command line: <i>osmt-cli record --schedule</i> (chapter 18).",
     ])
     h2(s, "After a crash")
     s.append(p("If the app or the computer stopped during a recording, the next start "
@@ -1663,6 +1715,9 @@ def content():
         "<b>Preflight</b> shows the last result (passed, warnings or failed, with the "
         "checks that need a look) and <b>Run</b> starts one, as the app's button does "
         "(chapter 7). It is greyed out while recording.",
+        "With a schedule, <b>Schedule</b> shows its state and line, and <b>Skip "
+        "today</b> (after a confirmation) skips the rest of today; it never stops a "
+        "recording (chapter 6).",
         "At the bottom, on its own, the <b>TAP</b> pad works like the app's tap tempo; "
         "the phone times the taps and sends only the BPM. Nothing else sits next to "
         "it, so a stray touch while tapping cannot press another button. Under it, "
@@ -1703,6 +1758,8 @@ def content():
         ["/osmt/click/on, /osmt/click/off", "Click on / off"],
         ["/osmt/tempo 126.5", "Click tempo in BPM, from the next beat"],
         ["/osmt/tempo/section 124", "Set the current section's tempo (BPM)"],
+        ["/osmt/schedule/skip 1", "Skip today's schedule (v0.8). Without the 1 it "
+         "is ignored. Never stops a recording."],
         ["/osmt/status", "One status reply"],
         ["/osmt/subscribe", "Status updates for 60 seconds; send it again to renew"],
     ], [2.6 * inch, W - 2.6 * inch]))
@@ -1884,6 +1941,7 @@ osmt-cli bounce --folder "D:/Shows/2026-12-05" --songs
 osmt-cli bounce --folder "D:/Shows/2026-12-05" --range 12:30-17:05 --format flac --no-normalize
 osmt-cli report --folder "D:/Shows/2026-12-05"
 osmt-cli preflight --show MyTour.osmt --out "D:/Shows/2026-12-05" --backup "E:/Backup"
+osmt-cli record --show MyTour.osmt --out "D:/Shows" --schedule
 osmt-cli console-mix --kind yamaha --address 192.168.1.60 --show MyTour.osmt --save
 osmt-cli wing-routing --address 192.168.1.55 --show MyTour.osmt --save
 osmt-cli console-names --kind x32 --address 192.168.1.50 --csv > channels.csv
@@ -1897,6 +1955,11 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "options as <i>record</i>; <i>--listen S</i> sets the listening time. It prints "
         "each check, writes the report into <i>Reports/</i>, and exits with 1 if a "
         "check failed, so a script can stop before recording.",
+        "<b>record --schedule</b>: waits for the show's schedule and records each day "
+        "into a dated folder inside <i>--out</i>, as the app does (chapter 6). While "
+        "armed, Enter records at once and <i>stop</i> quits.",
+        "In <b>record</b>, Ctrl+C while recording only reminds you to type "
+        "<i>stop</i>; the recording goes on. Before recording, Ctrl+C quits.",
         "<b>record</b>: type <i>s</i> + Enter to splice, <i>m Song 2</i> + Enter for a "
         "marker, <i>g</i> for Go (the next setlist song, with its tied segments), "
         "<i>c</i> to switch the click on or off, <i>stop</i> + Enter to stop. "

@@ -24,7 +24,16 @@ cargo run -p osmt-cli -- record --show MyTour.osmt --out ./Recordings/2026-12-05
 
 While recording, type `s` + Enter to splice (a new take starts gaplessly), `m Song 2` + Enter to add a marker, and `stop` + Enter to stop. Running it again on the same folder adds new takes. With pre-roll (`--pre-roll <s>`, or `pre_roll_s` in the show; new shows have 30 s), it listens first and Enter starts recording with the audio from up to that long before, starting at the first sample with a signal if the inputs were silent until then (FR-35). `--pre-roll 0` switches it off.
 
-When it stops, it writes a show report (FR-44) into `Reports/` in the recording folder (see `report` below).
+When it stops, it writes a show report (FR-44) into `Reports/` in the recording folder (see `report` below). Ctrl+C while recording does not stop it: it only reminds you to type `stop`, so a stray press never ends a show. Before recording, Ctrl+C quits.
+
+Record on the show's schedule (FR-46; set it in the app's Show editor → Schedule), day after day:
+
+```sh
+cargo run -p osmt-cli -- record --show MyTour.osmt --out D:/Shows --schedule --device "Dante"
+cargo run -p osmt-cli -- record --show MyTour.osmt --out D:/Shows --schedule --backup E:/Backup
+```
+
+It waits for the arm time, then makes `<yyyy-mm-dd> <show name>` inside `--out` (` 2`, ` 3`… if it exists), opens the device, starts the pre-roll (at least 10 s) and runs Preflight, whose result is printed and whose report goes into the new folder. It starts recording at the start time, or when an armed track stays at or above the schedule's start level (−40 dBFS by default) for 0.5 s, at the latest at the latest start time; the pre-roll puts the first notes in the take. With a silence stop, it stops once every armed track has been below the auto-marker threshold for the set minutes after the stop time. Then it writes the show report (which lists the arming, the start and what started it, and the stop) and waits for the next day. While armed, Enter records at once (the schedule then never stops that recording); `stop` quits while waiting or armed, and stops a recording as always. Armed after its start time had passed (started late, or the computer was asleep), it does not start by itself: press Enter. The computer is kept awake while armed and recording.
 
 Play a recording folder back to the outputs (virtual soundcheck):
 
@@ -119,7 +128,7 @@ Run the transport, add markers, record, splice and stop from a phone or an OSC c
 
 1. In the app, choose **Options → Remote control…** and tick **Remote on**. The status bar shows *Remote on*.
 2. Scan the QR code with a phone on the same network. The code includes the 4-digit PIN, so the phone logs in at once. Or open the address shown (e.g. `http://192.168.1.20:8010`) and type the PIN.
-3. For OSC (TouchOSC, Bitfocus Companion, a console), send to UDP port 9010: `/osmt/play`, `/osmt/marker "Chorus"`, `/osmt/record`, `/osmt/splice`, … Stopping a recording needs `/osmt/record/stop 1`; on the phone, hold Stop for 1 second. `/osmt/automark/on` and `/osmt/automark/off` switch auto-markers; `/osmt/go`, `/osmt/song/next 3` and `/osmt/tap` drive the setlist; `/osmt/click/on`, `/osmt/click/off` and `/osmt/tempo 120` drive the click. The phone page shows the setlist with Go, Tap (taps are timed on the phone) and the click switch with *Use tapped tempo*. From v0.5 it has two pages: **Show** (Go, Marker, rename the last marker, Record/Splice/Stop, and the Tap pad on its own at the bottom with *Set section*) and **Playback** (transport and the marker list: go to, rename, delete); `/osmt/tempo/section 124` sets the current section's tempo.
+3. For OSC (TouchOSC, Bitfocus Companion, a console), send to UDP port 9010: `/osmt/play`, `/osmt/marker "Chorus"`, `/osmt/record`, `/osmt/splice`, … Stopping a recording needs `/osmt/record/stop 1`; on the phone, hold Stop for 1 second. `/osmt/automark/on` and `/osmt/automark/off` switch auto-markers; `/osmt/go`, `/osmt/song/next 3` and `/osmt/tap` drive the setlist; `/osmt/click/on`, `/osmt/click/off` and `/osmt/tempo 120` drive the click. The phone page shows the setlist with Go, Tap (taps are timed on the phone) and the click switch with *Use tapped tempo*. From v0.5 it has two pages: **Show** (Go, Marker, rename the last marker, Record/Splice/Stop, and the Tap pad on its own at the bottom with *Set section*) and **Playback** (transport and the marker list: go to, rename, delete); `/osmt/tempo/section 124` sets the current section's tempo. From v0.8 the Show page also shows the latest Preflight with **Run**, and the schedule's state with **Skip today**; `/osmt/schedule/skip 1` skips today's schedule from OSC (it never stops a recording).
 
 The first time, your OS may ask whether to allow the app on the network. OSC has no PIN, so use the remote only on a network you trust. Every remote action is logged with the sender's address.
 
