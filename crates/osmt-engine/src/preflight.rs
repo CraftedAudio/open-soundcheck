@@ -485,6 +485,17 @@ fn on_battery() -> Option<bool> {
     any.then_some(false)
 }
 
+/// The device check's facts for an open input on the device `info`.
+pub fn device_facts(info: &crate::DeviceInfo, input: &crate::InputStream) -> DeviceFacts {
+    DeviceFacts {
+        host: info.host.clone(),
+        name: info.name.clone(),
+        sample_rate: input.sample_rate(),
+        buffer_frames: input.buffer_frames(),
+        inputs: u32::from(input.channels()),
+    }
+}
+
 /// The newest preflight report in `folder`'s `Reports/`.
 pub fn latest_preflight(folder: &RecordingFolder) -> Option<PathBuf> {
     latest_named(folder, "Preflight ")

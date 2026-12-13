@@ -57,6 +57,37 @@ pub fn read_channels(
     read_console(&ConsoleSettings::new(kind, address), timeout, progress)
 }
 
+/// Preflight's console check (FR-45): reads the show's console's channel
+/// names (the same read-only queries as the name import) and compares them
+/// with the tracks' names, each on its console channel. `None` when the
+/// show has no console. Blocking; `cancel` stops the read.
+pub fn preflight_console(
+    show: &osmt_core::ShowConfig,
+    timeout: Duration,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<osmt_core::Check> {
+    let console = show.console.as_ref()?;
+    let label = console.kind.label();
+    let read = read_console(console, timeout, &mut |_, _| {
+        !cancel.load(std::sync::atomic::Ordering::Relaxed)
+    });
+    let names: Vec<(u32, String)> = match &read {
+        Ok(r) => r
+            .channels
+            .iter()
+            .map(|c| (c.channel, c.name.clone()))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    Some(osmt_core::preflight::check_console(
+        show,
+        label,
+        read.as_ref()
+            .map(|_| names.as_slice())
+            .map_err(|e| format!("{e} ({})", console.address.trim())),
+    ))
+}
+
 /// [`read_channels`] for the console in `console`: its kind, address and
 /// (Allen & Heath) base MIDI channel.
 pub fn read_console(

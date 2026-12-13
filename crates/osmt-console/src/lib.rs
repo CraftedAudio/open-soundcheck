@@ -47,7 +47,9 @@ pub use mix::{
 pub use osc::{
     read_wing_raw, reply_text, WingQuery, X32Query, WING_CHANNELS, X32_CHANNELS, X32_SCENES,
 };
-pub use read::{read_channels, read_console, resolve_address, ConsoleRead, DEFAULT_TIMEOUT};
+pub use read::{
+    preflight_console, read_channels, read_console, resolve_address, ConsoleRead, DEFAULT_TIMEOUT,
+};
 pub use watch::{scene_marker_name, SceneWatch, WatchEvent, WatchTiming};
 pub use wing_routing::{
     read_wing_routing, RoutePlan, RouteRow, StripInput, UsbMatch, UsbStrip, WingRouting,

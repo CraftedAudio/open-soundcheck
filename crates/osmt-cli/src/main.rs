@@ -29,6 +29,7 @@ mod console;
 mod export;
 mod media;
 mod play;
+mod preflight;
 mod record;
 mod report;
 mod stereo;
@@ -265,6 +266,35 @@ enum Command {
         /// printed.
         #[arg(long)]
         click: bool,
+    },
+    /// Check the show before it starts (FR-45): the device at the show's
+    /// rate, armed tracks, signal on every armed track, both drives' time
+    /// and write speed, memory, power, the console's names and play-track
+    /// media. Prints each check, writes a report into Reports/ and exits
+    /// with 1 if a check failed. Nothing is recorded.
+    Preflight {
+        /// Show config (.osmt).
+        #[arg(long)]
+        show: PathBuf,
+        /// Recording folder (created if needed); the report goes into its
+        /// Reports/, the write test uses its Recovery/.
+        #[arg(long)]
+        out: PathBuf,
+        /// Host (default: ASIO if a driver is installed, else the system default).
+        #[arg(long)]
+        host: Option<String>,
+        /// Device index or name (default: the host's default input).
+        #[arg(long)]
+        device: Option<String>,
+        /// Buffer size in frames (default: the driver's).
+        #[arg(long)]
+        buffer: Option<u32>,
+        /// Seconds to listen for signal, 5 to 60 (default: the show's, 10).
+        #[arg(long, value_name = "S")]
+        listen: Option<u32>,
+        /// Backup folder to check as well (FR-32), as for `record --backup`.
+        #[arg(long)]
+        backup: Option<PathBuf>,
     },
     /// Write a show report (FR-44) into Reports/ in the recording folder:
     /// takes, setlist timing, markers, and per track its peak, average
@@ -531,6 +561,29 @@ fn main() -> Result<()> {
             click,
         }),
         Command::Report { folder } => report::run(&folder),
+        Command::Preflight {
+            show,
+            out,
+            host,
+            device,
+            buffer,
+            listen,
+            backup,
+        } => {
+            let ok = preflight::run(preflight::PreflightArgs {
+                show,
+                out,
+                host,
+                device,
+                buffer,
+                listen,
+                backup,
+            })?;
+            if !ok {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::ConsoleNames {
             kind,
             address,
@@ -795,6 +848,45 @@ mod tests {
         let ok = |a: &[&str]| Cli::try_parse_from(a).is_ok();
         assert!(ok(&["osmt-cli", "report", "--folder", "x"]));
         assert!(!ok(&["osmt-cli", "report"]));
+    }
+
+    #[test]
+    fn preflight_needs_a_show_and_a_folder() {
+        let ok = |a: &[&str]| Cli::try_parse_from(a).is_ok();
+        assert!(ok(&[
+            "osmt-cli",
+            "preflight",
+            "--show",
+            "s.osmt",
+            "--out",
+            "x"
+        ]));
+        assert!(ok(&[
+            "osmt-cli",
+            "preflight",
+            "--show",
+            "s.osmt",
+            "--out",
+            "x",
+            "--listen",
+            "20",
+            "--host",
+            "fake",
+            "--backup",
+            "E:/b"
+        ]));
+        assert!(!ok(&["osmt-cli", "preflight", "--out", "x"]));
+        assert!(!ok(&["osmt-cli", "preflight", "--show", "s.osmt"]));
+        assert!(!ok(&[
+            "osmt-cli",
+            "preflight",
+            "--show",
+            "s",
+            "--out",
+            "x",
+            "--listen",
+            "-1"
+        ]));
     }
 
     #[test]

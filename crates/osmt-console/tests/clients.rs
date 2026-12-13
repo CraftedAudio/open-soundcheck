@@ -64,6 +64,46 @@ fn x32_names_and_colors() {
     assert_only_osc_queries(&sim, &allowed);
 }
 
+/// FR-45: Preflight's console check against a simulated X32 whose names
+/// differ from the show's, sending only the name queries; a console that
+/// does not answer is a warning; no console set: no check.
+#[test]
+fn preflight_lists_names_that_differ() {
+    let sim = OscSim::x32(
+        "X32",
+        vec![("Kick In", 1), ("Snare", 12), ("", 0), ("Vox", 7)],
+    );
+    let mut show = osmt_core::ShowConfig::new("Show", 4).unwrap();
+    show.rename_from_list("Kick\nSnare\nBass\nLead Vox");
+    let none = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(osmt_console::preflight_console(&show, TIMEOUT, &none), None);
+
+    show.console = Some(ConsoleSettings::new(
+        ConsoleKind::X32,
+        &sim.addr.to_string(),
+    ));
+    let c = osmt_console::preflight_console(&show, TIMEOUT, &none).unwrap();
+    assert_eq!(c.status, osmt_core::CheckStatus::Warning, "{c:?}");
+    assert_eq!(
+        c.details,
+        [
+            "Track 1 \"Kick\": the console's channel 1 is \"Kick In\"",
+            "Track 4 \"Lead Vox\": the console's channel 4 is \"Vox\"",
+        ]
+    );
+    let allowed: HashSet<String> = X32Query::all().into_iter().map(|q| q.address()).collect();
+    assert_only_osc_queries(&sim, &allowed);
+
+    let silent = OscSim::silent();
+    show.console = Some(ConsoleSettings::new(
+        ConsoleKind::X32,
+        &silent.addr.to_string(),
+    ));
+    let c = osmt_console::preflight_console(&show, TIMEOUT, &none).unwrap();
+    assert_eq!(c.status, osmt_core::CheckStatus::Warning);
+    assert!(c.reason.contains("did not answer"), "{}", c.reason);
+}
+
 #[test]
 fn wing_names_and_colors() {
     let sim = OscSim::wing(vec![("Kick", 9), ("Bass DI", 2), ("Gtr", 1)]);
