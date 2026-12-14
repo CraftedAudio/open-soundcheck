@@ -121,7 +121,7 @@ impl Schedule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mix_source::TapGains;
+    use crate::slot_mixer::TapGains;
     use std::sync::Arc;
 
     #[test]

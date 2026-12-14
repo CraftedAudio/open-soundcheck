@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use osmt_core::bounce::MAX_TRUE_PEAK_DBTP;
+use osmt_core::strip_presets::factory_presets;
 use osmt_core::{
     mix_level_gain, BounceFormat, BounceRange, BounceSettings, ClickSettings, MarkerKind,
-    MarkerSource, MixSnapshot, NewMarker, RecordingFolder, Session, Setlist, ShowConfig, TakeFile,
-    TrackMix, TrackMode,
+    MarkerSource, MixSnapshot, NewMarker, RecordingFolder, Session, Setlist, ShowConfig, StripKind,
+    TakeFile, TrackMix, TrackMode,
 };
 use osmt_engine::*;
 use osmt_wav::{pcm24_to_f32, Bext, SampleFormat, WavReader, WavSpec, WavWriter, WriterOptions};
@@ -198,6 +199,7 @@ fn settings(range: BounceRange, format: BounceFormat, normalize: Option<f64>) ->
         mp3_kbps: 256,
         normalize,
         include_click: false,
+        strips: true,
     }
 }
 
@@ -310,6 +312,88 @@ fn a_bounce_is_the_mix_sample_exact_across_splices_and_sections() {
     assert_eq!(snapshot(&folder.root().join("Audio")), audio);
     assert_eq!(names(&folder.exports_dir()).len(), 1);
     assert!(!names(&r.dir).iter().any(|n| n.ends_with(".part")));
+}
+
+/// Light on track 1, S-Channel on track 3; track 2 stays without.
+fn strips(s: &mut Session) {
+    for (id, kind, preset) in [(1, StripKind::Light, 5), (3, StripKind::SChannel, 4)] {
+        let strip = factory_presets(kind)[preset].strip.clone();
+        s.show.set_strip(&[id], Some(strip)).unwrap();
+    }
+}
+
+#[test]
+fn a_bounce_runs_the_strips_and_stays_on_its_samples() {
+    let dir = TestDir::new("strips");
+    let (folder, mut s) = record(&dir, false);
+    let section = mix(&mut s, true).unwrap();
+    let dry = expected(&folder, &s, &[(1, 0), (2, 0), (3, 0)], Some(&section));
+    strips(&mut s);
+    let bounce_of = |s: &Session, range, strips| {
+        let st = BounceSettings {
+            strips,
+            ..settings(range, BounceFormat::Wav, None)
+        };
+        run(&folder, s, st).unwrap().files
+    };
+
+    // Each strip run offline on its track, its latency taken back, then
+    // gains, the section switch on its sample and the sum.
+    let len = s.timeline_length() as usize;
+    let ramp = (0.01 * RATE as f64) as f32;
+    let mut want = vec![0.0f32; 2 * len];
+    for id in 1..=3 {
+        let t = s.show.track(id).unwrap();
+        let mut sig = track_signal(&folder, &s, id);
+        if let Some(strip) = t.mix.running_strip() {
+            let mut p = StripProcessor::new(strip, RATE as u32);
+            let late = p.latency();
+            sig.resize(len + late, 0.0);
+            sig = sig.iter().map(|&x| p.process(x)).skip(late).collect();
+        }
+        let (l0, r0) = t.mix.gains();
+        let (l1, r1) = section.1.mix_for(t).gains();
+        for (f, o) in want.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let k = ((f as f32 + 1.0 - section.0 as f32) / ramp).clamp(0.0, 1.0);
+            o[0] += sig[f] * (l0 + (l1 - l0) * k);
+            o[1] += sig[f] * (r0 + (r1 - r0) * k);
+        }
+    }
+    let master = mix_level_gain(s.show.stereo_mix().master_db);
+    want.iter_mut().for_each(|v| *v *= master);
+    let whole = bounce_of(&s, BounceRange::Whole, true);
+    let got = read_stereo(&whole[0].path);
+    assert_close(&got, &want, 1.5 * LSB);
+    assert!(got.iter().zip(&dry).any(|(g, d)| (g - d).abs() > 0.01));
+
+    // Without the strips, and with every strip off: as before.
+    let without = bounce_of(&s, BounceRange::Whole, false);
+    assert_close(&read_stereo(&without[0].path), &dry, 1.5 * LSB);
+    let mut off = s.clone();
+    for id in [1, 3] {
+        let mut strip = off.show.track(id).unwrap().mix.strip.clone().unwrap();
+        strip.set_on(false);
+        off.show.set_strip(&[id], Some(strip)).unwrap();
+    }
+    let off = bounce_of(&off, BounceRange::Whole, true);
+    assert_close(&read_stereo(&off[0].path), &dry, 1.5 * LSB);
+
+    // Sections one after the other are the whole, cut at their markers.
+    let take = s.takes[0].id;
+    s.add_marker(take, 0, "Verse").unwrap();
+    s.add_marker(take, 50_001, "Bridge").unwrap();
+    let parts = bounce_of(&s, BounceRange::Sections, true);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(parts[0].frames, 50_001);
+    let joined: Vec<f32> = parts.iter().flat_map(|f| read_stereo(&f.path)).collect();
+    assert_close(&joined, &got, 1.5 * LSB);
+
+    // A selection from the middle: its strips have settled (here they
+    // start at 0, less than 5 s before), and it starts on its sample.
+    let (start, end) = (100_003, 150_000);
+    let cut = bounce_of(&s, BounceRange::Selection { start, end }, true);
+    let range = 2 * start as usize..2 * end as usize;
+    assert_close(&read_stereo(&cut[0].path), &got[range], 1.5 * LSB);
 }
 
 fn song_marker(s: &mut Session, take: usize, pos: u64, kind: MarkerKind, song: u32) {

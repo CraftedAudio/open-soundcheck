@@ -29,14 +29,16 @@ use osmt_wav::WavReader;
 
 use crate::device::Device;
 use crate::error::{EngineError, Result};
-use crate::mix_source::{MixTap, TapGains};
+use crate::mix_source::MixTap;
 use crate::output::{
     open_output, output_format, playback_ring, OutputConfig, OutputProcessor, OutputStream,
     PlaybackProducer, PlaybackShared, Segment,
 };
 use crate::playout::PlaySources;
 use crate::section_mix::{Schedule, SlotGains, RAMP_SECONDS};
+use crate::slot_mixer::{TapGains, WantedStrip};
 use crate::stereo::MixBus;
+use crate::strip_run::StripMeters;
 
 /// Default playback ring length in seconds.
 pub const DEFAULT_PLAYBACK_RING_SECONDS: f64 = 3.0;
@@ -494,6 +496,32 @@ impl Player {
         if let Some(g) = &self.mix_gains {
             g.set_schedule(s);
         }
+    }
+
+    /// Sets the tracks' channel strips in the stereo mix (FR-48) as in
+    /// `show`. Cheap when nothing changed; a strip that stays of the same
+    /// type takes new settings without a break in the sound.
+    pub fn set_strips(&self, show: &osmt_core::ShowConfig) {
+        let Some(g) = &self.mix_gains else { return };
+        let strips: Vec<WantedStrip> = self
+            .routes
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, r)| {
+                Some(WantedStrip {
+                    track_id: r.track_id,
+                    slot,
+                    gains: None,
+                    strip: show.track(r.track_id)?.mix.running_strip()?,
+                })
+            })
+            .collect();
+        g.set_strips(&strips);
+    }
+
+    /// The meters of a track's running channel strip.
+    pub fn strip_meters(&self, track_id: u32) -> Option<Arc<StripMeters>> {
+        self.mix_gains.as_ref()?.strip_meters(track_id)
     }
 
     /// Whether the device outputs play (FR-39: off while the stereo mix

@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use osmt_core::{Anchor, RecordingFolder, Session, ShowConfig, ShowFolder, TrackMix, TrackMode};
+use osmt_core::strip_presets::factory_presets;
+use osmt_core::{
+    Anchor, RecordingFolder, Session, ShowConfig, ShowFolder, StripKind, TrackMix, TrackMode,
+};
 use osmt_engine::*;
 use osmt_wav::{Bext, SampleFormat, WavReader, WavSpec, WavWriter, WriterOptions};
 
@@ -404,6 +407,17 @@ enum Stereo {
     Playing,
     /// On, but the mix thread never runs: its rings fill up (NFR-15).
     MixThreadStalled,
+    /// On, with a channel strip on every track (FR-48).
+    Strips,
+    /// The same, but the strips are too much for the computer: only part
+    /// of the audio that arrives is mixed.
+    StripsOverloaded,
+}
+
+impl Stereo {
+    fn strips(self) -> bool {
+        matches!(self, Stereo::Strips | Stereo::StripsOverloaded)
+    }
 }
 
 fn record_with(stereo: Stereo) -> Outcome {
@@ -446,6 +460,19 @@ fn record_with(stereo: Stereo) -> Outcome {
         .unwrap()
     });
     let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
+    if stereo.strips() {
+        let mut show = sh.clone();
+        for (id, kind) in [
+            (1, StripKind::Light),
+            (2, StripKind::SChannel),
+            (3, StripKind::SChannel),
+            (4, StripKind::Light),
+        ] {
+            let strip = factory_presets(kind)[0].strip.clone();
+            show.set_strip(&[id], Some(strip)).unwrap();
+        }
+        rec.set_mix(&show, None, true);
+    }
     let mut session = Session::new(sh, None);
     session.show_folder = Some(ShowFolder::new(&dir.show_dir(), folder.root()));
     rec.record(folder.clone(), session).unwrap();
@@ -454,8 +481,15 @@ fn record_with(stereo: Stereo) -> Outcome {
         outputs.extend(rec.step_play_output(1).unwrap());
         rec.input_mut().step(1).unwrap();
         if let Some(s) = st.as_mut().filter(|_| stereo != Stereo::MixThreadStalled) {
-            while s.pump() > 0 {}
-            if stereo == Stereo::Playing {
+            if stereo == Stereo::StripsOverloaded {
+                // At most 1024 frames for every 1280.
+                if k % 5 == 0 {
+                    s.pump();
+                }
+            } else {
+                while s.pump() > 0 {}
+            }
+            if matches!(stereo, Stereo::Playing | Stereo::Strips) {
                 s.step_device(B * 441 / 480).unwrap();
             }
         }
@@ -475,9 +509,17 @@ fn record_with(stereo: Stereo) -> Outcome {
             assert!(dropped > 2 * 50_000, "{dropped}");
             assert_eq!(dropped, bus.dropped_frames());
             assert!(st.pump() > 0);
+        } else if stereo == Stereo::StripsOverloaded {
+            // Too slow: frames are dropped, long before the rings are full.
+            assert!(dropped > 10_000, "{dropped}");
+            assert_eq!(bus.dropped_frames(), 0);
         } else {
             assert_eq!(dropped, 0);
         }
+    }
+    for id in [1, 2, 3] {
+        let ran = rec.strip_meters(id).map(|m| m.take().output > 0.0);
+        assert_eq!(ran, stereo.strips().then_some(true), "strip of track {id}");
     }
     let s = rec.stop().unwrap();
     let mut files = Vec::new();
@@ -509,6 +551,8 @@ fn recordings_and_outputs_are_identical_with_the_stereo_mix_on_off_or_failing() 
         Stereo::Playing,
         Stereo::StalledThenFailed,
         Stereo::MixThreadStalled,
+        Stereo::Strips,
+        Stereo::StripsOverloaded,
     ] {
         let on = record_with(case);
         assert!(on == off, "{case:?} differs");

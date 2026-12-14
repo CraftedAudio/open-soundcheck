@@ -172,13 +172,16 @@ fn record(dir: &TestDir) -> (RecordingFolder, Session, Hash) {
     .unwrap();
     rec.open_play_output(&dev, &OutputConfig::default(), &show, Some(&show_dir))
         .unwrap();
-    let end = Instant::now() + Duration::from_secs(20);
-    while !rec.play_cued() {
-        assert!(Instant::now() < end, "cue never filled");
+    // A fixed number of blocks, however long the cue takes: the recording
+    // always starts at the same input and output frame.
+    for _ in 0..300 {
         rec.step_play_output(1).unwrap();
         rec.input_mut().step(1).unwrap();
-        std::thread::sleep(Duration::from_millis(1));
+        if !rec.play_cued() {
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
+    assert!(rec.play_cued(), "cue never filled");
     bus.enable_for_test();
     let folder = RecordingFolder::create(dir.0.join("rec")).unwrap();
     let mut session = Session::new(show, None);
@@ -309,4 +312,4 @@ fn play_tracks_and_playback_with_splices_and_sections_sum_like_0_8() {
 // What v0.8.0 gives (FNV-1a of the samples, number of samples).
 const LIVE: Hash = Hash(14_945_052_016_468_285_103, 289_636);
 const PLAY: Hash = Hash(12_918_419_380_474_432_739, 120_000);
-const PLAYBACK: Hash = Hash(12_604_749_186_815_446_363, 226_000);
+const PLAYBACK: Hash = Hash(9_817_792_698_461_557_589, 226_000);

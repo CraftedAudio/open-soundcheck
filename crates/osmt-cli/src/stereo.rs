@@ -10,10 +10,8 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Result};
-use osmt_core::{
-    listen_gains, listen_gains_in, mix_level_gain, GainSchedule, MixSnapshot, Session, ShowConfig,
-};
-use osmt_engine::{Device, MixBus, Player, Recorder, StereoOut, StereoTarget};
+use osmt_core::{listen_gains, mix_level_gain, GainSchedule, Session};
+use osmt_engine::{Device, MixBus, Player, StereoOut, StereoTarget};
 
 /// Time between attempts to open a failed stereo device.
 const RETRY: Duration = Duration::from_secs(2);
@@ -187,28 +185,7 @@ pub fn player_gains(player: &Player, session: &Session) {
         .then(|| GainSchedule::of_session(session, show))
         .filter(|g| !g.sections.is_empty());
     player.set_mix_schedule(schedule.as_ref());
-}
-
-/// Sends the show's mix to a recorder: the base mix, or a section's
-/// (FR-40) — live inputs summed per input channel over the available
-/// record tracks, and the play tracks.
-pub fn recorder_gains(rec: &Recorder, show: &ShowConfig, section: Option<&MixSnapshot>) {
-    let n = rec.input().channels();
-    let mut inputs = vec![(0.0f32, 0.0f32); usize::from(n)];
-    for (t, (id, l, r)) in show.tracks().iter().zip(listen_gains_in(show, section)) {
-        if t.is_play() {
-            rec.set_mix_play_gain(id, l, r);
-        } else if t.is_available(u32::from(n)) {
-            let i = usize::try_from(t.channel)
-                .ok()
-                .and_then(|c| c.checked_sub(1));
-            if let Some(g) = i.and_then(|i| inputs.get_mut(i)) {
-                g.0 += l;
-                g.1 += r;
-            }
-        }
-    }
-    rec.set_mix_input_gains(&inputs);
+    player.set_strips(show);
 }
 
 #[cfg(test)]

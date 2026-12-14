@@ -17,7 +17,8 @@ use crate::capture::{capture_ring, CaptureConsumer, CaptureProducer, Pushed};
 use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::meters::Meters;
-use crate::mix_source::{MixTap, TapGains, TAP_FRAMES};
+use crate::mix_source::{MixTap, TAP_FRAMES};
+use crate::slot_mixer::{TapGains, WantedStrip};
 use crate::stereo::MixBus;
 
 /// Requested input settings. `None` uses the device default.
@@ -242,6 +243,20 @@ impl InputStream {
                 g.set(slot, l, r);
             }
         }
+    }
+
+    /// Sets the channel strips on the live inputs (FR-48): tracks with a
+    /// strip have gains of their own, left out of
+    /// [`set_mix_gains`](Self::set_mix_gains).
+    pub(crate) fn set_mix_strips(&self, strips: &[WantedStrip]) {
+        if let Some(g) = &self.mix_gains {
+            g.set_strips(strips);
+        }
+    }
+
+    /// The live inputs' gains and strips.
+    pub(crate) fn mix_gains(&self) -> Option<&TapGains> {
+        self.mix_gains.as_deref()
     }
 
     /// Number of input channels.

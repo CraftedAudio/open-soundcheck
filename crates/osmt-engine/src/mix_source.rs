@@ -9,73 +9,21 @@
 //! what does not fit is dropped and counted.
 //!
 //! The other end, a [`MixSource`], belongs to the stereo mix's thread. It
-//! takes the steps one by one and turns them into stereo frames: every slot
-//! times its left and right gain, from atomics ramped over the step or, in
-//! playback with section mixes, from a [`Schedule`] by timeline position.
-//! The arithmetic is 0.8's, sample for sample.
+//! takes the steps one by one and turns them into stereo frames with a
+//! [`SlotMixer`]: channel strips, gains and section mixes.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
-use crate::section_mix::Schedule;
+use crate::slot_mixer::{Run, SlotMixer, TapGains};
+use crate::strip_run::StripPool;
 
 /// Frames a tap copies per step (the callbacks' mixing block).
 pub(crate) const TAP_FRAMES: usize = 1024;
 /// The message ring holds the audio ring's length in steps this short, with
 /// one run each.
 const SHORT_STEP: usize = 16;
-
-// --------------------------------------------------------------- gains
-
-/// Left and right gains per tap slot (f32 bits) and the section schedule,
-/// set by the control side and read by the mix thread.
-#[derive(Debug)]
-pub(crate) struct TapGains {
-    l: Box<[AtomicU32]>,
-    r: Box<[AtomicU32]>,
-    /// The newest schedule, and how many were set.
-    schedule: Mutex<Arc<Schedule>>,
-    version: AtomicU64,
-}
-
-impl TapGains {
-    fn new(slots: usize) -> Self {
-        TapGains {
-            l: (0..slots).map(|_| AtomicU32::new(0)).collect(),
-            r: (0..slots).map(|_| AtomicU32::new(0)).collect(),
-            schedule: Mutex::default(),
-            version: AtomicU64::new(0),
-        }
-    }
-
-    /// Number of slots.
-    pub(crate) fn len(&self) -> usize {
-        self.l.len()
-    }
-
-    /// Sets a slot's gains (ignored past the last slot).
-    pub(crate) fn set(&self, slot: usize, l: f32, r: f32) {
-        if let (Some(a), Some(b)) = (self.l.get(slot), self.r.get(slot)) {
-            a.store(l.to_bits(), Ordering::Relaxed);
-            b.store(r.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    fn get(&self, slot: usize) -> (f32, f32) {
-        (
-            f32::from_bits(self.l[slot].load(Ordering::Relaxed)),
-            f32::from_bits(self.r[slot].load(Ordering::Relaxed)),
-        )
-    }
-
-    /// Sets the section-mix schedule (FR-40), replacing the last one; an
-    /// empty one goes back to the gains of [`set`](Self::set).
-    pub(crate) fn set_schedule(&self, s: Schedule) {
-        *self.schedule.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(s);
-        self.version.fetch_add(1, Ordering::Release);
-    }
-}
 
 // ----------------------------------------------------------- callbacks
 
@@ -88,14 +36,6 @@ enum TapMsg {
         /// The stereo mix was off before this step: fade in.
         restart: bool,
     },
-}
-
-/// Frames `f0..f0 + k` of a step played timeline positions `pos..pos + k`.
-#[derive(Debug, Clone, Copy, Default)]
-struct Run {
-    f0: u32,
-    k: u32,
-    pos: u64,
 }
 
 /// A callback's part of the stereo mix. Real-time safe: copies and ring
@@ -118,11 +58,12 @@ pub(crate) struct MixTap {
     restart: bool,
 }
 
-/// A tap of `slots` sources whose rings hold `frames` frames, and the mix
-/// thread's end of it. The tap copies only while `enabled`, and adds the
+/// A tap of `slots` sources at `rate` whose rings hold `frames` frames,
+/// and the mix thread's end of it. The tap copies only while `enabled`, and adds the
 /// frames it drops to `dropped`.
 pub(crate) fn tap(
     slots: usize,
+    rate: u32,
     frames: usize,
     enabled: Arc<AtomicBool>,
     dropped: Arc<AtomicU64>,
@@ -153,19 +94,9 @@ pub(crate) fn tap(
         runs: VecDeque::new(),
         open_runs: 0,
         queued: 0,
-        raw: vec![0.0; slots * TAP_FRAMES],
+        raw: Arc::default(),
         mixed: VecDeque::new(),
-        mixer: SlotMixer {
-            slots,
-            schedule: Arc::default(),
-            version: 0,
-            gains,
-            last: vec![(0.0, 0.0); slots],
-            ramps: vec![Ramp::default(); slots],
-            smooth: false,
-            pieces: false,
-            out: vec![0.0; 2 * TAP_FRAMES],
-        },
+        mixer: SlotMixer::new(gains, rate),
     };
     (tap, source)
 }
@@ -266,7 +197,8 @@ pub(crate) struct MixSource {
     open_runs: usize,
     /// Frames in `steps`.
     queued: usize,
-    raw: Vec<f32>,
+    /// The batch being mixed, shared with the strip workers.
+    raw: Arc<Vec<f32>>,
     /// Stereo frames mixed and not taken yet.
     mixed: VecDeque<f32>,
     mixer: SlotMixer,
@@ -300,182 +232,93 @@ impl MixSource {
         self.msgs.is_abandoned() && self.available() == 0
     }
 
+    /// Takes the newest strip settings; returns how many frames late the
+    /// strips are. Call before [`take`](Self::take).
+    pub(crate) fn prepare(&mut self) -> usize {
+        self.mixer.prepare()
+    }
+
+    /// How many frames late the whole mix is: the latest strip of every
+    /// source.
+    pub(crate) fn set_latency(&mut self, frames: usize) {
+        self.mixer.set_latency(frames);
+    }
+
     /// Takes the next `n` frames (fewer if fewer are available), giving
     /// each stereo sample in order to `put`.
-    pub(crate) fn take(&mut self, n: usize, put: impl FnMut(f32)) {
-        while self.mixed.len() < 2 * n && self.mix_step() {}
+    pub(crate) fn take(&mut self, n: usize, pool: &mut StripPool, put: impl FnMut(f32)) {
+        while self.mixed.len() < 2 * n && self.mix_batch(n - self.mixed.len() / 2, pool) {}
         let k = self.mixed.len().min(2 * n);
         self.mixed.drain(..k).for_each(put);
     }
 
-    /// Mixes the next whole step; false if there is none.
-    fn mix_step(&mut self) -> bool {
-        let Some(step) = self.steps.pop_front() else {
+    /// Drops the next `n` frames, without running the strips on whole
+    /// steps of them (the mix thread is behind).
+    pub(crate) fn skip(&mut self, n: usize, pool: &mut StripPool) {
+        let k = self.mixed.len().min(2 * n);
+        self.mixed.drain(..k);
+        let mut left = n - k / 2;
+        while let Some(step) = self.steps.front().copied().filter(|s| s.frames <= left) {
+            self.steps.pop_front();
+            self.runs.drain(..step.runs);
+            self.queued -= step.frames;
+            left -= step.frames;
+            if let Ok(c) = self.audio.read_chunk(step.frames * self.mixer.slots()) {
+                c.commit_all();
+            }
+            if let Some(next) = self.steps.front_mut().filter(|_| step.restart) {
+                next.restart = true;
+            }
+        }
+        if left > 0 {
+            self.take(left, pool, |_| {});
+        }
+    }
+
+    /// Mixes the next whole steps, `want` frames or more; false if there
+    /// are none. They go through the strips as one batch, which ends where
+    /// the stereo mix was off.
+    fn mix_batch(&mut self, want: usize, pool: &mut StripPool) -> bool {
+        let Some(first) = self.steps.front() else {
             return false;
         };
-        self.queued -= step.frames;
-        let len = step.frames * self.mixer.slots;
-        if let Ok(c) = self.audio.read_chunk(len) {
-            let (a, b) = c.as_slices();
-            self.raw[..a.len()].copy_from_slice(a);
-            self.raw[a.len()..len].copy_from_slice(b);
-            c.commit_all();
-        } else {
-            // Cannot happen: the audio is pushed before its step.
-            self.raw[..len].fill(0.0);
+        if first.restart {
+            self.mixer.restart();
         }
-        self.mixer.begin(step.frames, step.restart);
-        if self.mixer.scheduled() {
-            for r in self.runs.iter().take(step.runs) {
-                self.mixer.run(*r, &self.raw[..len]);
+        let (mut steps, mut frames) = (0, 0);
+        for s in &self.steps {
+            if steps > 0 && (frames >= want || s.restart) {
+                break;
             }
-        } else {
-            self.mixer.add(0, step.frames, &self.raw[..len]);
+            steps += 1;
+            frames += s.frames;
         }
-        self.runs.drain(..step.runs);
-        self.mixed.extend(&self.mixer.out[..2 * step.frames]);
-        true
-    }
-}
-
-/// A slot's gains over part of a step: `l + dl × x` at its frame `x`.
-#[derive(Debug, Clone, Copy, Default)]
-struct Ramp {
-    l: f32,
-    dl: f32,
-    r: f32,
-    dr: f32,
-    live: bool,
-}
-
-/// Raw slots × gains → stereo, a step at a time.
-struct SlotMixer {
-    slots: usize,
-    gains: Arc<TapGains>,
-    schedule: Arc<Schedule>,
-    version: u64,
-    last: Vec<(f32, f32)>,
-    ramps: Vec<Ramp>,
-    /// The next piece ramps from the last gains (a new schedule while
-    /// playing, or fading in after a pause).
-    smooth: bool,
-    /// The schedule was used in this step.
-    pieces: bool,
-    /// Stereo frames of the current step.
-    out: Vec<f32>,
-}
-
-impl SlotMixer {
-    fn scheduled(&self) -> bool {
-        self.schedule.is_active()
-    }
-
-    /// Takes the newest schedule; true if it changed.
-    fn update(&mut self) -> bool {
-        let v = self.gains.version.load(Ordering::Acquire);
-        if v == self.version {
-            return false;
+        let len = frames * self.mixer.slots();
+        // The workers have given it up; if not, take another buffer.
+        if Arc::get_mut(&mut self.raw).is_none() {
+            self.raw = Arc::default();
         }
-        self.version = v;
-        let s = self.gains.schedule.lock();
-        self.schedule = s.unwrap_or_else(PoisonError::into_inner).clone();
-        true
-    }
-
-    /// Starts a step of `n` frames. Without a schedule the gains ramp from
-    /// the last step's over these frames; after a pause they fade in from
-    /// silence.
-    fn begin(&mut self, n: usize, restart: bool) {
-        if restart {
-            self.last.fill((0.0, 0.0));
-            self.smooth = true;
-        }
-        self.out[..2 * n].fill(0.0);
-        let sounded = std::mem::replace(&mut self.pieces, false);
-        // A new schedule while playing is ramped to; one set while nothing
-        // played starts exactly.
-        if self.update() && sounded {
-            self.smooth = true;
-        }
-        if self.scheduled() {
-            // Gains are set per piece by `run`.
-            return;
-        }
-        let k = n as f32;
-        for (slot, (ramp, last)) in self.ramps.iter_mut().zip(&mut self.last).enumerate() {
-            let (l, r) = self.gains.get(slot);
-            let (dl, dr) = ((l - last.0) / k, (r - last.1) / k);
-            *ramp = Ramp {
-                l: last.0 + dl,
-                dl,
-                r: last.1 + dr,
-                dr,
-                live: l != 0.0 || r != 0.0 || last.0 != 0.0 || last.1 != 0.0,
-            };
-            *last = (l, r);
-        }
-    }
-
-    /// Mixes a run with the schedule's gains, switching at each section's
-    /// exact position.
-    fn run(&mut self, run: Run, raw: &[f32]) {
-        let (mut f0, mut left, mut pos) = (run.f0 as usize, run.k as usize, run.pos);
-        while left > 0 {
-            let piece = usize::try_from(self.schedule.piece(pos)).unwrap_or(usize::MAX);
-            let k = left.min(piece);
-            self.set_piece(k, pos);
-            self.add(f0, k, raw);
-            f0 += k;
-            left -= k;
-            pos += k as u64;
-        }
-    }
-
-    /// Sets the gains of `k` frames from timeline position `pos`.
-    fn set_piece(&mut self, k: usize, pos: u64) {
-        let end = (k - 1) as f32;
-        for (slot, (ramp, last)) in self.ramps.iter_mut().zip(&mut self.last).enumerate() {
-            let (l, r, dl, dr) = self.schedule.at(slot, pos);
-            let (l1, r1) = (l + dl * end, r + dr * end);
-            let (l, dl, r, dr) = if self.smooth {
-                // From the last gains to where the schedule is at the end.
-                let kf = k as f32;
-                let (sl, sr) = ((l1 - last.0) / kf, (r1 - last.1) / kf);
-                (last.0 + sl, sl, last.1 + sr, sr)
-            } else {
-                (l, dl, r, dr)
-            };
-            *ramp = Ramp {
-                l,
-                dl,
-                r,
-                dr,
-                live: l != 0.0 || r != 0.0 || l1 != 0.0 || r1 != 0.0,
-            };
-            *last = (l1, r1);
-        }
-        self.smooth = false;
-        self.pieces = true;
-    }
-
-    /// Adds frames `f0..f0 + k` of every live slot, in slot order.
-    fn add(&mut self, f0: usize, k: usize, raw: &[f32]) {
-        let raw = &raw[f0 * self.slots..(f0 + k) * self.slots];
-        let out = &mut self.out[2 * f0..2 * (f0 + k)];
-        for (slot, g) in self.ramps.iter().enumerate().filter(|(_, g)| g.live) {
-            let samples = raw.iter().skip(slot).step_by(self.slots);
-            for (x, (o, &s)) in out
-                .as_chunks_mut::<2>()
-                .0
-                .iter_mut()
-                .zip(samples)
-                .enumerate()
-            {
-                let x = x as f32;
-                o[0] += s * (g.l + g.dl * x);
-                o[1] += s * (g.r + g.dr * x);
+        if let Some(raw) = Arc::get_mut(&mut self.raw) {
+            raw.clear();
+            // Always there: the audio is pushed before its step.
+            if let Ok(c) = self.audio.read_chunk(len) {
+                let (a, b) = c.as_slices();
+                raw.extend_from_slice(a);
+                raw.extend_from_slice(b);
+                c.commit_all();
             }
+            raw.resize(len, 0.0);
         }
+        self.mixer.run_strips(&self.raw, frames, pool);
+        let mut base = 0;
+        for step in self.steps.drain(..steps) {
+            let runs = self.runs.drain(..step.runs);
+            self.mixed
+                .extend(self.mixer.step(&self.raw, base, step.frames, runs));
+            base += step.frames;
+        }
+        self.queued -= frames;
+        true
     }
 }
 
@@ -485,7 +328,9 @@ impl MixSource {
     pub(crate) fn drain_for_test(&mut self) -> Vec<f32> {
         let n = self.available();
         let mut v = Vec::with_capacity(2 * n);
-        self.take(n, |s| v.push(s));
+        let late = self.prepare();
+        self.set_latency(late);
+        self.take(n, &mut StripPool::new(1), |s| v.push(s));
         v
     }
 }
@@ -493,12 +338,12 @@ impl MixSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::section_mix::SlotGains;
+    use crate::section_mix::{Schedule, SlotGains};
 
     fn pair(slots: usize, frames: usize) -> (MixTap, MixSource, Arc<AtomicBool>, Arc<AtomicU64>) {
         let on = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicU64::new(0));
-        let (t, s) = tap(slots, frames, on.clone(), dropped.clone());
+        let (t, s) = tap(slots, 48_000, frames, on.clone(), dropped.clone());
         (t, s, on, dropped)
     }
 
@@ -527,7 +372,7 @@ mod tests {
         // it is taken in.
         let mut got = Vec::new();
         for n in [1, 4, 5] {
-            src.take(n, |s| got.push(s));
+            src.take(n, &mut StripPool::new(1), |s| got.push(s));
         }
         assert_eq!(
             got,
@@ -567,6 +412,32 @@ mod tests {
             tap.end();
             assert!(src.drain_for_test().iter().all(|&v| v == 1.0));
         }
+    }
+
+    #[test]
+    fn skipping_drops_exactly_that_many_frames() {
+        let (mut tap, mut src, on, _) = pair(1, 4096);
+        tap.gains().set(0, 1.0, 1.0);
+        on.store(true, Ordering::Relaxed);
+        for k in 0..10 {
+            assert!(tap.begin(100));
+            for (f, s) in tap.samples().iter_mut().enumerate() {
+                *s = (k * 100 + f) as f32;
+            }
+            tap.end();
+        }
+        let pool = &mut StripPool::new(1);
+        src.available();
+        let mut got = Vec::new();
+        src.take(130, pool, |s| got.push(s));
+        src.skip(20, pool);
+        src.skip(425, pool);
+        assert_eq!(src.available(), 1000 - 130 - 20 - 425);
+        src.take(1000, pool, |s| got.push(s));
+        // Past the fade in, frame f is the number f.
+        let left: Vec<f32> = got.chunks(2).skip(100).map(|f| f[0]).collect();
+        let want: Vec<f32> = (100..130).chain(575..1000).map(|f| f as f32).collect();
+        assert_eq!(left, want);
     }
 
     /// 0.8's tap, which did this arithmetic in the callback: the reference.

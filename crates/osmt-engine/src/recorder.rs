@@ -47,6 +47,7 @@ use crate::playout::{
     DEFAULT_HEAD_SECONDS,
 };
 use crate::preroll::{pre_roll_plan, PreRollBuf, PreRollInfo};
+use crate::slot_mixer::WantedStrip;
 use crate::stereo::MixBus;
 
 /// Default capture ring length in seconds (NFR-03 requires at least 2 s).
@@ -849,6 +850,58 @@ impl Recorder {
         self.playout
             .as_ref()
             .is_some_and(|p| p.set_mix_gain(track_id, l, r))
+    }
+
+    /// Sets the whole stereo mix (FR-39, FR-48) as in `show`: each track's
+    /// gains with the mix of `section` (`None`: the base mix) and the lane
+    /// mutes and solos, and its channel strip. Record tracks play their
+    /// input, unless `live_inputs` is off (a recording is played instead).
+    /// Cheap when nothing changed.
+    pub fn set_mix(
+        &self,
+        show: &osmt_core::ShowConfig,
+        section: Option<&osmt_core::MixSnapshot>,
+        live_inputs: bool,
+    ) {
+        let channels = self.input.channels();
+        let mut sums = vec![(0.0f32, 0.0f32); usize::from(channels)];
+        let mut strips = Vec::new();
+        let gains = osmt_core::listen_gains_in(show, section);
+        for (t, (id, l, r)) in show.tracks().iter().zip(gains) {
+            if t.is_play() {
+                self.set_mix_play_gain(id, l, r);
+                continue;
+            }
+            if !live_inputs || !t.is_available(u32::from(channels)) {
+                continue;
+            }
+            let Some(slot) = (t.channel as usize).checked_sub(1) else {
+                continue;
+            };
+            if let Some(strip) = t.mix.running_strip() {
+                strips.push(WantedStrip {
+                    track_id: id,
+                    slot,
+                    gains: Some((l, r)),
+                    strip,
+                });
+            } else if let Some(g) = sums.get_mut(slot) {
+                // Tracks on one input without strips share its gain.
+                g.0 += l;
+                g.1 += r;
+            }
+        }
+        self.input.set_mix_strips(&strips);
+        self.input.set_mix_gains(&sums);
+        if let Some(p) = &self.playout {
+            p.set_strips(show);
+        }
+    }
+
+    /// The meters of a track's running channel strip.
+    pub fn strip_meters(&self, track_id: u32) -> Option<Arc<crate::strip_run::StripMeters>> {
+        let play = self.playout.as_ref().and_then(|p| p.strip_meters(track_id));
+        play.or_else(|| self.input.mix_gains()?.strip_meters(track_id))
     }
 
     /// Whether a play-track output stream is open on the device.

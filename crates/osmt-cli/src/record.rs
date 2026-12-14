@@ -394,7 +394,7 @@ pub(crate) fn record_into(
                 own,
             )?;
             s.set_master_db(master_db);
-            crate::stereo::recorder_gains(&rec, &session.show, None);
+            rec.set_mix(&session.show, None, true);
             Some(s)
         }
         _ => None,
@@ -656,7 +656,7 @@ pub(crate) fn record_into(
                     if let (Some(mix), true, true) =
                         (&m.mix, mix_show.section_mixes, stereo.is_some())
                     {
-                        crate::stereo::recorder_gains(&rec, &mix_show, Some(mix));
+                        rec.set_mix(&mix_show, Some(mix), true);
                         eprintln!("Stereo mix: section \"{}\".", m.name);
                     }
                 }

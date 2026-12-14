@@ -11,8 +11,13 @@
 //!   [`Schedule`] the playback callback reads (switch at each marker's
 //!   exact sample, 10 ms ramp), the play lanes from [`PlaySources`] (the
 //!   play offset and the lane limiter as in playback), and the master level
-//!   and safety limiter from [`SafetyLimiter`]. Lane mute and solo are
+//!   and safety limiter from [`SafetyLimiter`]; the sum and the channel
+//!   strips (FR-48) from the stereo mix's [`SlotMixer`]. Lane mute and solo are
 //!   listening switches and are ignored.
+//! - **Strips on time.** A strip with latency reads that far ahead, so a
+//!   file starts and ends on its exact samples. A file that does not follow
+//!   on from the one before starts its strips [`STRIP_LEAD_SECONDS`]
+//!   earlier, so compressors and gates are where they would be.
 //! - **The click** (decision 2026-12-09): with Include the click, the
 //!   click's play track plays its printed file (FR-33) in each take that
 //!   has one; elsewhere, and without the option, it plays its segments.
@@ -26,6 +31,7 @@
 //!   overwritten, no source is changed, nothing is written outside
 //!   `Exports/`. Cancel removes only the unfinished `.part` files.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -52,10 +58,14 @@ use crate::media::rename_new;
 use crate::mp3::Mp3Writer;
 use crate::playout::PlaySources;
 use crate::section_mix::{Schedule, SlotGains, RAMP_SECONDS};
+use crate::slot_mixer::{Run, SlotMixer, TapGains, WantedStrip};
 use crate::stereo::SafetyLimiter;
+use crate::strip_run::{strip_threads, StripPool};
 
 /// Frames rendered per step.
 const BLOCK: usize = 8192;
+/// How long before a file's start its channel strips start.
+const STRIP_LEAD_SECONDS: u64 = 5;
 /// Free space kept on the disk after a bounce.
 const DISK_MARGIN: u64 = 512 * 1024 * 1024;
 /// Shortest time between progress events.
@@ -150,8 +160,16 @@ pub(crate) struct MixRenderer {
     /// The click's printed files (slot, files), with Include the click.
     click: Option<(usize, Vec<TimelineFile>)>,
     shift: i64,
-    schedule: Box<Schedule>,
-    buf: Vec<f32>,
+    mixer: SlotMixer,
+    pool: StripPool,
+    /// How many frames late the strips are.
+    late: u64,
+    /// Where the next render goes on from, and how far it has read.
+    next: Option<u64>,
+    read: u64,
+    /// Stereo frames mixed from `next` on.
+    ready: VecDeque<f32>,
+    buf: Arc<Vec<f32>>,
     tmp: Vec<f32>,
     problems: Vec<String>,
 }
@@ -165,6 +183,7 @@ impl MixRenderer {
         session: &Session,
         media_root: Option<&Path>,
         include_click: bool,
+        strips: bool,
     ) -> Self {
         let show = &session.show;
         let rate = show.sample_rate;
@@ -263,6 +282,25 @@ impl MixRenderer {
             .collect();
         let ramp = (RAMP_SECONDS * f64::from(rate)).round() as u64;
         let schedule = Schedule::build(&to_slots(&gains.base), &sections, slots, ramp);
+        let gains = TapGains::new(slots);
+        gains.set_schedule(*schedule);
+        let wanted: Vec<WantedStrip> = tracks
+            .iter()
+            .enumerate()
+            .filter(|_| strips)
+            .filter_map(|(slot, t)| {
+                Some(WantedStrip {
+                    track_id: t.id,
+                    slot,
+                    gains: None,
+                    strip: t.mix.running_strip()?,
+                })
+            })
+            .collect();
+        gains.set_strips(&wanted);
+        let mut mixer = SlotMixer::new(Arc::new(gains), rate);
+        let late = mixer.prepare();
+        mixer.set_latency(late);
 
         MixRenderer {
             rate,
@@ -271,8 +309,13 @@ impl MixRenderer {
             play,
             click,
             shift,
-            schedule,
-            buf: vec![0.0; BLOCK * slots],
+            mixer,
+            pool: StripPool::new(strip_threads()),
+            late: late as u64,
+            next: None,
+            read: 0,
+            ready: VecDeque::new(),
+            buf: Arc::default(),
             tmp: vec![0.0; BLOCK],
             problems,
         }
@@ -296,56 +339,77 @@ impl MixRenderer {
     /// Renders timeline frames `pos..pos + n` (n ≤ [`BLOCK`]) of the stereo
     /// mix, before the master level, into `out` (2n interleaved).
     pub(crate) fn render(&mut self, pos: u64, n: usize, out: &mut [f32]) {
-        let slots = self.slots;
         let n = n.min(BLOCK);
-        self.buf[..n * slots].fill(0.0);
+        if self.next != Some(pos) {
+            self.mixer.reset();
+            self.ready.clear();
+            let lead = if self.mixer.has_strips() {
+                STRIP_LEAD_SECONDS * u64::from(self.rate)
+            } else {
+                0
+            };
+            self.read = pos.saturating_sub(lead);
+            // What comes out before `pos` only settles the strips.
+            let mut skip = pos - self.read + self.late;
+            while skip > 0 {
+                let k = skip.min(BLOCK as u64);
+                self.mix_next(k as usize);
+                self.ready.clear();
+                skip -= k;
+            }
+        }
+        while self.ready.len() < 2 * n {
+            self.mix_next(n - self.ready.len() / 2);
+        }
+        for (o, v) in out.iter_mut().zip(self.ready.drain(..2 * n)) {
+            *o = v;
+        }
+        self.next = Some(pos + n as u64);
+    }
+
+    /// Reads and mixes the next `n` (≤ [`BLOCK`]) frames.
+    fn mix_next(&mut self, n: usize) {
+        let pos = self.read;
+        self.read_tracks(pos, n);
+        self.mixer.run_strips(&self.buf, n, &mut self.pool);
+        let run = Run {
+            f0: 0,
+            k: n as u32,
+            pos,
+        };
+        let mixed = self.mixer.step(&self.buf, 0, n, std::iter::once(run));
+        self.ready.extend(mixed);
+        self.read += n as u64;
+    }
+
+    /// Reads every track's timeline frames `pos..pos + n` into `buf`.
+    fn read_tracks(&mut self, pos: u64, n: usize) {
+        let slots = self.slots;
+        // The strip workers have given it up; if not, take another buffer.
+        if Arc::get_mut(&mut self.buf).is_none() {
+            self.buf = Arc::default();
+        }
+        let Some(buf) = Arc::get_mut(&mut self.buf) else {
+            return;
+        };
+        buf.clear();
+        buf.resize(n * slots, 0.0);
         let mut problems = Vec::new();
         for (slot, list) in &mut self.files {
             for f in list.iter_mut() {
                 f.close_before(pos, 0);
-                problems.push(f.read(pos, n, &mut self.buf, slots, *slot, 0, &mut self.tmp));
+                problems.push(f.read(pos, n, buf, slots, *slot, 0, &mut self.tmp));
             }
         }
-        self.play.render(pos, n, &mut self.buf, slots);
+        self.play.render(pos, n, buf, slots);
         if let Some((slot, list)) = &mut self.click {
             for f in list.iter_mut() {
                 f.close_before(pos, self.shift);
-                problems.push(f.read(
-                    pos,
-                    n,
-                    &mut self.buf,
-                    slots,
-                    *slot,
-                    self.shift,
-                    &mut self.tmp,
-                ));
+                problems.push(f.read(pos, n, buf, slots, *slot, self.shift, &mut self.tmp));
             }
         }
         for p in problems {
             self.note(p);
-        }
-
-        // The stereo mix: per piece of constant ramp, like the playback
-        // callback's tap.
-        let out = &mut out[..2 * n];
-        out.fill(0.0);
-        let mut f0 = 0usize;
-        while f0 < n {
-            let at = pos + f0 as u64;
-            let k = (self.schedule.piece(at) as usize).min(n - f0);
-            for slot in 0..slots {
-                let (l, r, dl, dr) = self.schedule.at(slot, at);
-                if l == 0.0 && r == 0.0 && dl == 0.0 && dr == 0.0 {
-                    continue;
-                }
-                for i in 0..k {
-                    let s = self.buf[(f0 + i) * slots + slot];
-                    let x = i as f32;
-                    out[2 * (f0 + i)] += s * (l + dl * x);
-                    out[2 * (f0 + i) + 1] += s * (r + dr * x);
-                }
-            }
-            f0 += k;
         }
     }
 
@@ -526,7 +590,13 @@ pub fn bounce(
     let dir = folder
         .create_export_dir(Some(&bounce_folder_name_now()))?
         .dir;
-    let mut renderer = MixRenderer::open(folder, session, media_root, settings.include_click);
+    let mut renderer = MixRenderer::open(
+        folder,
+        session,
+        media_root,
+        settings.include_click,
+        settings.strips,
+    );
     // Work units: the render pass, plus one output pass when normalizing.
     let passes = if settings.normalize.is_some() { 2 } else { 1 };
     let total = (frames * passes).max(1) as f64;

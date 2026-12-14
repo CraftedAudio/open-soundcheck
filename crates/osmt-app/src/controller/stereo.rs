@@ -350,37 +350,23 @@ impl Controller {
     }
 
     /// Sends each track's stereo-mix gains to whatever feeds the bus: the
-    /// player's routes in playback, else the live inputs (summed per input
-    /// channel over the available record tracks) and the play tracks'
-    /// lanes.
+    /// player's routes in playback, else the live inputs and the play
+    /// tracks' lanes; and each track's channel strip (FR-48).
     pub(super) fn stereo_sync_gains(&mut self) {
         if !self.stereo.on {
             return;
         }
         // In playback the sections switch at their exact samples (FR-40).
         self.section_sync_player();
-        let gains = listen_gains_in(&self.show, self.mix_in_effect());
+        let section = self.mix_in_effect();
         if let Some(p) = &self.player {
-            for &(id, l, r) in &gains {
+            for (id, l, r) in listen_gains_in(&self.show, section) {
                 let _ = p.set_mix_gain(id, l, r);
             }
+            p.set_strips(&self.show);
         }
-        let Some(rec) = &self.recorder else { return };
-        let n = rec.input().channels();
-        let mut inputs = vec![(0.0f32, 0.0f32); usize::from(n)];
-        for (t, &(id, l, r)) in self.show.tracks().iter().zip(&gains) {
-            if t.is_play() {
-                rec.set_mix_play_gain(id, l, r);
-            } else if self.player.is_none() && t.is_available(u32::from(n)) {
-                let i = usize::try_from(t.channel)
-                    .ok()
-                    .and_then(|c| c.checked_sub(1));
-                if let Some(g) = i.and_then(|i| inputs.get_mut(i)) {
-                    g.0 += l;
-                    g.1 += r;
-                }
-            }
+        if let Some(rec) = &self.recorder {
+            rec.set_mix(&self.show, section, self.player.is_none());
         }
-        rec.set_mix_input_gains(&inputs);
     }
 }

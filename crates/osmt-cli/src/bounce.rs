@@ -27,6 +27,7 @@ pub struct BounceArgs {
     pub lufs: Option<f64>,
     pub no_normalize: bool,
     pub click: bool,
+    pub no_strips: bool,
 }
 
 /// `--format mp3|flac|wav`.
@@ -99,6 +100,7 @@ pub fn run(args: BounceArgs) -> Result<()> {
         normalize: (!args.no_normalize)
             .then(|| clean_target_lufs(args.lufs.unwrap_or(DEFAULT_TARGET_LUFS))),
         include_click: args.click,
+        strips: !args.no_strips,
     };
     let cancel = AtomicBool::new(false);
     let mut shown = -1i64;

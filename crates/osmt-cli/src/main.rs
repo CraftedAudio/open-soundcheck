@@ -272,6 +272,9 @@ enum Command {
         /// printed.
         #[arg(long)]
         click: bool,
+        /// Leave out the tracks' channel strips.
+        #[arg(long)]
+        no_strips: bool,
     },
     /// Check the show before it starts (FR-45): the device at the show's
     /// rate, armed tracks, signal on every armed track, both drives' time
@@ -557,6 +560,7 @@ fn main() -> Result<()> {
             lufs,
             no_normalize,
             click,
+            no_strips,
         } => bounce::run(bounce::BounceArgs {
             folder,
             songs,
@@ -567,6 +571,7 @@ fn main() -> Result<()> {
             lufs,
             no_normalize,
             click,
+            no_strips,
         }),
         Command::Report { folder } => report::run(&folder),
         Command::Preflight {

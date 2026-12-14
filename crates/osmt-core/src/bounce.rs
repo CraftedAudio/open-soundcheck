@@ -131,6 +131,8 @@ pub struct BounceSettings {
     /// Include the click: the click's play track plays its printed file
     /// where it has one (decision 2026-12-09).
     pub include_click: bool,
+    /// Each track's channel strip as in the stereo mix (FR-48).
+    pub strips: bool,
 }
 
 impl Default for BounceSettings {
@@ -141,6 +143,7 @@ impl Default for BounceSettings {
             mp3_kbps: DEFAULT_MP3_KBPS,
             normalize: Some(DEFAULT_TARGET_LUFS),
             include_click: false,
+            strips: true,
         }
     }
 }

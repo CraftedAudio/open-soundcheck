@@ -63,9 +63,11 @@ use crate::device::Device;
 use crate::error::{EngineError, Result};
 use crate::input::StreamStats;
 use crate::meters::Meters;
-use crate::mix_source::{MixTap, TapGains};
+use crate::mix_source::MixTap;
 use crate::output::{open_output, OutputConfig, OutputStream, Render};
+use crate::slot_mixer::{TapGains, WantedStrip};
 use crate::stereo::{MixBus, PairOut};
+use crate::strip_run::StripMeters;
 
 /// Frames read per step.
 const CHUNK: usize = 4096;
@@ -1847,6 +1849,30 @@ impl Playout {
             }
         }
         found
+    }
+
+    /// Sets the play tracks' channel strips (FR-48) as in `show`.
+    pub(crate) fn set_strips(&self, show: &osmt_core::ShowConfig) {
+        let Some(g) = &self.mix_gains else { return };
+        let strips: Vec<WantedStrip> = self
+            .lanes
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, l)| {
+                Some(WantedStrip {
+                    track_id: l.track_id,
+                    slot,
+                    gains: None,
+                    strip: show.track(l.track_id)?.mix.running_strip()?,
+                })
+            })
+            .collect();
+        g.set_strips(&strips);
+    }
+
+    /// A play track's running strip's meters.
+    pub(crate) fn strip_meters(&self, track_id: u32) -> Option<Arc<StripMeters>> {
+        self.mix_gains.as_ref()?.strip_meters(track_id)
     }
 
     pub(crate) fn meters(&self) -> &Arc<Meters> {

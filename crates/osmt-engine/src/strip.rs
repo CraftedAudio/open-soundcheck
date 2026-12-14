@@ -12,12 +12,17 @@ use osmt_core::strip::{
 };
 use osmt_core::{Strip, StripKind};
 
+use crate::strip_run::StripReading;
+
 /// The Light strip's thresholds are relative to 0 dBu, which is −18 dBFS.
 const DBU_IN_DBFS: f64 = -18.0;
 
 /// One track's running strip. It processes whatever the strip's `on` says:
 /// a strip that is off is not run at all.
-pub struct StripProcessor(Dsp);
+pub struct StripProcessor {
+    dsp: Dsp,
+    reading: StripReading,
+}
 
 enum Dsp {
     Light {
@@ -28,6 +33,7 @@ enum Dsp {
         channel: Box<session::Channel>,
         /// The output one sample ago: see [`StripProcessor::process`].
         held: f32,
+        meters: Box<session::ChannelMeters>,
     },
 }
 
@@ -48,16 +54,20 @@ impl StripProcessor {
             StripKind::SChannel => Dsp::SChannel {
                 channel: Box::new(session::Channel::new(rate)),
                 held: 0.0,
+                meters: Box::default(),
             },
         };
-        let mut p = StripProcessor(dsp);
+        let mut p = StripProcessor {
+            dsp,
+            reading: StripReading::default(),
+        };
         p.set(strip);
         p
     }
 
     /// The running strip's type.
     pub fn kind(&self) -> StripKind {
-        match self.0 {
+        match self.dsp {
             Dsp::Light { .. } => StripKind::Light,
             Dsp::SChannel { .. } => StripKind::SChannel,
         }
@@ -66,7 +76,7 @@ impl StripProcessor {
     /// Takes over new settings without a break in the sound. Returns false
     /// and changes nothing if `strip` is of the other type.
     pub fn set(&mut self, strip: &Strip) -> bool {
-        match (&mut self.0, strip) {
+        match (&mut self.dsp, strip) {
             (Dsp::Light { strip, out_gain }, Strip::Light(s)) => {
                 let (eq, dynamics, routing) = light_settings(s);
                 strip.set_eq(&eq);
@@ -86,7 +96,7 @@ impl StripProcessor {
     /// How many samples late the output is: 0 for Light, constant for
     /// S-Channel whatever its settings.
     pub fn latency(&self) -> usize {
-        match &self.0 {
+        match &self.dsp {
             Dsp::Light { .. } => 0,
             Dsp::SChannel { channel, .. } => channel.latency(),
         }
@@ -94,23 +104,51 @@ impl StripProcessor {
 
     /// Forgets the sound so far (a jump in playback).
     pub fn reset(&mut self) {
-        match &mut self.0 {
+        match &mut self.dsp {
             Dsp::Light { strip, .. } => strip.reset(),
-            Dsp::SChannel { channel, held } => {
+            Dsp::SChannel { channel, held, .. } => {
                 channel.reset();
                 *held = 0.0;
             }
         }
     }
 
+    /// The most gain reduction and the highest peaks since the last call.
+    pub fn take_reading(&mut self) -> StripReading {
+        if let Dsp::SChannel { meters, .. } = &mut self.dsp {
+            let m = std::mem::take(&mut **meters);
+            return StripReading {
+                gate_db: m.gate[0],
+                de_ess_db: [m.ds[0][0], m.ds[1][0]],
+                comp_db: m.comp[0],
+                limiter_db: m.limiter,
+                input: m.input[0],
+                output: m.output[0],
+            };
+        }
+        std::mem::take(&mut self.reading)
+    }
+
     /// Processes one sample.
     #[inline]
     pub fn process(&mut self, x: f32) -> f32 {
-        match &mut self.0 {
-            Dsp::Light { strip, out_gain } => strip.process([x, 0.0], 1).out[0] * *out_gain,
-            Dsp::SChannel { channel, held } => {
-                let mut meters = session::ChannelMeters::default();
-                let y = channel.process([x, x], [0.0; 2], &mut meters)[0];
+        match &mut self.dsp {
+            Dsp::Light { strip, out_gain } => {
+                let f = strip.process([x, 0.0], 1);
+                let y = f.out[0] * *out_gain;
+                let r = &mut self.reading;
+                r.comp_db = r.comp_db.max(f.comp_gr);
+                r.gate_db = r.gate_db.max(f.exp_gr);
+                r.input = r.input.max(x.abs());
+                r.output = r.output.max(y.abs());
+                y
+            }
+            Dsp::SChannel {
+                channel,
+                held,
+                meters,
+            } => {
+                let y = channel.process([x, x], [0.0; 2], meters)[0];
                 // With its limiter off, `breakers_dsp` v0.2.0 is one sample
                 // earlier than the latency it reports (its stand-in delay is
                 // one short). Hold that sample here, so a track stays
@@ -492,6 +530,37 @@ mod tests {
         let before = gain_at(&order([Pre, Gate, Ds, Eq, Comp]), 2000.0, 0.2);
         let after = gain_at(&order([Pre, Gate, Ds, Comp, Eq]), 2000.0, 0.2);
         assert!(after > before + 6.0, "{before} {after}");
+    }
+
+    #[test]
+    fn readings_show_the_reduction_of_each_part() {
+        let mut p = StripProcessor::new(
+            &light(|s| {
+                s.comp.ratio = STRIP_RATIO_INF;
+                s.comp.threshold_db = -30.0;
+            }),
+            RATE,
+        );
+        for &x in &signal() {
+            p.process(x);
+        }
+        let r = p.take_reading();
+        assert!(r.comp_db > 10.0 && r.gate_db == 0.0 && r.limiter_db == 0.0);
+        assert!((r.input - peak(&signal())).abs() < 1e-6 && r.output > 0.0);
+        assert_eq!(p.take_reading(), StripReading::default());
+        let mut p = StripProcessor::new(
+            &s_channel(|s| {
+                s.limit_on = true;
+                s.limit_db = -20.0;
+            }),
+            RATE,
+        );
+        for &x in &signal() {
+            p.process(x);
+        }
+        let r = p.take_reading();
+        assert!(r.limiter_db > 6.0 && r.comp_db == 0.0, "{r:?}");
+        assert!(r.output > 0.0 && r.output <= 0.11, "{r:?}");
     }
 
     #[test]

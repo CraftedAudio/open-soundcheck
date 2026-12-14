@@ -12,9 +12,10 @@
 //!   device's output pair when the stereo mix plays there.
 //! - **The engine** ([`StereoOut`]) runs on its own thread: it applies the
 //!   gains to each tap's slots ([`MixSource`]), adds the taps frame by
-//!   frame, applies the master level and a safety limiter, and resamples (`rubato`) to the stereo device's rate, adjusting the
+//!   frame (aligned when a channel strip is late), applies the master level and a safety limiter, and resamples (`rubato`) to the stereo device's rate, adjusting the
 //!   ratio so the device's ring stays at a short, steady fill whatever the
-//!   two clocks do. The device's callback only copies from that ring.
+//!   two clocks do. When it falls behind for good it drops frames and
+//!   counts them, rather than play ever later (NFR-15). The device's callback only copies from that ring.
 //! - **The main-device pair.** When the stereo mix plays on two of the
 //!   main device's own outputs, the main output callbacks write it there
 //!   ([`PairOut`]); no clock correction is needed.
@@ -39,6 +40,7 @@ use crate::error::{EngineError, Result};
 use crate::meters::Meters;
 use crate::mix_source::{self, MixSource, MixTap, TAP_FRAMES};
 use crate::output::{open_output, output_format, OutputConfig, OutputStream, Render};
+use crate::strip_run::{strip_threads, StripPool};
 
 /// Length of each tap's ring.
 const TAP_RING_SECONDS: f64 = 0.5;
@@ -64,6 +66,10 @@ const KI: f64 = 0.04;
 const MAX_INTEGRAL: f64 = 0.002 / KI;
 /// Smoothing of the measured fill.
 const FILL_SMOOTH_SECONDS: f64 = 0.5;
+/// A backlog that does not go away within this long is a standing one.
+const BACKLOG_SECONDS: f64 = 0.25;
+/// A standing backlog longer than this is dropped.
+const MAX_BACKLOG_SECONDS: f64 = 0.05;
 /// Limiter release.
 const RELEASE_SECONDS: f64 = 0.1;
 /// A device that consumed nothing for this long has stopped.
@@ -158,6 +164,7 @@ impl MixBus {
         let frames = (f64::from(rate) * TAP_RING_SECONDS).ceil() as usize;
         let (tap, mix) = mix_source::tap(
             slots,
+            rate,
             frames,
             self.inner.enabled.clone(),
             self.inner.tap_dropped.clone(),
@@ -409,7 +416,7 @@ struct StereoShared {
     underrun_frames: AtomicU64,
     /// Frames dropped because an output ring was full (device stalled).
     overflow_frames: AtomicU64,
-    /// Frames dropped to keep two taps together.
+    /// Frames dropped to keep two taps together or to catch up.
     skew_frames: AtomicU64,
     /// Stream errors the stereo device reported.
     errors: AtomicU64,
@@ -473,6 +480,44 @@ struct StereoEngine {
     integral: f64,
     /// The output reached its target fill once (the device started).
     started: bool,
+    /// Runs the channel strips (FR-48).
+    pool: StripPool,
+    /// Frames waiting in the taps, and in the output beyond its target.
+    behind: Standing,
+    ahead: Standing,
+    /// Output frames still to drop.
+    excess: usize,
+}
+
+/// Finds a backlog that stays: the least seen over [`BACKLOG_SECONDS`] of
+/// audio, so a large buffer arriving at once does not count.
+#[derive(Debug, Clone, Copy)]
+struct Standing {
+    least: usize,
+    frames: usize,
+}
+
+impl Standing {
+    const NEW: Standing = Standing {
+        least: usize::MAX,
+        frames: 0,
+    };
+
+    /// Notes `waiting` frames after `n` more were mixed. At the end of each
+    /// period, the standing backlog if it is over `limit`, else 0.
+    fn note(&mut self, waiting: usize, n: usize, period: usize, limit: usize) -> usize {
+        self.least = self.least.min(waiting);
+        self.frames += n;
+        if self.frames < period {
+            return 0;
+        }
+        let least = std::mem::replace(self, Self::NEW).least;
+        if least > limit {
+            least
+        } else {
+            0
+        }
+    }
 }
 
 impl StereoEngine {
@@ -524,6 +569,10 @@ impl StereoEngine {
             fill: None,
             integral: 0.0,
             started: false,
+            pool: StripPool::new(strip_threads()),
+            behind: Standing::NEW,
+            ahead: Standing::NEW,
+            excess: 0,
         })
     }
 
@@ -549,8 +598,11 @@ impl StereoEngine {
         let mut sources = lock(&self.bus.sources);
         sources.retain_mut(|s| !s.mix.finished());
         self.active.clear();
+        // The whole mix waits for its latest strip (FR-48).
+        let late = sources.iter_mut().map(|s| s.mix.prepare()).max();
         let mut n = usize::MAX;
         for s in sources.iter_mut() {
+            s.mix.set_latency(late.unwrap_or(0));
             let avail = s.mix.available();
             if avail > 0 {
                 s.idle_since = None;
@@ -565,6 +617,8 @@ impl StereoEngine {
         if n == usize::MAX || n == 0 {
             return 0;
         }
+        // What the slowest tap still holds afterwards.
+        let slowest = n - n.min(TAP_FRAMES);
         let n = n.min(TAP_FRAMES);
         let max_skew = (MAX_SKEW_SECONDS * f64::from(self.main_rate)) as usize;
         self.sum[..2 * n].fill(0.0);
@@ -573,20 +627,37 @@ impl StereoEngine {
                 continue;
             }
             let mut d = self.sum.iter_mut();
-            s.mix.take(n, |v| {
+            s.mix.take(n, &mut self.pool, |v| {
                 if let Some(d) = d.next() {
                     *d += v;
                 }
             });
             // Keep a stream that runs ahead close to the others.
-            let ahead = s.mix.available();
+            let ahead = s.mix.available().saturating_sub(slowest);
             if ahead > max_skew {
                 let drop = ahead - max_skew;
-                s.mix.take(drop, |_| {});
+                s.mix.skip(drop, &mut self.pool);
                 self.shared
                     .skew_frames
                     .fetch_add(drop as u64, Ordering::Relaxed);
             }
+        }
+        // Falling behind (strips the computer cannot run in time): drop
+        // what piles up from every tap alike, strips not run (NFR-15).
+        let rate = f64::from(self.main_rate);
+        let drop = self.behind.note(
+            slowest,
+            n,
+            (BACKLOG_SECONDS * rate) as usize,
+            (MAX_BACKLOG_SECONDS * rate) as usize,
+        );
+        if drop > 0 {
+            for (s, _) in sources.iter_mut().zip(&self.active).filter(|(_, &a)| a) {
+                s.mix.skip(drop, &mut self.pool);
+            }
+            self.shared
+                .skew_frames
+                .fetch_add(drop as u64, Ordering::Relaxed);
         }
         n
     }
@@ -627,7 +698,16 @@ impl StereoEngine {
         for v in &mut self.out[..2 * frames] {
             *v = v.clamp(-1.0, 1.0);
         }
-        let data = &self.out[..2 * frames];
+        // Catching up with a device that is far behind.
+        let skip = self.excess.min(frames);
+        self.excess -= skip;
+        if skip > 0 {
+            self.shared
+                .overflow_frames
+                .fetch_add(skip as u64, Ordering::Relaxed);
+        }
+        let data = &self.out[2 * skip..2 * frames];
+        let frames = frames - skip;
         let push = |p: &mut rtrb::Producer<f32>, shared: &StereoShared| {
             if p.slots() < data.len() {
                 shared
@@ -688,6 +768,24 @@ impl StereoEngine {
             }
             return;
         }
+        // Much more than the target all the time (after a stall): drop it at
+        // once; the slow rate correction would take minutes.
+        let rate = f64::from(self.out_rate);
+        let over = (fill - self.target).max(0.0) as usize;
+        let drop = self.ahead.note(
+            over,
+            n,
+            (BACKLOG_SECONDS * f64::from(self.main_rate)) as usize,
+            (MAX_BACKLOG_SECONDS * rate) as usize,
+        );
+        if drop > 0 {
+            self.excess = drop;
+            self.fill = Some(self.target);
+            return;
+        }
+        if self.excess > 0 {
+            return;
+        }
         let dt = n as f64 / f64::from(self.main_rate);
         let a = 1.0 - (-dt / FILL_SMOOTH_SECONDS).exp();
         let smooth = self.fill.map_or(fill, |s| s + (fill - s) * a);
@@ -741,8 +839,8 @@ pub struct StereoStatus {
     pub underrun_frames: u64,
     /// Frames dropped because the output did not take them.
     pub overflow_frames: u64,
-    /// Frames missing from the mix because the mix thread fell behind or
-    /// two main streams ran apart (never a recording dropout, NFR-15).
+    /// Frames missing from the mix because the mix thread fell behind
+    /// (strips the computer cannot run in time) or two main streams ran apart (never a recording dropout, NFR-15).
     pub dropped_frames: u64,
     /// Stream errors the stereo device reported.
     pub errors: u64,
@@ -1112,6 +1210,86 @@ mod tests {
             }
         }
         assert_eq!(frame, 4800);
+    }
+
+    /// An engine without a device, and a one-slot tap at gain 1.
+    fn bare() -> (MixBus, StereoEngine, MixTap) {
+        let bus = MixBus::new();
+        let e = StereoEngine::new(
+            bus.inner.clone(),
+            Arc::new(StereoShared::new()),
+            48_000,
+            48_000,
+            Arc::new(Mutex::new(None)),
+            false,
+            Duration::ZERO,
+            30.0,
+        )
+        .unwrap();
+        let tap = bus.tap(1, 48_000);
+        tap.gains().set(0, 1.0, 1.0);
+        bus.set_enabled(true);
+        (bus, e, tap)
+    }
+
+    #[test]
+    fn a_late_strip_in_one_tap_delays_the_other() {
+        use crate::slot_mixer::WantedStrip;
+        use osmt_core::{Strip, StripKind};
+        let (bus, mut e, mut a) = bare();
+        let mut b = bus.tap(1, 48_000);
+        b.gains().set(0, 1.0, 1.0);
+        b.gains().set_strips(&[WantedStrip {
+            track_id: 1,
+            slot: 0,
+            gains: None,
+            strip: &Strip::new(StripKind::SChannel),
+        }]);
+        let mut out = Vec::new();
+        for k in 0..40 {
+            for t in [&mut a, &mut b] {
+                assert!(t.begin(100));
+                if k == 20 {
+                    t.samples()[7] = 0.25;
+                }
+                t.end();
+            }
+            let n = e.gather();
+            out.extend(e.sum[..2 * n].chunks(2).map(|f| f[0]));
+        }
+        // Both impulses together, as late as the strip.
+        let top = (0..out.len()).max_by(|&x, &y| out[x].total_cmp(&out[y]));
+        assert_eq!(top, Some(2007 + 111));
+        assert!(out[2118] > 0.45, "{}", out[2118]);
+    }
+
+    #[test]
+    fn a_standing_backlog_is_dropped_but_not_a_large_buffer() {
+        let (_bus, mut e, mut tap) = bare();
+        let mut send = |frames: usize| {
+            for _ in 0..frames / 256 {
+                assert!(tap.begin(256));
+                tap.end();
+            }
+        };
+        // Buffers of 8192 frames, caught up with each time.
+        for _ in 0..20 {
+            send(8192);
+            while e.gather() > 0 {}
+        }
+        let dropped = |e: &StereoEngine| e.shared.skew_frames.load(Ordering::Relaxed);
+        assert_eq!(dropped(&e), 0);
+        // Only 3/4 of what comes is mixed.
+        let mut most = 0;
+        for _ in 0..300 {
+            send(1280);
+            assert!(e.gather() > 0);
+            let waiting = lock(&e.bus.sources)[0].mix.available();
+            most = most.max(waiting);
+        }
+        assert!(dropped(&e) > 40_000, "{}", dropped(&e));
+        assert!(most < 10_000, "never far behind: {most}");
+        assert_eq!(e.bus.tap_dropped.load(Ordering::Relaxed), 0);
     }
 
     #[test]

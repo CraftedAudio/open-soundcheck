@@ -65,8 +65,10 @@ mod recorder;
 mod recovery;
 mod report;
 mod section_mix;
+mod slot_mixer;
 mod stereo;
 mod strip;
+mod strip_run;
 
 #[cfg(windows)]
 mod asio_panel;
@@ -112,6 +114,7 @@ pub use report::{latest_report, make_report, measure_wav, ReportEvent, Reporter}
 pub use section_mix::RAMP_SECONDS as SECTION_RAMP_SECONDS;
 pub use stereo::{MixBus, StereoOut, StereoStatus, StereoTarget, DEFAULT_STEREO_LATENCY_MS};
 pub use strip::StripProcessor;
+pub use strip_run::{StripMeters, StripReading};
 
 // Unit tests run the callback under assert_no_alloc; this makes any
 // allocation inside it abort the test binary.

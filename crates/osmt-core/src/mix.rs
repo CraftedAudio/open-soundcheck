@@ -90,6 +90,14 @@ pub struct BaseMix {
 }
 
 impl BaseMix {
+    /// The strip that processes the track (FR-48): `None` when it has none
+    /// or it is switched off.
+    pub fn running_strip(&self) -> Option<&Strip> {
+        self.strip.as_ref().filter(|s| s.is_on())
+    }
+}
+
+impl BaseMix {
     /// Whether the mix is at its defaults and has no strip (it is then
     /// omitted).
     pub fn is_default(&self) -> bool {

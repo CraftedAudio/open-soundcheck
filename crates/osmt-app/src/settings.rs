@@ -172,6 +172,7 @@ impl BounceChoices {
                 .normalize
                 .then(|| osmt_core::bounce::clean_target_lufs(self.target_lufs)),
             include_click: self.include_click,
+            strips: true,
         }
     }
 }
