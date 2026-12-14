@@ -162,12 +162,6 @@ impl Controller {
         self.stereo.out.as_ref().map(StereoOut::status)
     }
 
-    /// Stereo frames the main callbacks dropped because the stereo mix fell
-    /// behind (never a recording dropout, NFR-12).
-    pub fn stereo_dropped_frames(&self) -> u64 {
-        self.stereo.bus.dropped_frames()
-    }
-
     /// The master L/R meters (after the master level and limiter), while
     /// the stereo mix plays.
     pub fn stereo_meters(&self) -> Option<[MeterValue; 2]> {

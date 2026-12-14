@@ -204,7 +204,7 @@ impl Controller {
     /// the stereo mix is on).
     pub(super) fn section_sync_player(&mut self) {
         let wanted = self.wanted_schedule();
-        let Some(p) = &mut self.player else {
+        let Some(p) = &self.player else {
             self.sent_schedule = None;
             return;
         };
@@ -212,6 +212,5 @@ impl Controller {
             p.set_mix_schedule(wanted.as_ref());
             self.sent_schedule = Some(wanted);
         }
-        p.flush_mix_schedule();
     }
 }

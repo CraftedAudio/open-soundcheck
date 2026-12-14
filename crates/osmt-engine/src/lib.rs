@@ -50,6 +50,10 @@ mod input;
 mod loudness;
 mod media;
 mod meters;
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod mix_golden;
+mod mix_source;
 mod mp3;
 mod output;
 mod peaks;

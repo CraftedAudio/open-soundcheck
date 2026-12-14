@@ -5,8 +5,8 @@
 //! rate gets the expected gain-and-pan sum with a steady latency; in
 //! playback the switch moves the playback from the device outputs to the
 //! stereo mix; while recording, files, printed tracks and device outputs
-//! are identical with the stereo mix on, off, stalled or failed, with no
-//! dropouts; a main-device pair carries the mix; the limiter holds full
+//! are identical with the stereo mix on, off, stalled or failed, or its
+//! thread stalled (NFR-15), with no dropouts; a main-device pair carries the mix; the limiter holds full
 //! scale.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -402,6 +402,8 @@ enum Stereo {
     StalledThenFailed,
     /// On, playing on a second device.
     Playing,
+    /// On, but the mix thread never runs: its rings fill up (NFR-15).
+    MixThreadStalled,
 }
 
 fn record_with(stereo: Stereo) -> Outcome {
@@ -451,7 +453,7 @@ fn record_with(stereo: Stereo) -> Outcome {
     for k in 0..400 {
         outputs.extend(rec.step_play_output(1).unwrap());
         rec.input_mut().step(1).unwrap();
-        if let Some(s) = st.as_mut() {
+        if let Some(s) = st.as_mut().filter(|_| stereo != Stereo::MixThreadStalled) {
             while s.pump() > 0 {}
             if stereo == Stereo::Playing {
                 s.step_device(B * 441 / 480).unwrap();
@@ -464,6 +466,17 @@ fn record_with(stereo: Stereo) -> Outcome {
         }
         if k == 300 {
             rec.splice().unwrap();
+        }
+    }
+    if let Some(st) = &mut st {
+        let dropped = st.status().dropped_frames;
+        if stereo == Stereo::MixThreadStalled {
+            // Counted, for both taps, and it carries on when it runs again.
+            assert!(dropped > 2 * 50_000, "{dropped}");
+            assert_eq!(dropped, bus.dropped_frames());
+            assert!(st.pump() > 0);
+        } else {
+            assert_eq!(dropped, 0);
         }
     }
     let s = rec.stop().unwrap();
@@ -492,7 +505,11 @@ fn recordings_and_outputs_are_identical_with_the_stereo_mix_on_off_or_failing() 
     assert_eq!(off.print_missing, 0);
     assert!(off.files.iter().all(|(_, v)| v.len() > 50_000));
     assert!(off.outputs.iter().any(|&v| v != 0.0));
-    for case in [Stereo::Playing, Stereo::StalledThenFailed] {
+    for case in [
+        Stereo::Playing,
+        Stereo::StalledThenFailed,
+        Stereo::MixThreadStalled,
+    ] {
         let on = record_with(case);
         assert!(on == off, "{case:?} differs");
     }

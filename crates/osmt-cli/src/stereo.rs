@@ -162,8 +162,10 @@ impl CliStereo {
             Some(o) => {
                 let s = o.status();
                 format!(
-                    "  stereo {:.0} ms limited {}",
-                    s.latency_ms, s.limited_frames
+                    "  stereo {:.0} ms limited {} dropped {}",
+                    s.latency_ms,
+                    s.limited_frames,
+                    s.overflow_frames + s.dropped_frames
                 )
             }
             None if self.lost => "  stereo LOST".into(),
@@ -175,7 +177,7 @@ impl CliStereo {
 /// Sends the session's show mix (with its lane mutes and solos) to a
 /// player: the base mix, and with section mixes on the markers' sections,
 /// switching at each marker's sample (FR-40).
-pub fn player_gains(player: &mut Player, session: &Session) {
+pub fn player_gains(player: &Player, session: &Session) {
     let show = &session.show;
     for (id, l, r) in listen_gains(show) {
         let _ = player.set_mix_gain(id, l, r);

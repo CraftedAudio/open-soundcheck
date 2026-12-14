@@ -3,17 +3,16 @@
 //! The stereo mix (FR-39, NFR-12).
 //!
 //! - **Taps.** The main device's callbacks (the input, the play-track
-//!   output and the playback output) each own a [`MixTap`]: per block they
-//!   add every slot (input channel, play lane or playback route) times its
-//!   left and right gain, read from atomics and ramped over the block, and
-//!   push the stereo frames into the tap's ring without waiting. A full
-//!   ring drops the block and counts it. Arithmetic only (NFR-01).
+//!   output and the playback output) each own a [`MixTap`], which copies
+//!   every slot's raw samples (input channel, play lane or playback route)
+//!   into a ring without waiting. A full ring drops the step and counts it.
+//!   Copies only: no gain is computed in a callback (NFR-01, NFR-15).
 //! - **The bus.** A [`MixBus`] connects the taps to the engine: it holds
 //!   the rings' reading ends, the switch the taps check, and the main
 //!   device's output pair when the stereo mix plays there.
-//! - **The engine** ([`StereoOut`]) runs on its own thread: it adds the
-//!   taps frame by frame, applies the master level and a safety limiter,
-//!   and resamples (`rubato`) to the stereo device's rate, adjusting the
+//! - **The engine** ([`StereoOut`]) runs on its own thread: it applies the
+//!   gains to each tap's slots ([`MixSource`]), adds the taps frame by
+//!   frame, applies the master level and a safety limiter, and resamples (`rubato`) to the stereo device's rate, adjusting the
 //!   ratio so the device's ring stays at a short, steady fill whatever the
 //!   two clocks do. The device's callback only copies from that ring.
 //! - **The main-device pair.** When the stereo mix plays on two of the
@@ -38,11 +37,9 @@ use rubato::{
 use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::meters::Meters;
+use crate::mix_source::{self, MixSource, MixTap, TAP_FRAMES};
 use crate::output::{open_output, output_format, OutputConfig, OutputStream, Render};
-use crate::section_mix::{self, ScheduleRx, ScheduleTx};
 
-/// Frames a tap mixes per step (the callbacks' mixing block).
-pub(crate) const TAP_FRAMES: usize = 1024;
 /// Length of each tap's ring.
 const TAP_RING_SECONDS: f64 = 0.5;
 /// Length of each output ring (the stereo device's, a main-pair sink's).
@@ -88,21 +85,21 @@ pub struct MixBus {
 #[derive(Default)]
 struct BusInner {
     /// The taps push only while this is on.
-    enabled: AtomicBool,
+    enabled: Arc<AtomicBool>,
     /// The main device's output pair: left channel (0-based) + 1, or 0.
     pair: AtomicU32,
     /// Fill a main-pair output waits for before it plays (frames).
     prime: AtomicU32,
     sources: Mutex<Vec<Source>>,
     sinks: Mutex<Vec<rtrb::Producer<f32>>>,
-    /// Stereo frames the taps dropped because their ring was full.
-    tap_dropped: AtomicU64,
+    /// Frames the taps dropped because their ring was full.
+    tap_dropped: Arc<AtomicU64>,
     /// Frames a main-pair output played as silence after it started.
     pair_underruns: AtomicU64,
 }
 
 struct Source {
-    ring: rtrb::Consumer<f32>,
+    mix: MixSource,
     idle_since: Option<Instant>,
 }
 
@@ -130,7 +127,7 @@ impl MixBus {
         self.inner.enabled.load(Ordering::Acquire)
     }
 
-    /// Stereo frames the callbacks dropped because the engine fell behind
+    /// Frames the callbacks dropped because the mix thread fell behind
     /// (counted separately from recording dropouts, NFR-12).
     pub fn dropped_frames(&self) -> u64 {
         self.inner.tap_dropped.load(Ordering::Relaxed)
@@ -159,25 +156,17 @@ impl MixBus {
     /// the engine.
     pub(crate) fn tap(&self, slots: usize, rate: u32) -> MixTap {
         let frames = (f64::from(rate) * TAP_RING_SECONDS).ceil() as usize;
-        let (prod, cons) = rtrb::RingBuffer::new(2 * frames.max(TAP_FRAMES * 2));
+        let (tap, mix) = mix_source::tap(
+            slots,
+            frames,
+            self.inner.enabled.clone(),
+            self.inner.tap_dropped.clone(),
+        );
         lock(&self.inner.sources).push(Source {
-            ring: cons,
+            mix,
             idle_since: None,
         });
-        let slots = slots.max(1);
-        MixTap {
-            bus: self.inner.clone(),
-            ring: prod,
-            gains: Arc::new(TapGains::new(slots)),
-            last: vec![(0.0, 0.0); slots].into_boxed_slice(),
-            ramps: vec![Ramp::default(); slots].into_boxed_slice(),
-            buf: vec![0.0; 2 * TAP_FRAMES].into_boxed_slice(),
-            n: 0,
-            on: false,
-            schedule: None,
-            smooth: false,
-            pieces: false,
-        }
+        tap
     }
 
     /// The writer of the main device's output pair, for an output callback
@@ -194,248 +183,6 @@ impl MixBus {
     }
 }
 
-// ------------------------------------------------------------------ taps
-
-/// Left and right gains per tap slot (f32 bits), set by the control side.
-#[derive(Debug)]
-pub(crate) struct TapGains {
-    l: Box<[AtomicU32]>,
-    r: Box<[AtomicU32]>,
-}
-
-impl TapGains {
-    fn new(slots: usize) -> Self {
-        TapGains {
-            l: (0..slots).map(|_| AtomicU32::new(0)).collect(),
-            r: (0..slots).map(|_| AtomicU32::new(0)).collect(),
-        }
-    }
-
-    /// Number of slots.
-    pub(crate) fn len(&self) -> usize {
-        self.l.len()
-    }
-
-    /// Sets a slot's gains (ignored past the last slot).
-    pub(crate) fn set(&self, slot: usize, l: f32, r: f32) {
-        if let (Some(a), Some(b)) = (self.l.get(slot), self.r.get(slot)) {
-            a.store(l.to_bits(), Ordering::Relaxed);
-            b.store(r.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    fn get(&self, slot: usize) -> (f32, f32) {
-        (
-            f32::from_bits(self.l[slot].load(Ordering::Relaxed)),
-            f32::from_bits(self.r[slot].load(Ordering::Relaxed)),
-        )
-    }
-}
-
-/// A slot's gains over part of a step: `l + dl × (f − f0)` at frame `f`.
-#[derive(Debug, Clone, Copy, Default)]
-struct Ramp {
-    l: f32,
-    dl: f32,
-    r: f32,
-    dr: f32,
-    f0: usize,
-    live: bool,
-}
-
-/// A callback's part of the stereo mix. Real-time safe: arithmetic and a
-/// ring push that never waits.
-pub(crate) struct MixTap {
-    bus: Arc<BusInner>,
-    ring: rtrb::Producer<f32>,
-    gains: Arc<TapGains>,
-    last: Box<[(f32, f32)]>,
-    ramps: Box<[Ramp]>,
-    /// Stereo frames of the current step.
-    buf: Box<[f32]>,
-    n: usize,
-    on: bool,
-    /// Section-mix gains by timeline position (FR-40), playback only.
-    schedule: Option<ScheduleRx>,
-    /// The next piece ramps from the last gains (a new schedule while
-    /// playing, or fading in after a pause).
-    smooth: bool,
-    /// A piece was set in this step.
-    pieces: bool,
-}
-
-impl MixTap {
-    /// Connects a section-mix schedule (FR-40) and returns the control
-    /// side's end. While a schedule is set, the gains come from it and the
-    /// caller passes every stretch of frames to
-    /// [`set_piece`](Self::set_piece).
-    pub(crate) fn schedule_link(&mut self) -> ScheduleTx {
-        let (tx, rx) = section_mix::link();
-        self.schedule = Some(rx);
-        tx
-    }
-
-    /// Whether gains come from a schedule.
-    #[inline]
-    fn scheduled(&self) -> bool {
-        self.schedule
-            .as_ref()
-            .is_some_and(|s| s.current().is_active())
-    }
-
-    /// Frames from timeline position `pos` that one call of
-    /// [`set_piece`](Self::set_piece) can cover (`usize::MAX` without a
-    /// schedule).
-    #[inline]
-    pub(crate) fn piece_len(&self, pos: u64) -> usize {
-        match &self.schedule {
-            Some(s) if s.current().is_active() => {
-                usize::try_from(s.current().piece(pos)).unwrap_or(usize::MAX)
-            }
-            _ => usize::MAX,
-        }
-    }
-
-    /// Sets the gains of frames `f0..f0 + k` of the step, which play
-    /// timeline positions `pos..pos + k` (k ≤ [`piece_len`](Self::piece_len)),
-    /// from the schedule. Does nothing without one.
-    #[inline]
-    pub(crate) fn set_piece(&mut self, f0: usize, k: usize, pos: u64) {
-        if !self.on || k == 0 {
-            return;
-        }
-        let Some(rx) = &self.schedule else { return };
-        let s = rx.current();
-        if !s.is_active() {
-            return;
-        }
-        let end = (k - 1) as f32;
-        for (slot, (ramp, last)) in self.ramps.iter_mut().zip(self.last.iter_mut()).enumerate() {
-            let (l, r, dl, dr) = s.at(slot, pos);
-            let (l1, r1) = (l + dl * end, r + dr * end);
-            *ramp = if self.smooth {
-                // From the last gains to where the schedule is at the end.
-                let kf = k as f32;
-                let (sl, sr) = ((l1 - last.0) / kf, (r1 - last.1) / kf);
-                Ramp {
-                    l: last.0 + sl,
-                    dl: sl,
-                    r: last.1 + sr,
-                    dr: sr,
-                    f0,
-                    live: true,
-                }
-            } else {
-                Ramp {
-                    l,
-                    dl,
-                    r,
-                    dr,
-                    f0,
-                    live: true,
-                }
-            };
-            ramp.live = ramp.l != 0.0 || ramp.r != 0.0 || l1 != 0.0 || r1 != 0.0;
-            *last = (l1, r1);
-        }
-        self.smooth = false;
-        self.pieces = true;
-    }
-
-    /// The gains the control side sets.
-    pub(crate) fn gains(&self) -> Arc<TapGains> {
-        self.gains.clone()
-    }
-
-    /// Starts a step of `n` ≤ [`TAP_FRAMES`] frames; false (and nothing to
-    /// do) while the stereo mix is off. Gains ramp from the last step's
-    /// over these frames; after a pause they fade in from silence.
-    #[inline]
-    pub(crate) fn begin(&mut self, n: usize) -> bool {
-        let on = n > 0 && n <= TAP_FRAMES && self.bus.enabled.load(Ordering::Acquire);
-        if !on {
-            if self.on {
-                self.last.fill((0.0, 0.0));
-                self.smooth = true;
-            }
-            self.on = false;
-            return false;
-        }
-        self.on = true;
-        self.n = n;
-        self.buf[..2 * n].fill(0.0);
-        let sounded = std::mem::replace(&mut self.pieces, false);
-        if let Some(s) = &mut self.schedule {
-            // A new schedule while playing is ramped to; one set while
-            // nothing played starts exactly.
-            if s.update() && sounded {
-                self.smooth = true;
-            }
-        }
-        if self.scheduled() {
-            // Gains are set per piece by `set_piece`.
-            for r in self.ramps.iter_mut() {
-                r.live = false;
-            }
-            return true;
-        }
-        let k = n as f32;
-        for (slot, (ramp, last)) in self.ramps.iter_mut().zip(self.last.iter_mut()).enumerate() {
-            let (l, r) = self.gains.get(slot);
-            let (dl, dr) = ((l - last.0) / k, (r - last.1) / k);
-            *ramp = Ramp {
-                l: last.0 + dl,
-                dl,
-                r: last.1 + dr,
-                dr,
-                f0: 0,
-                live: l != 0.0 || r != 0.0 || last.0 != 0.0 || last.1 != 0.0,
-            };
-            *last = (l, r);
-        }
-        true
-    }
-
-    /// Whether `slot` adds anything in this step.
-    #[inline]
-    pub(crate) fn live(&self, slot: usize) -> bool {
-        self.ramps.get(slot).is_some_and(|r| r.live)
-    }
-
-    /// Adds sample `s` of `slot` at frame `f` of the step.
-    #[inline]
-    pub(crate) fn add(&mut self, slot: usize, f: usize, s: f32) {
-        let Some(r) = self.ramps.get(slot) else {
-            return;
-        };
-        if !r.live || f >= self.n {
-            return;
-        }
-        let x = f.saturating_sub(r.f0) as f32;
-        self.buf[2 * f] += s * (r.l + r.dl * x);
-        self.buf[2 * f + 1] += s * (r.r + r.dr * x);
-    }
-
-    /// Ends the step: pushes its frames, or drops and counts them when the
-    /// ring is full. Never waits.
-    #[inline]
-    pub(crate) fn end(&mut self) {
-        if !self.on {
-            return;
-        }
-        let len = 2 * self.n;
-        if self.ring.slots() < len {
-            self.bus
-                .tap_dropped
-                .fetch_add(self.n as u64, Ordering::Relaxed);
-            return;
-        }
-        if let Ok(chunk) = self.ring.write_chunk_uninit(len) {
-            chunk.fill_from_iter(self.buf[..len].iter().copied());
-        }
-    }
-}
-
 #[cfg(test)]
 impl MixBus {
     /// Switches the taps on (tests without an engine).
@@ -443,19 +190,9 @@ impl MixBus {
         self.set_enabled(true);
     }
 
-    /// Everything in tap `i`'s ring.
+    /// Everything tap `i` sent, mixed to stereo.
     pub(crate) fn drain_for_test(&self, i: usize) -> Vec<f32> {
-        let mut s = lock(&self.inner.sources);
-        let ring = &mut s[i].ring;
-        let n = ring.slots();
-        let mut v = Vec::with_capacity(n);
-        if let Ok(c) = ring.read_chunk(n) {
-            let (a, b) = c.as_slices();
-            v.extend_from_slice(a);
-            v.extend_from_slice(b);
-            c.commit_all();
-        }
-        v
+        lock(&self.inner.sources)[i].mix.drain_for_test()
     }
 }
 
@@ -710,7 +447,7 @@ impl StereoShared {
     }
 }
 
-/// Sums the taps, applies master and limiter, resamples and feeds the
+/// Mixes and sums the taps, applies master and limiter, resamples and feeds the
 /// outputs. Runs on the stereo-mix thread (or is pumped by tests).
 struct StereoEngine {
     bus: Arc<BusInner>,
@@ -810,11 +547,11 @@ impl StereoEngine {
     fn gather(&mut self) -> usize {
         let now = Instant::now();
         let mut sources = lock(&self.bus.sources);
-        sources.retain(|s| !(s.ring.is_abandoned() && s.ring.is_empty()));
+        sources.retain_mut(|s| !s.mix.finished());
         self.active.clear();
         let mut n = usize::MAX;
         for s in sources.iter_mut() {
-            let avail = s.ring.slots() / 2;
+            let avail = s.mix.available();
             if avail > 0 {
                 s.idle_since = None;
             }
@@ -835,20 +572,17 @@ impl StereoEngine {
             if !active {
                 continue;
             }
-            if let Ok(c) = s.ring.read_chunk(2 * n) {
-                let (a, b) = c.as_slices();
-                for (d, v) in self.sum.iter_mut().zip(a.iter().chain(b.iter())) {
-                    *d += *v;
+            let mut d = self.sum.iter_mut();
+            s.mix.take(n, |v| {
+                if let Some(d) = d.next() {
+                    *d += v;
                 }
-                c.commit_all();
-            }
+            });
             // Keep a stream that runs ahead close to the others.
-            let ahead = s.ring.slots() / 2;
+            let ahead = s.mix.available();
             if ahead > max_skew {
                 let drop = ahead - max_skew;
-                if let Ok(c) = s.ring.read_chunk(2 * drop) {
-                    c.commit_all();
-                }
+                s.mix.take(drop, |_| {});
                 self.shared
                     .skew_frames
                     .fetch_add(drop as u64, Ordering::Relaxed);
@@ -1007,6 +741,9 @@ pub struct StereoStatus {
     pub underrun_frames: u64,
     /// Frames dropped because the output did not take them.
     pub overflow_frames: u64,
+    /// Frames missing from the mix because the mix thread fell behind or
+    /// two main streams ran apart (never a recording dropout, NFR-15).
+    pub dropped_frames: u64,
     /// Stream errors the stereo device reported.
     pub errors: u64,
 }
@@ -1031,6 +768,8 @@ pub struct StereoOut {
     target: StereoTarget,
     out_rate: u32,
     prime: usize,
+    /// The bus's dropped frames when this opened.
+    dropped_before: u64,
     /// Device frames and when they last moved (stall detection).
     progress: (u64, Instant),
 }
@@ -1130,6 +869,7 @@ impl StereoOut {
             target,
             out_rate,
             prime,
+            dropped_before: bus.dropped_frames(),
             progress: (0, Instant::now()),
         };
         if pair_mode {
@@ -1220,6 +960,11 @@ impl StereoOut {
             underrun_frames: s.underrun_frames.load(Ordering::Relaxed)
                 + self.bus.pair_underrun_frames(),
             overflow_frames: s.overflow_frames.load(Ordering::Relaxed),
+            dropped_frames: self
+                .bus
+                .dropped_frames()
+                .saturating_sub(self.dropped_before)
+                + s.skew_frames.load(Ordering::Relaxed),
             errors: s.errors.load(Ordering::Relaxed),
         }
     }
@@ -1286,59 +1031,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_tap_mixes_ramps_and_never_waits() {
-        let bus = MixBus::new();
-        let mut tap = bus.tap(2, 48_000);
-        let gains = tap.gains();
-        gains.set(0, 1.0, 0.0);
-        gains.set(1, 0.0, 0.5);
-        // Off: nothing is pushed.
-        assert!(!tap.begin(4));
-        tap.end();
-        assert_eq!(lock(&bus.inner.sources)[0].ring.slots(), 0);
-        bus.set_enabled(true);
-        assert_no_alloc::assert_no_alloc(|| {
-            assert!(tap.begin(4));
-            for f in 0..4 {
-                tap.add(0, f, 1.0);
-                tap.add(1, f, 1.0);
-            }
-            tap.end();
-            // The gains are reached: no ramp in the next step.
-            assert!(tap.begin(2));
-            for f in 0..2 {
-                tap.add(0, f, 0.5);
-                tap.add(1, f, 0.5);
-            }
-            tap.end();
-        });
-        let mut s = lock(&bus.inner.sources);
-        let ring = &mut s[0].ring;
-        let got: Vec<f32> = (0..12).map(|_| ring.pop().unwrap()).collect();
-        // Faded in from silence over the first step.
-        assert_eq!(
-            got,
-            [0.25, 0.125, 0.5, 0.25, 0.75, 0.375, 1.0, 0.5, 0.5, 0.25, 0.5, 0.25]
-        );
-    }
-
-    #[test]
-    fn a_full_tap_ring_drops_and_counts() {
-        let bus = MixBus::new();
-        bus.set_enabled(true);
-        let mut tap = bus.tap(1, 1000);
-        tap.gains().set(0, 1.0, 1.0);
-        let mut steps = 0;
-        while bus.dropped_frames() == 0 {
-            assert!(tap.begin(TAP_FRAMES));
-            tap.end();
-            steps += 1;
-            assert!(steps < 100);
-        }
-        assert_eq!(bus.dropped_frames(), TAP_FRAMES as u64);
-    }
-
-    #[test]
     fn pair_out_waits_then_plays_and_counts_underruns() {
         let bus = MixBus::new();
         let mut pair = bus.pair_out(48_000);
@@ -1361,6 +1053,65 @@ mod tests {
             [9.0, 0.1, 0.2, 9.0, 0.3, 0.4, 9.0, 0.5, 0.6, 9.0, 0.0, 0.0]
         );
         assert_eq!(bus.pair_underrun_frames(), 1);
+    }
+
+    #[test]
+    fn the_engine_adds_two_taps_frame_by_frame() {
+        // An input in blocks of 100 and a play output in blocks of 64: the
+        // sum before the master pairs frame f of one with frame f of the
+        // other, whatever they are cut into.
+        let bus = MixBus::new();
+        let own = Arc::new(Mutex::new(None));
+        let mut e = StereoEngine::new(
+            bus.inner.clone(),
+            Arc::new(StereoShared::new()),
+            48_000,
+            48_000,
+            own,
+            false,
+            Duration::ZERO,
+            30.0,
+        )
+        .unwrap();
+        let (mut a, mut b) = (bus.tap(1, 48_000), bus.tap(2, 48_000));
+        a.gains().set(0, 0.3, 0.6);
+        b.gains().set(1, 0.7, 0.1);
+        bus.set_enabled(true);
+        let mut send = |from: usize| {
+            for k in 0..16 {
+                assert!(a.begin(100));
+                for (f, s) in a.samples().iter_mut().enumerate() {
+                    *s = (from + k * 100 + f) as f32 / 9000.0;
+                }
+                a.end();
+            }
+            for k in 0..25 {
+                assert!(b.begin(64));
+                for (f, s) in b.samples().chunks_mut(2).enumerate() {
+                    s[1] = 1.0 - (from + k * 64 + f) as f32 / 7000.0;
+                }
+                b.end();
+            }
+        };
+        let mut frame = 0;
+        for from in [0, 1600, 3200] {
+            send(from);
+            loop {
+                let n = e.gather();
+                if n == 0 {
+                    break;
+                }
+                for s in e.sum[..2 * n].chunks(2) {
+                    let (x, y) = (frame as f32 / 9000.0, 1.0 - frame as f32 / 7000.0);
+                    if frame >= 100 {
+                        // Past the fade in.
+                        assert_eq!(s, [x * 0.3 + y * 0.7, x * 0.6 + y * 0.1], "{frame}");
+                    }
+                    frame += 1;
+                }
+            }
+        }
+        assert_eq!(frame, 4800);
     }
 
     #[test]

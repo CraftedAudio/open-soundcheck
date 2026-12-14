@@ -218,7 +218,7 @@ impl OsmtApp {
                         "Limited: {} frames · gaps: {} frames · dropped: {} frames · errors: {}",
                         st.limited_frames,
                         st.underrun_frames,
-                        st.overflow_frames + self.ctl.stereo_dropped_frames(),
+                        st.overflow_frames + st.dropped_frames,
                         st.errors
                     ));
                 }

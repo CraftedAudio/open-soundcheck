@@ -63,8 +63,9 @@ use crate::device::Device;
 use crate::error::{EngineError, Result};
 use crate::input::StreamStats;
 use crate::meters::Meters;
+use crate::mix_source::{MixTap, TapGains};
 use crate::output::{open_output, OutputConfig, OutputStream, Render};
-use crate::stereo::{MixBus, MixTap, PairOut, TapGains};
+use crate::stereo::{MixBus, PairOut};
 
 /// Frames read per step.
 const CHUNK: usize = 4096;
@@ -678,9 +679,12 @@ impl PlayoutProcessor {
         let mut limited = 0u64;
         let pl = self.print_lanes;
         let mut printed = 0usize;
-        let mut tap = self.tap.as_mut();
-        if !tap.as_mut().is_some_and(|t| t.begin(n)) {
-            tap = None;
+        if let Some(t) = self.tap.as_mut() {
+            if t.begin(n) {
+                // The lanes as summed, before their send levels (FR-39).
+                t.samples().copy_from_slice(&self.lane_buf[..n * lanes]);
+                t.end();
+            }
         }
         for l in 0..lanes {
             let target = f32::from_bits(self.shared.gains[l].load(Ordering::Relaxed));
@@ -695,12 +699,6 @@ impl PlayoutProcessor {
                 printed += 1;
                 printed - 1
             });
-            if let Some(t) = tap.as_mut().filter(|t| t.live(l)) {
-                // The lane as summed, before its send level (FR-39).
-                for j in 0..n {
-                    t.add(l, j, self.lane_buf[j * lanes + l]);
-                }
-            }
             for j in 0..n {
                 let mut s = self.lane_buf[j * lanes + l] * (send_from + send_step * (j + 1) as f32);
                 if s.abs() > 1.0 {
@@ -718,9 +716,6 @@ impl PlayoutProcessor {
             self.shared.meters.record(l, peak);
             self.last_gain[l] = target;
             self.last_send[l] = send;
-        }
-        if let Some(t) = tap {
-            t.end();
         }
         // Lanes that share an output channel are summed: limit and count.
         for s in &mut self.mix[..n * oc] {

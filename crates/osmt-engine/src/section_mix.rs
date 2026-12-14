@@ -4,21 +4,14 @@
 //!
 //! A non-real-time thread turns the markers' snapshots into a [`Schedule`]:
 //! the stereo-mix gains of every playback route, per section, from each
-//! section's start sample. The playback callback reads the gains at its
-//! timeline position, so the mix switches at a marker's exact sample, with
-//! a linear ramp of [`RAMP_SECONDS`] from there, through seeks, loops and
-//! splices alike (the gains depend only on the position).
-//!
-//! Schedules reach the callback through a ring, and the callback hands the
-//! one it replaces back through another, so it never frees memory
-//! (NFR-01).
-
-use rtrb::{Consumer, Producer, RingBuffer};
+//! section's start sample. The playback callback sends its timeline
+//! position along with the samples, and the stereo mix's thread reads the
+//! gains at that position, so the mix switches at a marker's exact sample,
+//! with a linear ramp of [`RAMP_SECONDS`] from there, through seeks, loops
+//! and splices alike (the gains depend only on the position).
 
 /// Length of the ramp at a section start (FR-40: about 10 ms).
 pub const RAMP_SECONDS: f64 = 0.01;
-/// Schedules waiting for the callback.
-const QUEUE: usize = 4;
 
 /// `(slot, left, right)` gains of one section.
 pub(crate) type SlotGains = Vec<(usize, f32, f32)>;
@@ -125,86 +118,11 @@ impl Schedule {
     }
 }
 
-/// The callback's end of the schedule link.
-pub(crate) struct ScheduleRx {
-    rx: Consumer<Box<Schedule>>,
-    ret: Producer<Box<Schedule>>,
-    cur: Box<Schedule>,
-}
-
-impl ScheduleRx {
-    /// Takes the newest schedule waiting, handing back the ones it
-    /// replaces; true if it changed. Real-time safe: never frees memory.
-    #[inline]
-    pub(crate) fn update(&mut self) -> bool {
-        let mut changed = false;
-        while self.ret.slots() > 0 {
-            match self.rx.pop() {
-                Ok(new) => {
-                    let old = std::mem::replace(&mut self.cur, new);
-                    let _ = self.ret.push(old);
-                    changed = true;
-                }
-                Err(_) => break,
-            }
-        }
-        changed
-    }
-
-    /// The schedule in use.
-    #[inline]
-    pub(crate) fn current(&self) -> &Schedule {
-        &self.cur
-    }
-}
-
-/// The control side's end of the schedule link.
-pub(crate) struct ScheduleTx {
-    tx: Producer<Box<Schedule>>,
-    ret: Consumer<Box<Schedule>>,
-    pending: Option<Box<Schedule>>,
-}
-
-impl ScheduleTx {
-    /// Sends `s` (replacing one still waiting here).
-    pub(crate) fn send(&mut self, s: Box<Schedule>) {
-        self.pending = Some(s);
-        self.flush();
-    }
-
-    /// Frees the schedules the callback handed back and sends one that was
-    /// waiting for room.
-    pub(crate) fn flush(&mut self) {
-        while self.ret.pop().is_ok() {}
-        if let Some(p) = self.pending.take() {
-            if let Err(rtrb::PushError::Full(p)) = self.tx.push(p) {
-                self.pending = Some(p);
-            }
-        }
-    }
-}
-
-/// A schedule link, starting with no schedule.
-pub(crate) fn link() -> (ScheduleTx, ScheduleRx) {
-    let (tx, rx) = RingBuffer::new(QUEUE);
-    let (ret_tx, ret_rx) = RingBuffer::new(2 * QUEUE);
-    (
-        ScheduleTx {
-            tx,
-            ret: ret_rx,
-            pending: None,
-        },
-        ScheduleRx {
-            rx,
-            ret: ret_tx,
-            cur: Box::default(),
-        },
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mix_source::TapGains;
+    use std::sync::Arc;
 
     #[test]
     fn gains_switch_at_the_start_with_a_ramp() {
@@ -257,7 +175,7 @@ mod tests {
         crate::output::PlaybackProducer,
         crate::output::OutputProcessor,
         crate::stereo::MixBus,
-        ScheduleTx,
+        Arc<TapGains>,
     ) {
         use crate::output::{playback_ring, OutputProcessor, PlaybackShared, Segment};
         use std::sync::atomic::Ordering;
@@ -266,9 +184,9 @@ mod tests {
         let (mut p, c) = playback_ring(1, 4096);
         let bus = crate::stereo::MixBus::new();
         bus.enable_for_test();
-        let mut tap = bus.tap(1, 48_000);
-        let mut tx = tap.schedule_link();
-        tx.send(Schedule::build(&[(0, 0.5, 0.25)], sched, 1, 10));
+        let tap = bus.tap(1, 48_000);
+        let gains = tap.gains();
+        gains.set_schedule(*Schedule::build(&[(0, 0.5, 0.25)], sched, 1, 10));
         let proc = OutputProcessor::new(shared, c, 1, vec![0], 0, Some(tap), None);
         p.segments
             .push(Segment {
@@ -276,7 +194,7 @@ mod tests {
                 pos: 900,
             })
             .unwrap();
-        (p, proc, bus, tx)
+        (p, proc, bus, gains)
     }
 
     fn push(p: &mut crate::output::PlaybackProducer, frames: usize) {
@@ -328,41 +246,26 @@ mod tests {
 
     #[test]
     fn a_new_schedule_while_playing_is_ramped_to() {
-        let (mut p, mut proc, bus, mut tx) = playback(&[]);
+        let (mut p, mut proc, bus, gains) = playback(&[]);
         push(&mut p, 256);
         let mut out = vec![0.0f32; 64];
         proc.process(&mut out, |x| x);
-        tx.send(Schedule::build(&[(0, 1.0, 1.0)], &[], 1, 10));
+        let mut mix = bus.drain_for_test(0);
+        gains.set_schedule(*Schedule::build(&[(0, 1.0, 1.0)], &[], 1, 10));
         proc.process(&mut out, |x| x);
         proc.process(&mut out, |x| x);
-        let mix = bus.drain_for_test(0);
+        mix.extend(bus.drain_for_test(0));
         assert_eq!(mix[2 * 63], 0.5, "the old schedule");
         let left: Vec<f32> = mix.chunks(2).skip(64).take(64).map(|f| f[0]).collect();
         assert!(left.windows(2).all(|w| w[1] > w[0]), "a ramp, not a jump");
         assert!((left[63] - 1.0).abs() < 1e-6);
         assert!(mix.chunks(2).skip(128).all(|f| f == [1.0, 1.0]));
         // Taking schedules off: back to the atomics' gains (0 here).
-        tx.send(Box::default());
+        gains.set_schedule(Schedule::default());
         proc.process(&mut out, |x| x);
         proc.process(&mut out, |x| x);
         let mix = bus.drain_for_test(0);
         assert!(mix[0] > 0.9 && mix[0] < 1.0, "ramped from the last gains");
         assert!(mix[128..].iter().all(|&v| v == 0.0));
-    }
-
-    #[test]
-    fn the_link_hands_back_replaced_schedules() {
-        let (mut tx, mut rx) = link();
-        assert!(!rx.current().is_active());
-        for _ in 0..10 {
-            tx.send(Schedule::build(&[], &[], 1, 1));
-        }
-        assert!(rx.update());
-        assert!(rx.current().is_active());
-        assert!(!rx.update());
-        tx.flush();
-        tx.send(Schedule::build(&[], &[(5, vec![])], 1, 1));
-        assert!(rx.update());
-        assert_eq!(rx.current().starts.len(), 2);
     }
 }

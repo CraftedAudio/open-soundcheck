@@ -17,7 +17,8 @@ use crate::capture::{capture_ring, CaptureConsumer, CaptureProducer, Pushed};
 use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::meters::Meters;
-use crate::stereo::{MixBus, MixTap, TapGains, TAP_FRAMES};
+use crate::mix_source::{MixTap, TapGains, TAP_FRAMES};
+use crate::stereo::MixBus;
 
 /// Requested input settings. `None` uses the device default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -139,7 +140,7 @@ impl InputProcessor {
             self.meters.record(ch, p);
         }
         if let Some(tap) = &mut self.tap {
-            mix_inputs(tap, data, self.channels, frames as usize, to_f32);
+            tap_inputs(tap, data, self.channels, frames as usize, to_f32);
         }
         if let Some(capture) = &mut self.capture {
             let pushed = capture.push(data, frames as usize, self.device_frame, to_f32);
@@ -158,10 +159,10 @@ impl InputProcessor {
     }
 }
 
-/// Adds the live inputs to the stereo mix (FR-39): each channel times its
-/// gains, in steps of at most [`TAP_FRAMES`]. Arithmetic only.
+/// Copies the live inputs for the stereo mix (FR-39), in steps of at most
+/// [`TAP_FRAMES`].
 #[inline]
-fn mix_inputs<T: Copy>(
+fn tap_inputs<T: Copy>(
     tap: &mut MixTap,
     data: &[T],
     channels: usize,
@@ -174,13 +175,9 @@ fn mix_inputs<T: Copy>(
         if !tap.begin(n) {
             return;
         }
-        for ch in 0..channels {
-            if !tap.live(ch) {
-                continue;
-            }
-            for f in 0..n {
-                tap.add(ch, f, to_f32(data[(f0 + f) * channels + ch]));
-            }
+        let from = &data[f0 * channels..(f0 + n) * channels];
+        for (d, &s) in tap.samples().iter_mut().zip(from) {
+            *d = to_f32(s);
         }
         tap.end();
         f0 += n;

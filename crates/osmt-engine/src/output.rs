@@ -25,7 +25,8 @@ use crate::device::{Device, DeviceInner};
 use crate::error::{EngineError, Result};
 use crate::input::InputConfig;
 use crate::meters::Meters;
-use crate::stereo::{MixTap, PairOut};
+use crate::mix_source::MixTap;
+use crate::stereo::PairOut;
 
 /// Output stream settings (same fields as [`InputConfig`]).
 pub type OutputConfig = InputConfig;
@@ -340,18 +341,19 @@ impl OutputProcessor {
                 .segments
                 .peek()
                 .map_or(usize::MAX, |s| (s.ring_frame - self.consumed) as usize);
-            // Section mixes switch at an exact position (FR-40).
-            let until_gain = tap
-                .as_deref()
-                .map_or(usize::MAX, |t| t.piece_len(self.position));
-            let k = (n - i).min(avail).min(until_seg).min(until_gain);
+            let k = (n - i).min(avail).min(until_seg);
             let Ok(chunk) = self.ring.audio.read_chunk(k * tracks) else {
                 break;
             };
-            if let Some(tp) = tap.as_mut() {
-                tp.set_piece(i, k, self.position);
-            }
             let (a, b) = chunk.as_slices();
+            if let Some(tp) = tap.as_mut() {
+                // Before the send level and mute (FR-39), with the position
+                // the section mixes switch by (FR-40).
+                tp.run(i, k, self.position);
+                let to = &mut tp.samples()[i * tracks..(i + k) * tracks];
+                to[..a.len()].copy_from_slice(a);
+                to[a.len()..].copy_from_slice(b);
+            }
             for t in 0..tracks {
                 let target = f32::from_bits(self.shared.gains[t].load(Ordering::Relaxed));
                 let start = self.last_gain[t];
@@ -369,10 +371,6 @@ impl OutputProcessor {
                     let v = s * g;
                     peak = peak.max(v.abs());
                     self.mix[(i + f) * oc + ch] += v;
-                    if let Some(tp) = tap.as_mut() {
-                        // Before the send level and mute (FR-39).
-                        tp.add(t, i + f, s);
-                    }
                 }
                 self.shared.meters.record(t, peak);
             }
