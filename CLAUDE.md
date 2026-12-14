@@ -51,6 +51,7 @@ open-soundcheck/
 - `osmt-console` has the same boundaries as `osmt-remote`. It only ever sends the read queries and subscription renewals on its fixed list: never a command that changes the console (FR-28). For Allen & Heath (v0.4) that list is Get Channel Name and Get Channel Colour. v0.6 adds, for the mix grab (FR-41) only, the fader, mute/on and pan reads listed in SPEC "Console connection" for X32/M32, Wing and Yamaha; no Allen & Heath level queries without asking. v0.7.1 adds, for the Wing only, the USB-output, channel-input and User Signal routing reads listed in SPEC "Console channel per track"; v0.7.2 adds the Wing channel-link and input-source name and color reads listed there.
 - `osmt-app` and `osmt-cli` talk to the engine only through its public command/event API.
 - v0.5: MIDI input (FR-36) lives in `osmt-remote` (with `midir`, behind a trait so tests use a simulated source) and is read-only: it never sends MIDI.
+- v0.9: `breakers_dsp` (VST_Craft, git dependency pinned to a tag) is used only by `osmt-engine`. `osmt-core` holds the strip settings and presets without it.
 
 ## Non-negotiable rules
 
@@ -117,6 +118,13 @@ Breaking any of these is a bug, even if tests pass.
 - The scheduler is a state machine in `osmt-core` driven by a clock it is given, so tests use a simulated clock. A scheduled start goes through the same Record as the button. A scheduled stop ends only a recording the schedule started, only after its stop time and full silence period; a person's start or stop always wins.
 - Keeping the computer awake goes through a crate (no `unsafe` outside the engine's audio boundary).
 
+### v0.9 channel strips (FR-48, NFR-15)
+- Formats stay version 2; v0.9 only adds the optional track `mix.strip`, in osmt's own field names (never VST_Craft plugin state).
+- Strips (Off, Light = `breakers_dsp::console::ChannelStrip` with `analog = false` always, S-Channel = `breakers_dsp::session::Channel` as is) process **only the stereo mix and bounces**: never the device outputs, a play track's send level, recorded or printed files, DAW exports or the console. Base mix only, never in section mixes or a console grab.
+- Strips run on the stereo mix's thread (and its workers) and the bounce thread, **never in an audio callback**; the callbacks only copy per-track samples into rings without waiting. Overload drops stereo-mix frames only, counted; recording and device outputs are sample-identical with strips on, off or overloaded.
+- While any track uses S-Channel, the others are delayed by its latency in the stereo mix; bounces compensate exactly so markers, song files and section switches stay on their samples.
+- Factory presets are osmt's own copy, converted once from VST_Craft v0.2.0 into `osmt-core`. Never change VST_Craft for osmt.
+
 ### Waveforms (FR-12, NFR-10)
 - Peaks are computed on the disk-writer thread (recording) or a background thread (playback), **never in the audio callback**.
 - Peak files in `Peaks/T###/<wav name>.peaks` are a cache: never the only copy of anything, rebuilt from the WAV when missing, outdated, partial or invalid.
@@ -161,7 +169,7 @@ Breaking any of these is a bug, even if tests pass.
 - Logging with `tracing`, never from the audio callback.
 - Paths: use `std::path` / `directories`; never hard-code separators or user paths.
 - Keep public APIs small and documented (`///` on every public item).
-- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04); for v0.5 `midir` (MIDI input) and `zip` (DAWproject) (approved 2026-12-06); for v0.7 bounces `mp3lame-encoder` (LAME, LGPL-3.0, builds C), `flacenc` (Apache-2.0) and `ebur128` (MIT) (approved 2026-12-09); `chrono` (MIT OR Apache-2.0, local time for bounce names and tags, and the v0.8 scheduler; approved 2026-12-09). For v0.8, `sysinfo` (MIT, drives and free memory), `keepawake` (MIT, keep the computer awake) and `starship-battery` (ISC, on-battery check) (approved 2026-12-12); `ctrlc` (MIT OR Apache-2.0) in `osmt-cli` only, so Ctrl+C while recording only reminds to type `stop` (approved 2026-12-13). Ask before adding others.
+- Preferred crates (from SPEC): `cpal`, `rtrb`, `crossbeam-channel`, `eframe`/`egui`, `serde`/`serde_json`, `rfd`, `directories`, `fs4` or `sysinfo`, `tracing`, `thiserror`, `anyhow`, `assert_no_alloc`; `hound` in tests only; for the v0.2 remote `rosc`, `tiny_http`, `qrcode`, `if-addrs` (approved 2026-12-04); for v0.3 play tracks `symphonia` (MPL-2.0) and `rubato` (approved 2026-12-04); for v0.5 `midir` (MIDI input) and `zip` (DAWproject) (approved 2026-12-06); for v0.7 bounces `mp3lame-encoder` (LAME, LGPL-3.0, builds C), `flacenc` (Apache-2.0) and `ebur128` (MIT) (approved 2026-12-09); `chrono` (MIT OR Apache-2.0, local time for bounce names and tags, and the v0.8 scheduler; approved 2026-12-09). For v0.8, `sysinfo` (MIT, drives and free memory), `keepawake` (MIT, keep the computer awake) and `starship-battery` (ISC, on-battery check) (approved 2026-12-12); `ctrlc` (MIT OR Apache-2.0) in `osmt-cli` only, so Ctrl+C while recording only reminds to type `stop` (approved 2026-12-13). For v0.9, `breakers_dsp` from `github.com/CraftedAudio/VST_Craft` (MIT OR Apache-2.0) as a git dependency pinned to tag `v0.2.0`, in `osmt-engine` only, the one git source `cargo-deny` allows (approved 2026-12-14). Ask before adding others.
 
 ## Testing
 
@@ -177,6 +185,7 @@ Breaking any of these is a bug, even if tests pass.
   - File-name sanitizing and duplicate-name suffixes.
   - Peaks: peaks streamed while recording equal peaks rebuilt from the finished WAV; a partial or corrupt peak file is detected and rebuilt.
   - Lane order and color: reordering lanes leaves track numbers, default names and file names unchanged; both round-trip through save/load and are optional in JSON.
+  - v0.9: stereo mix on the mix thread equals 0.8's sample-exact with every strip Off; stereo mix and bounces equal each strip run offline on its source then summed, sample-exact, with latency compensated; device outputs and files identical with strips on, off or overloaded, 0 recording dropouts; every factory preset loads in range; `strip` round-trips; v0.9 shows load in 0.8.0.
   - v0.4: backup copy identical to the main copy across splices; a failing backup never touches the main recording; printed files equal what was sent, sample-aligned; A&H client sends only the two Get queries.
   - v0.6: record tracks at unity and play tracks at their send level on the device outputs whatever the mix; v0.5 trim/invert migration; v0.6 files load in 0.5.0; stereo mix correct against a fake stereo device with clock drift and a different rate, steady latency, device outputs and files identical with it on or off, 0 dropouts when the stereo device fails; section mixes switch at exact marker samples; grab sends only allowed queries and never touches send levels.
   - v0.7: a bounce equals the sum of the sources × gains and pans sample-exact before normalization, across splices and section switches; song files start and end on their markers' samples; loudness within 0.1 LU and true peak ≤ −1 dBTP; FLAC bit-exact to WAV; MP3 aligned after the encoder delay; writer stats equal stats measured from the WAVs; share code opens no command (only the Files and Clock pages); Big clock lines per state; only listed files served, path tricks refused, refused while recording; v0.7 files load in 0.6.0.
@@ -286,6 +295,16 @@ See SPEC "Preflight and scheduled recording". The "Done when" checks are in SPEC
 44. **Release v0.8.** Version 0.8.0, manual, release candidate, human checks, draft release.
 
 v0.8 shipped on 2026-12-13.
+
+### v0.9: channel strips (FR-48, NFR-15; v0.8 shipped on 2026-12-13)
+
+See SPEC "Channel strip". The "Done when" checks are in SPEC. Formats stay version 2 with new optional fields.
+
+45. **Dependency and presets.** `breakers_dsp` git dependency pinned to VST_Craft `v0.2.0` (engine only), `cargo-deny` git source, `strip` types in `osmt-core`, osmt's own factory presets.
+46. **Mix thread.** Per-track rings from the callbacks, summing/master/limiter on the stereo-mix thread, main-device pair back through a ring.
+47. **Strips in the engine.** Light and S-Channel on the mix thread with workers, latency alignment, meters, overload, strips in bounces, `bounce --no-strips`.
+48. **Strip editor and presets.** Mixer-view editor, EQ curves, meters, module order, factory and user presets, copy/paste/reset, Preflight Strips check, manual chapter.
+49. **Release v0.9.** Version 0.9.0, manual, release candidate, human checks, draft release.
 
 ## Ask the human before
 
