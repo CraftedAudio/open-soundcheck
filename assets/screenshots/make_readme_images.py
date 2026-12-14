@@ -50,6 +50,7 @@ IMAGES = {
     "export-daw": ("readme-export-daw", (704, 482, 1296, 768), None),
     "mixer": ("readme-mixer", (0, 140, 1536, 1012), 1200),
     "bounce": ("readme-bounce", (18, 20, 572, 470), None),
+    "preflight": ("readme-preflight", (18, 20, 722, 756), None),
     "phone-show": ("phone-show", (0, 0, 1000, 1500), 500),
     "phone-playback": ("phone-playback", (0, 0, 1000, 1500), 500),
 }

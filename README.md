@@ -51,6 +51,8 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Big clock** for a second monitor: REC in a red frame, the recording time, the time of day, the song against its target, ahead or behind for the set, the next song, and a warning line only when something needs you. The same clock opens read-only on a phone.
 - **Show report** after every recording: one HTML page with each track's peak, average level, clipping and a *no signal* flag, the takes, the setlist's planned and actual song lengths, and any dropouts or backup problems.
 
+<p align="center"><img alt="Preflight: device, tracks, signal, both drives, memory, power and play-track media, each passed or with a warning and its reason" src="assets/screenshots/preflight.png" width="520"></p>
+
 ### See every channel
 
 <p align="center"><img alt="Lane headers with track number, name, channel, arm, mute, solo and a meter" src="assets/screenshots/lane-headers.png" width="360"></p>

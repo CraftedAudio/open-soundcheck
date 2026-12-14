@@ -967,6 +967,9 @@ def content():
          "counted <b>not before</b> a time: silence is every armed track below the "
          "auto-marker threshold (chapter 6)."],
     ], [1.2 * inch, CONTENT_W - 1.2 * inch]))
+    s.append(picture("schedule", "The Schedule part of the Show editor: on one date, arm at 19:30, "
+                     "start on the first signal (at the latest at 20:00), stop after 10 "
+                     "minutes of silence from 22:30.", width=3.9 * inch))
     s += bullets([
         "The transport shows the schedule: when it arms, <b>Armed</b> with the "
         "countdown or <i>waiting for signal</i>, and while it records how the silence "
@@ -1042,6 +1045,10 @@ def content():
         ["Stereo mix, MIDI, Ports", "When they are on: the stereo-mix device and MIDI "
          "input are connected, and the remote's and sharing's ports are open."],
     ], [1.5 * inch, CONTENT_W - 1.5 * inch]))
+    s.append(picture("preflight", "Preflight on the demo show: two warnings, a device "
+                     "that is not ASIO and a backup copy on the same drive as the "
+                     "recording.",
+                     width=3.9 * inch))
     s += bullets([
         "Each check is <b>passed</b> (green), <b>warning</b> (amber) or <b>failed</b> "
         "(red), with its reason and, for the signal, the tracks concerned. The "

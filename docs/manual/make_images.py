@@ -56,19 +56,21 @@ CROPS = {
     "bounce-done": ("readme-bounce-done", (18, 20, 672, 500)),
     "share": ("readme-share", (18, 236, 672, 744)),
     "big-clock": ("readme-clock", (18, 20, 922, 526)),
+    "preflight": ("readme-preflight", (18, 20, 722, 756)),
+    "schedule": ("readme-schedule", (744, 160, 1642, 456)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
 CALLOUTS = {
     1: (790, 16),
     2: (1462, 46),
-    3: (1955, 82),
+    3: (1960, 112),
     4: (420, 117),
     5: (1388, 157),
     6: (1520, 186),
     7: (330, 222),
     8: (1500, 600),
-    9: (1960, 150),
+    9: (1960, 190),
     10: (1700, 1222),
 }
 
@@ -87,7 +89,7 @@ def main(shots: Path, fonts: Path):
                  "export-selection", "export-sections", "about", "remote",
                  "readme-hero", "readme-setlist", "readme-export-daw", "readme-mixer",
                  "readme-stereo", "readme-grab", "readme-bounce", "readme-bounce-done",
-                 "readme-share", "readme-clock"]:
+                 "readme-share", "readme-clock", "readme-preflight", "readme-schedule"]:
         src = shots / f"{name}.png"
         if not src.exists():
             src = shots / f"{name}.ppm"

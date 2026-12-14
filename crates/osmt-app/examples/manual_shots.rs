@@ -851,11 +851,57 @@ impl Shots {
                 for (take, name) in [(1, "Opener"), (2, "Ballad"), (3, "Closer")] {
                     ctl.rename_take(take, name).unwrap();
                 }
+                self.step = 60;
+                self.since = Instant::now();
+            }
+            // Preflight (FR-45) on the fake device.
+            60 => {
+                let ctl = &mut self.app.ctl;
+                if ctl.preflight_progress().is_none() && ctl.preflight_result().is_none() {
+                    ctl.preflight().unwrap();
+                    self.app.preflight_win.open = true;
+                }
+                if self.app.ctl.preflight_result().is_some() && t > 1.5 {
+                    self.shoot(ctx, "readme-preflight");
+                    self.next();
+                }
+            }
+            // A schedule (FR-46) for tomorrow, so it waits and never arms
+            // during the run; the show editor shows its section.
+            61 => {
+                if self.app.ctl.show().schedule.is_none() {
+                    self.app.preflight_win.open = false;
+                    let tomorrow = chrono::Local::now().date_naive() + chrono::Days::new(1);
+                    let hm = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+                    self.app.ctl.edit_show(|s| {
+                        s.schedule = Some(osmt_core::Schedule {
+                            enabled: true,
+                            date: Some(tomorrow),
+                            arm_at: hm(19, 30),
+                            start: osmt_core::StartMode::Signal,
+                            start_at: Some(hm(20, 0)),
+                            stop_after_silence_min: Some(10),
+                            stop_not_before: Some(hm(22, 30)),
+                            start_level_db: None,
+                        });
+                    });
+                    self.app.show_editor = true;
+                }
+                if t > 1.5 {
+                    self.shoot(ctx, "readme-schedule");
+                    self.next();
+                }
+            }
+            62 => {
+                self.app.show_editor = false;
+                self.app.ctl.edit_show(|s| s.schedule = None);
+                let ctl = &mut self.app.ctl;
                 ctl.select_section_at((140.0 * RATE) as u64);
                 ctl.toggle_loop();
                 ctl.seek((150.0 * RATE) as u64);
                 ctl.play().unwrap();
-                self.next();
+                self.step = 7;
+                self.since = Instant::now();
             }
             7 => {
                 let len = self.app.ctl.timeline_length() as f64 / RATE;

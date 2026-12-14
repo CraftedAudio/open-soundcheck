@@ -21,8 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossbeam_channel::unbounded;
 use osmt_remote::{
     generate_pin, lan_addresses, phone_url, valid_pin, ClockStatus, MarkerStatus, OscConfig,
-    OscServer, RemoteCommand, RemoteStatus, SetlistStatus, StatusBoard, TransportMode, WebConfig,
-    WebServer,
+    OscServer, PreflightState, PreflightStatus, RemoteCommand, RemoteStatus, ScheduleStatus,
+    SetlistStatus, StatusBoard, TransportMode, WebConfig, WebServer,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -119,6 +119,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             click_available: true,
             ..SetlistStatus::default()
         },
+        preflight: PreflightStatus {
+            state: PreflightState::Warnings,
+            summary: "Passed with 1 warning: Backup drive".into(),
+            at: "19:30".into(),
+            failed: Vec::new(),
+            warnings: vec!["Backup drive".into()],
+        },
         ..RemoteStatus::default()
     };
     let mut next_id = 3;
@@ -143,6 +150,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .max_by(|a, b| a.time.total_cmp(&b.time))
             .cloned();
         s.last_marker = s.markers.iter().max_by_key(|m| m.id).cloned();
+        // Record clears the Preflight result, as in the app (FR-45).
+        if s.mode == TransportMode::Recording {
+            s.preflight = PreflightStatus::default();
+        }
+        // A schedule (FR-46): armed while stopped, its recording after.
+        s.schedule = if s.mode == TransportMode::Recording {
+            ScheduleStatus {
+                state: "recording".into(),
+                line: "Stops after 10 min of silence from 22:30".into(),
+                next: "silence counts".into(),
+                next_at: String::new(),
+                can_skip: true,
+            }
+        } else {
+            ScheduleStatus {
+                state: "armed".into(),
+                line: "Armed: waiting for signal, latest 20:00".into(),
+                next: "starts at the latest".into(),
+                next_at: String::new(),
+                can_skip: true,
+            }
+        };
         s.clock = clock(&s, day_start.map(|d| d + started.elapsed().as_secs()));
         board.set(s.clone());
 
@@ -276,6 +305,6 @@ fn clock(s: &RemoteStatus, day_s: Option<u64>) -> ClockStatus {
         },
         warning: (s.dropouts > 0).then(|| format!("Dropouts: {}", s.dropouts)),
         preflight: None,
-        schedule: None,
+        schedule: Some(s.schedule.line.clone()),
     }
 }

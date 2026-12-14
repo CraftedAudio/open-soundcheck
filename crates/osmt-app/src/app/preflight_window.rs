@@ -100,7 +100,7 @@ impl OsmtApp {
         egui::Window::new("Preflight")
             .open(&mut open)
             .default_width(560.0)
-            .default_height(420.0)
+            .default_height(640.0)
             .resizable(true)
             .show(ctx, |ui| self.preflight_body(ui));
         self.preflight_win.open = open;
