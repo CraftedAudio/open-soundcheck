@@ -285,6 +285,8 @@ See SPEC "Preflight and scheduled recording". The "Done when" checks are in SPEC
 43. **Scheduled recording.** Show `schedule`, scheduler state machine, arming with Preflight and pre-roll, start on time or signal, stop after silence, dated folder, keep awake, phone status and Skip today, Big clock schedule line, `osmt-cli record --schedule`.
 44. **Release v0.8.** Version 0.8.0, manual, release candidate, human checks, draft release.
 
+v0.8 shipped on 2026-12-13.
+
 ## Ask the human before
 
 - Changing `SPEC.md`, the file formats, file naming or take-numbering rules.
