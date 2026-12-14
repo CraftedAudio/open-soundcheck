@@ -600,7 +600,7 @@ fn track_of(
     DawTrack {
         name: track.name.clone(),
         color: track.color.as_deref().and_then(parse_color),
-        mix: if mix { track.mix } else { TrackMix::default() },
+        mix: if mix { *track.mix } else { TrackMix::default() },
         sections: sections
             .iter()
             .map(|(p, s)| (*p, s.mix_for(track)))

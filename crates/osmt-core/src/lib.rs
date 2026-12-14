@@ -12,6 +12,8 @@
 //! - [`daw`]: Reaper and DAWproject projects for a recording (FR-37).
 //! - [`automark`]: auto-marker settings and the song start/end detector (FR-27).
 //! - [`ConsoleSettings`]: which console channel names are read from (FR-28).
+//! - [`strip`] and [`strip_presets`]: the channel strip's settings and
+//!   factory presets (FR-48).
 //! - [`setlist`]: setlist, pacing and tap tempo (FR-29, FR-30).
 //! - [`click`]: click settings, tempo and the beat grid (FR-30).
 //! - [`segment`]: play-track segments and where they play (FR-31).
@@ -40,6 +42,8 @@ mod session;
 pub mod setlist;
 mod show;
 pub mod stats;
+pub mod strip;
+pub mod strip_presets;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
 pub use bounce::{BounceFormat, BounceItem, BounceRange, BounceSettings, BounceTags};
@@ -56,8 +60,8 @@ pub use folder::{
 };
 pub use mix::{
     clean_mix_level, clean_pan, clean_send, listen_gains, listen_gains_in, mix_gains_in,
-    mix_level_gain, pan_gains, send_gain, GainSchedule, MixEdit, MixEntry, MixSnapshot, StereoMix,
-    TrackGains, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
+    mix_level_gain, pan_gains, send_gain, BaseMix, GainSchedule, MixEdit, MixEntry, MixSnapshot,
+    StereoMix, TrackGains, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
 };
 pub use preflight::{
     preflight_file_name, preflight_html, Check, CheckKind, CheckStatus, DeviceFacts, DriveFacts,
@@ -82,6 +86,7 @@ pub use show::{
     SHOW_VERSION,
 };
 pub use stats::{FileStats, LevelStats};
+pub use strip::{LightStrip, SChannelStrip, Strip, StripKind};
 
 /// The short name used for binaries, the config directory and file prefixes.
 pub const SHORT_NAME: &str = "osmt";

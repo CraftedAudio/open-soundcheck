@@ -91,7 +91,7 @@ impl Controller {
 
     /// A track's mix as it is in effect now (the mixer shows this).
     pub fn track_mix(&self, t: &Track) -> TrackMix {
-        self.mix_in_effect().map_or(t.mix, |s| s.mix_for(t))
+        self.mix_in_effect().map_or(*t.mix, |s| s.mix_for(t))
     }
 
     /// Applies a mixer change to the listed tracks: to the base mix, or to

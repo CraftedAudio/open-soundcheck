@@ -11,7 +11,7 @@ use crate::automark::AutoMarkerSettings;
 use crate::click::ClickSettings;
 use crate::console::ConsoleSettings;
 use crate::error::{CoreError, Result};
-use crate::mix::{clean_mix_level, clean_pan, clean_send, send_gain, StereoMix, TrackMix};
+use crate::mix::{clean_mix_level, clean_pan, clean_send, send_gain, BaseMix, StereoMix};
 use crate::segment::{Anchor, Segment, Unplaced};
 use crate::setlist::Setlist;
 
@@ -146,9 +146,10 @@ pub struct Track {
     /// `mix.invert` (FR-34, v0.6) and is never written.
     #[serde(rename = "invert", default, skip_serializing)]
     legacy_invert: bool,
-    /// The track's base mix (FR-38, v0.6), used only for the stereo mix.
-    #[serde(default, skip_serializing_if = "TrackMix::is_default")]
-    pub mix: TrackMix,
+    /// The track's base mix (FR-38, v0.6) and channel strip (FR-48, v0.9),
+    /// used only for the stereo mix and bounces.
+    #[serde(default, skip_serializing_if = "BaseMix::is_default")]
+    pub mix: BaseMix,
     /// The console channel strip this track's name, color and mix come
     /// from (v0.7.1); `None`: the strip with the track's channel number.
     /// Set with [`ShowConfig::set_console_route`].
@@ -594,6 +595,16 @@ impl ShowConfig {
     /// Nothing changes if any ID is unknown.
     pub fn edit_mix(&mut self, ids: &[u32], edit: crate::MixEdit) -> Result<()> {
         self.edit_tracks(ids, |t| edit.apply(&mut t.mix))
+    }
+
+    /// Sets the channel strip of every listed track (FR-48), with its
+    /// values put in range; `None` removes it with its settings.
+    pub fn set_strip(&mut self, ids: &[u32], strip: Option<crate::Strip>) -> Result<()> {
+        let strip = strip.map(|mut s| {
+            s.repair();
+            s
+        });
+        self.edit_tracks(ids, |t| t.mix.strip.clone_from(&strip))
     }
 
     /// The stereo mix's settings (FR-38): the master level.
@@ -1076,7 +1087,7 @@ impl ShowConfig {
                 print: false,
                 send_db: 0.0,
                 legacy_invert: false,
-                mix: TrackMix::default(),
+                mix: BaseMix::default(),
                 console: None,
             });
         }

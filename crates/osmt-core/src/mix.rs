@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::strip::Strip;
+
 /// Lowest mix level in dB; a level at or below it is off (FR-38).
 pub const MIX_OFF_DB: f64 = -90.0;
 /// Highest mix level in dB (FR-38).
@@ -70,6 +72,53 @@ impl TrackMix {
     }
 }
 
+/// A track's base mix (FR-38) with its channel strip (FR-48), the track's
+/// `mix` in the show file. It reads and changes like the [`TrackMix`] it
+/// holds. Only the base mix has a strip: section snapshots and a console
+/// grab carry a plain [`TrackMix`], so they can never change it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BaseMix {
+    #[serde(flatten)]
+    mix: TrackMix,
+    /// The channel strip; `None`: Off, with no settings kept.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::strip::lenient"
+    )]
+    pub strip: Option<Strip>,
+}
+
+impl BaseMix {
+    /// Whether the mix is at its defaults and has no strip (it is then
+    /// omitted).
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Clamps and rounds the mix and the strip.
+    pub fn repair(&mut self) {
+        self.mix.repair();
+        if let Some(s) = &mut self.strip {
+            s.repair();
+        }
+    }
+}
+
+impl std::ops::Deref for BaseMix {
+    type Target = TrackMix;
+
+    fn deref(&self) -> &TrackMix {
+        &self.mix
+    }
+}
+
+impl std::ops::DerefMut for BaseMix {
+    fn deref_mut(&mut self) -> &mut TrackMix {
+        &mut self.mix
+    }
+}
+
 /// The stereo mix's settings saved in the show (FR-38): the master level.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct StereoMix {
@@ -111,7 +160,7 @@ pub fn listen_gains_in(
         .iter()
         .map(|t| {
             let sounds = !t.muted && (!solo || t.solo);
-            let mix = snapshot.map_or(t.mix, |s| s.mix_for(t));
+            let mix = snapshot.map_or(*t.mix, |s| s.mix_for(t));
             let (l, r) = if sounds { mix.gains() } else { (0.0, 0.0) };
             (t.id, l, r)
         })
@@ -128,7 +177,7 @@ pub fn mix_gains_in(
     show.tracks()
         .iter()
         .map(|t| {
-            let (l, r) = snapshot.map_or(t.mix, |s| s.mix_for(t)).gains();
+            let (l, r) = snapshot.map_or(*t.mix, |s| s.mix_for(t)).gains();
             (t.id, l, r)
         })
         .collect()
@@ -161,7 +210,7 @@ impl MixSnapshot {
                 .iter()
                 .map(|t| MixEntry {
                     track_id: t.id,
-                    mix: t.mix,
+                    mix: *t.mix,
                 })
                 .collect(),
         )
@@ -177,7 +226,7 @@ impl MixSnapshot {
 
     /// The mix of `track` in this section: its entry, else its base mix.
     pub fn mix_for(&self, track: &crate::Track) -> TrackMix {
-        self.get(track.id).unwrap_or(track.mix)
+        self.get(track.id).unwrap_or(*track.mix)
     }
 
     /// Sets (or adds) the entry for `track_id`.
@@ -219,7 +268,7 @@ impl MixSnapshot {
         let mut out = self.clone();
         for t in show.tracks() {
             if out.get(t.id).is_none() {
-                out.set(t.id, t.mix);
+                out.set(t.id, *t.mix);
             }
         }
         out

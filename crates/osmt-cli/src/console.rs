@@ -200,7 +200,7 @@ pub fn console_mix(
     } else {
         Mapping::ByChannel
     };
-    let plan = MixPlan::new(&cfg, &read, mapping, &|t| t.mix);
+    let plan = MixPlan::new(&cfg, &read, mapping, &|t| *t.mix);
     for r in &plan.rows {
         let Some(n) = r.track_number else {
             println!("{:>4}  (no track)", r.channel);

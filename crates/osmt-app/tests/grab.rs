@@ -172,7 +172,7 @@ fn grab_into_the_base_mix_and_a_song() {
     assert_eq!(ctl.grab_target_text(target), "the base mix");
     assert_eq!(grab(&mut ctl, target, -4.0), 3, "tracks 1, 2 and 4");
     let show = ctl.show().clone();
-    assert_grabbed(|id| show.track(id).unwrap().mix, -4.0, "base");
+    assert_grabbed(|id| *show.track(id).unwrap().mix, -4.0, "base");
     assert_send_untouched(&ctl);
     // The same values again change nothing.
     assert_eq!(grab(&mut ctl, target, -4.0), 0);
@@ -198,7 +198,7 @@ fn grab_into_the_base_mix_and_a_song() {
     assert_grabbed(|id| snap.get(id).unwrap(), 2.0, "song");
     let show = ctl.show().clone();
     assert_grabbed(
-        |id| show.track(id).unwrap().mix,
+        |id| *show.track(id).unwrap().mix,
         -4.0,
         "base after the song",
     );

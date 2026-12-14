@@ -252,7 +252,7 @@ fn preview_maps_like_the_name_import() {
         (4, fader(-20.0, -1.0, true)),
         (17, None), // track 3 did not answer
     ]);
-    let current = |t: &osmt_core::Track| t.mix;
+    let current = |t: &osmt_core::Track| *t.mix;
     let plan = MixPlan::new(&show, &read, Mapping::ByChannel, &current);
     let rows: HashMap<u32, _> = plan.rows.iter().map(|r| (r.channel, r)).collect();
     assert_eq!(rows[&1].track_id, Some(1));

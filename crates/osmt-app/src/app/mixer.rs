@@ -124,7 +124,7 @@ impl OsmtApp {
             .into_iter()
             .map(|t| {
                 let mut t = t.clone();
-                t.mix = self.ctl.track_mix(&t);
+                *t.mix = self.ctl.track_mix(&t);
                 t
             })
             .collect();

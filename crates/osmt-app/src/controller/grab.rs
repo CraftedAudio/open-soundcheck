@@ -78,7 +78,7 @@ impl Controller {
     /// Each track's mix in the target now, for [`MixPlan::new`].
     pub fn grab_current(&self, target: GrabTarget) -> impl Fn(&Track) -> TrackMix {
         let snap = self.grab_snapshot(target);
-        move |t: &Track| snap.as_ref().map_or(t.mix, |s| s.mix_for(t))
+        move |t: &Track| snap.as_ref().map_or(*t.mix, |s| s.mix_for(t))
     }
 
     /// Applies a grab preview to its target (FR-41). Returns how many
