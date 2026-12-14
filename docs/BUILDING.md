@@ -25,6 +25,8 @@ cargo test --workspace
 cargo run -p osmt-app --release      # the desktop app; the "Fake" host needs no audio hardware
 ```
 
+The first build downloads [VST_Craft](https://github.com/CraftedAudio/VST_Craft) at its tag `v0.2.0` from GitHub, for the channel strips' DSP (`breakers_dsp`, FR-48).
+
 [`SPEC.md`](../SPEC.md) is the specification, [`CLAUDE.md`](../CLAUDE.md) the working rules for this repository, and [`decisions.md`](decisions.md) the log of design decisions.
 
 ### Linux
