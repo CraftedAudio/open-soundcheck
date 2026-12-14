@@ -103,6 +103,10 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["disk", "s
 keepawake = "0.6.1"
 # v0.8 Preflight: whether the computer runs on battery (ISC).
 starship-battery = "0.12.0"
+# v0.9 channel strips (FR-48; maintainer-approved 2026-12-14): the DSP of both
+# strips (MIT OR Apache-2.0), pinned to a VST_Craft release tag. osmt-engine
+# only; the one git source deny.toml allows. VST_Craft is never changed for osmt.
+breakers_dsp = { git = "https://github.com/CraftedAudio/VST_Craft", tag = "v0.2.0", version = "0.2.0" }
 # Tests only: third-party WAV parser to check our files (CLAUDE.md "Testing").
 hound = "3.5.1"
 

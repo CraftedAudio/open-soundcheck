@@ -56,4 +56,8 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# A git source must be pinned to a tag (or a commit), never a branch.
+required-git-spec = "tag"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+# breakers_dsp, the channel strips' DSP (FR-48; approved 2026-12-14).
+allow-git = ["https://github.com/CraftedAudio/VST_Craft"]

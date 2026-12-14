@@ -30,6 +30,7 @@ mp3lame-encoder.workspace = true
 sysinfo.workspace = true
 keepawake.workspace = true
 starship-battery.workspace = true
+breakers_dsp.workspace = true
 
 # FR-01: ASIO is required on Windows, so every Windows build has cpal's ASIO
 # host. Needs LLVM/Clang (libclang, or LIBCLANG_PATH) and the Steinberg ASIO

@@ -489,6 +489,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "breakers_dsp"
+version = "0.2.0"
+source = "git+https://github.com/CraftedAudio/VST_Craft?tag=v0.2.0#152c16461533f1524472b5b3a16ce542f03d2e1e"
+dependencies = [
+ "craft_dsp",
+ "num-complex",
+ "realfft",
+]
+
+[[package]]
 name = "built"
 version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -873,6 +883,15 @@ dependencies = [
  "web-sys",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "craft_dsp"
+version = "0.2.0"
+source = "git+https://github.com/CraftedAudio/VST_Craft?tag=v0.2.0#152c16461533f1524472b5b3a16ce542f03d2e1e"
+dependencies = [
+ "num-complex",
+ "realfft",
 ]
 
 [[package]]
@@ -2924,6 +2943,7 @@ name = "osmt-engine"
 version = "0.8.0"
 dependencies = [
  "assert_no_alloc",
+ "breakers_dsp",
  "chrono",
  "cpal",
  "crossbeam-channel",

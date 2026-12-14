@@ -29,6 +29,9 @@
 //!   segments while recording; the [`Player`] plays segments from their
 //!   current positions.
 //!
+//! - [`StripProcessor`]: a track's channel strip (FR-48), never run in an
+//!   audio callback (NFR-15).
+//!
 //! Front ends use only this public API.
 
 mod automark;
@@ -59,6 +62,7 @@ mod recovery;
 mod report;
 mod section_mix;
 mod stereo;
+mod strip;
 
 #[cfg(windows)]
 mod asio_panel;
@@ -103,6 +107,7 @@ pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};
 pub use report::{latest_report, make_report, measure_wav, ReportEvent, Reporter};
 pub use section_mix::RAMP_SECONDS as SECTION_RAMP_SECONDS;
 pub use stereo::{MixBus, StereoOut, StereoStatus, StereoTarget, DEFAULT_STEREO_LATENCY_MS};
+pub use strip::StripProcessor;
 
 // Unit tests run the callback under assert_no_alloc; this makes any
 // allocation inside it abort the test binary.
