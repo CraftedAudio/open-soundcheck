@@ -471,6 +471,10 @@ def content():
         "The stereo mix is now summed on its own thread, so strips never touch the "
         "audio callbacks. Preflight adds a <b>Strips</b> check of their load "
         "(chapter 7).",
+        "<b>Console channels from console…</b> now also reads a Behringer X32 or Midas "
+        "M32's routing (card outputs, input blocks, User In/Out and direct outs) to "
+        "set each track's console channel; experimental until confirmed on a real "
+        "console (chapter 10).",
         "Files saved by 0.9 are still format version 2; version 0.8 opens them and "
         "plays without the strips.",
     ])
@@ -1334,8 +1338,9 @@ def content():
         "the left and right of a stereo strip; a grab then gives both its level and "
         "mute and leaves each track's pan as it is.",
         "<b>None</b>: the track is on no fader. Name imports and grabs leave it alone.",
-        "<b>Console channels from Wing…</b> (show editor; Options → Console set to the "
-        "Wing) reads the Wing's routing and fills the column for you. The track on "
+        "<b>Console channels from console…</b> (show editor; Options → Console set to "
+        "a Wing or an X32/M32) reads the console's routing and fills the column for "
+        "you. On a <b>Wing</b>, the track on "
         "channel N is recorded from USB output N; its strip is the one that mixes the "
         "same source (main or alt input, whichever is selected; stereo strips count "
         "both sources), or the strip a User Signal on that output taps. A source on "
@@ -1344,9 +1349,16 @@ def content():
         "changes until you click <b>Apply</b>. Read-only, like everything the app does "
         "with a console. Aux strips are not included. A play track plays into USB "
         "input N, so its strip is the one whose input is that USB input.",
-        "<b>Other consoles</b>: only the Wing's routing can be read for now. On an "
-        "X32/M32, dLive, Avantis or any other console, set the column by hand from "
-        "the console's routing or patch screens. The Allen &amp; Heath protocol cannot "
+        "On an <b>X32 or M32</b> (0.9; firmware 4.0 or later), the track on channel N "
+        "is recorded from card output N (1–32). Its strip is the one whose direct out "
+        "that output carries (through Outputs 1–16, P16, Aux outputs or a User Out), "
+        "or else the strip whose source is the same input, followed through the input "
+        "blocks and User Ins; a play track plays into card input N. A strip on Aux k is "
+        "taken to mix Aux In k (the console's default). Experimental until confirmed "
+        "on a real X32 or M32.",
+        "<b>Other consoles</b>: only the Wing's and X32/M32's routing can be read. On "
+        "a dLive, Avantis or any other console, set the column by hand from the "
+        "console's routing or patch screens. The Allen &amp; Heath protocol cannot "
         "report the patch, so dLive and Avantis always need the column set by hand "
         "when their patch differs from the strip order.",
         "If you re-patch the console, read the routing again.",

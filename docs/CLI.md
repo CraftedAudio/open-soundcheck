@@ -105,15 +105,20 @@ cargo run -p osmt-cli -- console-mix --kind wing --address 192.168.1.55 --show M
 
 Console channel N goes to the tracks that take it: each track's console channel, normally its channel number (`--track-order`: the Nth channel to track N). A console channel feeding several tracks (a stereo strip) gives each its level and mute and leaves their pans. Only level, pan and mute change; polarity and play tracks' send levels are left alone. A channel that does not answer within `--timeout-ms` (default 1000) is left unchanged.
 
-Find which Behringer Wing channel strip feeds each USB output (v0.7.1; read-only), for consoles whose USB outputs are routed separately from their strips:
+Find which channel strip feeds each recorder output of a Behringer Wing (USB outputs, v0.7.1) or a Behringer X32 / Midas M32 (card outputs, v0.9, firmware 4.0 or later, experimental), read-only, for consoles whose recorder outputs are routed separately from their strips:
 
 ```sh
-cargo run -p osmt-cli -- wing-routing --address 192.168.1.55                              # USB output → source → strip
-cargo run -p osmt-cli -- wing-routing --address 192.168.1.55 --show MyTour.osmt           # each track's console channel, before and after
-cargo run -p osmt-cli -- wing-routing --address 192.168.1.55 --show MyTour.osmt --save    # save them in the show
+cargo run -p osmt-cli -- console-routing --kind wing --address 192.168.1.55                            # output → source → strip
+cargo run -p osmt-cli -- console-routing --kind x32 --address 192.168.1.50 --show MyTour.osmt          # each track's console channel, before and after
+cargo run -p osmt-cli -- console-routing --kind x32 --address 192.168.1.50 --show MyTour.osmt --save   # save them in the show
 ```
 
-The track on channel N is recorded from USB output N. Its strip is the one a User Signal on that output taps, or the strip whose active input is the output's source; a source on no strip gives *none* (names and the grab leave that track alone), and a source on several strips leaves the track unchanged (pick in the app's Show editor → Console channels from Wing…). A play track on channel N plays into USB input N, so its strip is the one whose input is that USB input (v0.7.2).
+`wing-routing --address …` is the same as `console-routing --kind wing`. Other consoles (Yamaha, dLive, Avantis) cannot report their routing: set their console channels by hand in the app's Show editor.
+
+- **Wing:** the track on channel N is recorded from USB output N. Its strip is the one a User Signal on that output taps, or the strip whose active input is the output's source. A play track on channel N plays into USB input N, so its strip is the one whose input is that USB input (v0.7.2).
+- **X32/M32:** the track on channel N is recorded from card output N (1–32). Its strip is the one whose direct out the output carries (through Outputs 1–16, P16, Aux outputs or a User Out), or the strip whose source is the same input (through the input blocks, or the playback blocks when the routing switch is on playback, and User Ins). A play track on channel N plays into card input N.
+
+A source on no strip gives *none* (names and the grab leave that track alone), and a source on several strips leaves the track unchanged (pick in the app's Show editor → Console channels from console…).
 
 To check what a Wing actually answers (for bug reports), `wing-raw` prints each query's address with the raw reply (type tags and values), read-only:
 
