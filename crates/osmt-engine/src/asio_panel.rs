@@ -22,12 +22,23 @@ const ASE_NOT_PRESENT: i32 = -1000;
 
 #[cfg(target_env = "msvc")]
 extern "C" {
-    // `ASIOError ASIOControlPanel(void)` from the SDK's common/asio.h, a C++
-    // function, so its MSVC-decorated name (`long __cdecl (void)`).
-    // `ASIOError` is `long`, 32 bits on Windows.
-    #[link_name = "?ASIOControlPanel@@YAJXZ"]
+    // `ASIOError ASIOControlPanel(void)` from the SDK's common/asio.h.
+    // `ASIOError` is 32 bits on Windows (`long` up to SDK 2.3.4, `int32_t`
+    // from 2.3.5). SDK 2.3.5 declares it `extern "C"`, so it links by its
+    // plain name; earlier SDKs compile it as C++, see `ALTERNATE_NAME`.
+    #[link_name = "ASIOControlPanel"]
     fn asio_control_panel() -> i32;
 }
+
+/// A linker directive in this object file: if no `ASIOControlPanel` C
+/// symbol exists (ASIO SDK 2.3.4 and earlier, where it is a C++ function),
+/// MSVC's linker uses its decorated name (`long __cdecl (void)`) instead.
+/// It must sit in the same module as the call so the object that needs the
+/// symbol also carries the directive. Trailing space separates directives.
+#[cfg(target_env = "msvc")]
+#[link_section = ".drectve"]
+#[used]
+static ALTERNATE_NAME: [u8; 57] = *b"/ALTERNATENAME:ASIOControlPanel=?ASIOControlPanel@@YAJXZ ";
 
 /// Opens the driver's own settings window for an ASIO `device`, whose
 /// input stream must be open (the app keeps one open while a device is

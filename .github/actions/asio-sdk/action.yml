@@ -47,5 +47,12 @@ runs:
         Write-Host "ASIO SDK: $sdk"
         Get-Content (Join-Path $sdk "changes.txt") -TotalCount 2 -ErrorAction SilentlyContinue
         "CPAL_ASIO_DIR=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        # ASIO SDK 2.3.5 headers include "host/pc/asiolist.h" from the SDK
+        # root, which asio-sys 0.4.0 does not put on the include path. Add it
+        # for the C++ build (cc) and the bindings (bindgen). Forward slashes:
+        # bindgen splits its extra args shell-style and eats backslashes.
+        $inc = "-I" + ($sdk -replace '\\', '/')
+        "CXXFLAGS=$inc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        "BINDGEN_EXTRA_CLANG_ARGS=$inc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "dir=$sdk" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "zip=$dest\asiosdk.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
