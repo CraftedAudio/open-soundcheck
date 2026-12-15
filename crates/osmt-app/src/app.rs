@@ -405,6 +405,11 @@ impl OsmtApp {
         self.strip_editor.open(track_id);
     }
 
+    /// Closes the strip editor.
+    pub fn close_strip_editor(&mut self) {
+        self.strip_editor = strip_editor::StripEditor::default();
+    }
+
     /// The track the strip editor is open on.
     pub fn strip_editor_track(&self) -> Option<u32> {
         self.strip_editor.track()

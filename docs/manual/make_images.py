@@ -49,7 +49,7 @@ CROPS = {
     "setlist-bar": ("readme-hero", (0, 98, 1545, 136)),
     "play-tracks": ("readme-hero", (0, 170, 1540, 360)),
     "export-daw": ("readme-export-daw", (704, 482, 1296, 768)),
-    "mixer": ("readme-mixer", (0, 140, 1536, 1012)),
+    "mixer": ("readme-mixer", (0, 140, 1536, 1040)),
     "stereo": ("readme-stereo", (18, 26, 572, 430)),
     "grab": ("readme-grab", (18, 448, 798, 1100)),
     "bounce": ("readme-bounce", (18, 20, 572, 470)),
@@ -58,6 +58,8 @@ CROPS = {
     "big-clock": ("readme-clock", (18, 20, 922, 526)),
     "preflight": ("readme-preflight", (18, 20, 722, 756)),
     "schedule": ("readme-schedule", (744, 160, 1642, 456)),
+    "strip": ("readme-strip", (20, 450, 920, 1222)),
+    "strip-light": ("readme-strip-light", (20, 450, 920, 1222)),
 }
 
 # Window tour: number -> centre of its badge on the hero shot.
@@ -89,7 +91,8 @@ def main(shots: Path, fonts: Path):
                  "export-selection", "export-sections", "about", "remote",
                  "readme-hero", "readme-setlist", "readme-export-daw", "readme-mixer",
                  "readme-stereo", "readme-grab", "readme-bounce", "readme-bounce-done",
-                 "readme-share", "readme-clock", "readme-preflight", "readme-schedule"]:
+                 "readme-share", "readme-clock", "readme-preflight", "readme-schedule",
+                 "readme-strip", "readme-strip-light"]:
         src = shots / f"{name}.png"
         if not src.exists():
             src = shots / f"{name}.ppm"

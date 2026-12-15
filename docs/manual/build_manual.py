@@ -1570,6 +1570,10 @@ def content():
          "then input and output gain and a limiter.", "About five times Light: "
          "40 to 75 tracks per core"],
     ], [1.0 * inch, CONTENT_W - 2.4 * inch, 1.4 * inch]))
+    s.append(picture("strip", "The strip editor: the singer's S-Channel strip with "
+                     "the Lead Vocal preset, its EQ curve, module order and meters."))
+    s.append(picture("strip-light", "A Light strip with the Toms preset.",
+                     width=4.6 * inch))
     s += bullets([
         "<b>Where it sounds</b>: only in the stereo mix and in bounces (chapter 14), "
         "before the fader, pan, polarity and mute. Never on the device outputs, a "

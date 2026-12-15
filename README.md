@@ -58,7 +58,7 @@ Anything your computer sees as a multichannel interface works: console USB inter
 <p align="center"><img alt="Lane headers with track number, name, channel, arm, mute, solo and a meter" src="assets/screenshots/lane-headers.png" width="360"></p>
 
 - **A lane per track** with its waveform drawn live while recording, a marker ruler and a meter. Color tracks by group and drag lanes into the order you think in.
-- **Names and colors from the console**, read-only: Behringer X32/M32 and Wing, Yamaha TF, QL, CL, DM3 and DM7, Allen & Heath dLive and Avantis, or a CSV or pasted list from any other desk. A preview shows what changes before anything does. When the recorder's channels don't follow the console's channel strips, each track can name its own console channel; on a Behringer Wing the app reads that from the USB routing.
+- **Names and colors from the console**, read-only: Behringer X32/M32 and Wing, Yamaha TF, QL, CL, DM3 and DM7, Allen & Heath dLive and Avantis, or a CSV or pasted list from any other desk. A preview shows what changes before anything does. When the recorder's channels don't follow the console's channel strips, each track can name its own console channel; on a Behringer Wing (and, experimentally, an X32/M32) the app reads that from the console's routing.
 - **Your channel list is not your interface.** A show has 1 to 256 tracks, each mapped to an input number. Shows are reusable: open last night's show, pick a new folder, record.
 - **Meter bridge** for the line check, each meter labeled with the track name and channel:
 
@@ -98,6 +98,9 @@ Anything your computer sees as a multichannel interface works: console USB inter
 - **Stereo mix** to headphones or a second output: check the recording while the show runs, or play back the whole show without the PA. A second device's clock drift is corrected; if it fails, only the stereo mix stops.
 - **Section mixes**: a mix per song or marker, switched on the marker's exact sample. Songs in the setlist carry their mix to the next show.
 - **Grab mix** reads every input's fader, mute and pan from an X32/M32, Wing or Yamaha console, with a preview, read-only like everything else.
+- **Channel strips** for the headphone mix and the bounces: a light console strip (filters, four-band EQ, compressor, gate) or a full S-Channel strip (Pre, Gate, De-esser, EQ and Compressor in any order, and a limiter) on any track, with factory and user presets, copy and paste. The recording, the device outputs and the console never hear them.
+
+<p align="center"><img alt="The strip editor: an S-Channel strip with the Lead Vocal preset, its EQ curve, module order and gain-reduction meters" src="assets/screenshots/strip.png" width="720"></p>
 
 ### Run it from your phone
 

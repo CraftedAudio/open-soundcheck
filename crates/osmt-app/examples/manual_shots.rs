@@ -615,6 +615,26 @@ fn readme_setup(ctl: &mut Controller, work: &Path, audio: &[Vec<f32>]) {
         ctl.set_track_mode(id, TrackMode::Play).unwrap();
     }
     ctl.set_send(&[STEM], -3.0).unwrap();
+    // Channel strips (FR-48), as in SPEC use case 12: Light on the toms
+    // and overheads, S-Channel with the Lead Vocal preset on the singer.
+    let preset = |kind, name: &str| {
+        osmt_core::strip_presets::factory_presets(kind)
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap()
+            .strip
+    };
+    use osmt_core::StripKind::{Light, SChannel};
+    for (ids, strip) in [
+        (&[6u32, 7, 8][..], preset(Light, "Toms")),
+        (&[9, 10][..], preset(Light, "Overheads")),
+        (&[1, 2][..], preset(Light, "Kick")),
+        (&[16][..], preset(SChannel, "Lead Vocal")),
+    ] {
+        for &id in ids {
+            ctl.apply_strip_preset(id, &strip).unwrap();
+        }
+    }
     ctl.edit_setlist(|l| {
         l.paste("Opener\nBallad\nCloser\nEncore");
         for (song, (target, bpm)) in
@@ -799,13 +819,39 @@ impl Shots {
                 self.app.stereo.open = true;
                 if t > 1.5 {
                     self.shoot(ctx, "readme-stereo");
+                    self.step = 50;
+                    self.since = Instant::now();
+                }
+            }
+            // The strip editor (FR-48) on the singer's S-Channel and on a
+            // tom's Light strip, with the stereo mix on so the meters move.
+            50 => {
+                if t < 0.1 {
+                    self.app.stereo.open = false;
+                    self.app.open_strip_editor(16);
+                }
+                if t > 2.5 {
+                    self.shoot(ctx, "readme-strip");
                     self.next();
                 }
+            }
+            51 => {
+                if t < 0.1 {
+                    self.app.open_strip_editor(6);
+                }
+                if t > 2.5 {
+                    self.shoot(ctx, "readme-strip-light");
+                    self.next();
+                }
+            }
+            52 => {
+                self.app.close_strip_editor();
+                self.step = 42;
+                self.since = Instant::now();
             }
             // A grab preview (FR-41) from a simulated Yamaha TF read.
             42 => {
                 if t < 0.1 {
-                    self.app.stereo.open = false;
                     self.app.ctl.set_stereo_on(false);
                     self.app
                         .open_grab_preview(osmt_app::controller::GrabTarget::Base, grab_read());
