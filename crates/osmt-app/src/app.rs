@@ -2501,7 +2501,7 @@ Click to switch on or off; right-click for the length.",
                     "Read which Wing channel strip feeds each USB output, so names, colors and the mix grab come from the right strip",
                 )
                 .on_disabled_hover_text(
-                    "Set Options → Console to a Behringer Wing. For other consoles, set each track's console channel in the Console column.",
+                    "Set Options → Console to a Behringer Wing. Only the Wing's routing can be read for now. For other consoles (X32/M32, dLive, Avantis…), set each track's console channel in the Console column from the console's routing or patch screens.",
                 )
                 .clicked()
             {

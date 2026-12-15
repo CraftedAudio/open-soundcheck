@@ -57,8 +57,10 @@ impl TrackMode {
 /// Which console channel strip a track's fader, name and color come from
 /// (`console_channel` in the show config, v0.7.1). Without one a track
 /// takes console channel N for its channel N. Needed when the recorder's
-/// channels do not follow the console's strips, e.g. a Behringer Wing
-/// whose USB outputs are routed separately from its channel strips.
+/// channels do not follow the console's strips: most digital consoles
+/// (Behringer Wing and X32, Midas M32, Allen & Heath dLive, Avantis, SQ
+/// and Qu, Yamaha with Dante) route their recording outputs separately
+/// from their channel strips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConsoleRoute {
     /// This console channel strip (1-based).

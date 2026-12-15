@@ -1318,11 +1318,15 @@ def content():
         "<i>Options → Console</i> is saved in the show.",
     ])
     h2(s, "Console channel per track")
-    s.append(p("The recorder's channel 5 is not always the console's channel strip 5. On a "
-               "Behringer Wing, for example, the USB outputs are routed separately from "
-               "the strips: USB 5 may carry an input that is mixed on strip 12, or one that "
-               "is on no strip at all. The show editor's <b>Console</b> column says which "
-               "strip each track's name, color and fader come from."))
+    s.append(p("The recorder's channel 5 is not always the console's channel strip 5. Most "
+               "digital consoles route their recording outputs separately from the strips: "
+               "USB or card output 5 may carry an input that is mixed on strip 12, or one "
+               "that is on no strip at all. This is the case on the Behringer Wing, the "
+               "Behringer X32 and Midas M32 (card routing and User Outs), Allen &amp; Heath "
+               "dLive and Avantis (socket and output patching), Allen &amp; Heath SQ and Qu "
+               "(USB patching) and Yamaha consoles with Dante patching. The show editor's "
+               "<b>Console</b> column says which strip each track's name, color and fader "
+               "come from."))
     s += bullets([
         "<b>Same as channel</b> (the default, shown grey): the strip with the track's "
         "channel number, as before.",
@@ -1340,6 +1344,11 @@ def content():
         "changes until you click <b>Apply</b>. Read-only, like everything the app does "
         "with a console. Aux strips are not included. A play track plays into USB "
         "input N, so its strip is the one whose input is that USB input.",
+        "<b>Other consoles</b>: only the Wing's routing can be read for now. On an "
+        "X32/M32, dLive, Avantis or any other console, set the column by hand from "
+        "the console's routing or patch screens. The Allen &amp; Heath protocol cannot "
+        "report the patch, so dLive and Avantis always need the column set by hand "
+        "when their patch differs from the strip order.",
         "If you re-patch the console, read the routing again.",
         "The console channels are saved in the show; version 0.7.0 and older ignore them.",
     ])
