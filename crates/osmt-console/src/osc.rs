@@ -16,6 +16,11 @@
 //!   color, so those come from `/io/in/G/K/name` and `/col` of its active
 //!   input (`/ch/N/in/conn/…`, `/ch/N/in/set/altsrc`) (v0.7.2).
 //!
+//! Routing read (v0.9, X32/M32 firmware 4.0+, see `x32_routing`):
+//! `/config/routing/routswitch`, `/config/routing/IN|PLAY|CARD/1-8`…`25-32`,
+//! `/config/userrout/in|out/KK`, `/outputs/main|p16|aux/NN/src` and
+//! `/ch/NN/config/source`, each → `,i`.
+//!
 //! Mix grab (FR-41, v0.6), sent once per channel when the user grabs:
 //!
 //! - X32: `/ch/NN/mix/fader` → `,f` 0.0–1.0 on the X32 fader law;
@@ -64,7 +69,33 @@ pub enum X32Query {
     On(u32),
     /// `/ch/NN/mix/pan` for channel 1–32 (mix grab, FR-41).
     Pan(u32),
+    /// `/config/routing/routswitch`: 0 record, 1 playback (routing read,
+    /// v0.9; firmware 4.0+).
+    RoutingSwitch,
+    /// `/config/routing/IN/1-8`…`25-32` for block 0–3: what feeds In 1–32.
+    InputBlock(u32),
+    /// `/config/routing/PLAY/1-8`…`25-32` for block 0–3: what feeds In
+    /// 1–32 on playback.
+    PlayBlock(u32),
+    /// `/config/routing/CARD/1-8`…`25-32` for block 0–3: what the card
+    /// outputs carry.
+    CardBlock(u32),
+    /// `/config/userrout/in/KK` for User In 1–32.
+    UserIn(u32),
+    /// `/config/userrout/out/KK` for User Out 1–48.
+    UserOut(u32),
+    /// `/outputs/main/NN/src` for Output 1–16.
+    OutputSource(u32),
+    /// `/outputs/p16/NN/src` for P16 output 1–16.
+    P16Source(u32),
+    /// `/outputs/aux/NN/src` for Aux output 1–6.
+    AuxOutSource(u32),
+    /// `/ch/NN/config/source` for channel 1–32: the strip's input.
+    ChannelSource(u32),
 }
+
+/// The block names of `/config/routing/IN`, `PLAY` and `CARD`.
+const X32_BLOCKS: [&str; 4] = ["1-8", "9-16", "17-24", "25-32"];
 
 impl X32Query {
     /// The OSC address.
@@ -78,6 +109,16 @@ impl X32Query {
             X32Query::Fader(n) => format!("/ch/{n:02}/mix/fader"),
             X32Query::On(n) => format!("/ch/{n:02}/mix/on"),
             X32Query::Pan(n) => format!("/ch/{n:02}/mix/pan"),
+            X32Query::RoutingSwitch => "/config/routing/routswitch".to_owned(),
+            X32Query::InputBlock(b) => format!("/config/routing/IN/{}", x32_block(b)),
+            X32Query::PlayBlock(b) => format!("/config/routing/PLAY/{}", x32_block(b)),
+            X32Query::CardBlock(b) => format!("/config/routing/CARD/{}", x32_block(b)),
+            X32Query::UserIn(k) => format!("/config/userrout/in/{k:02}"),
+            X32Query::UserOut(k) => format!("/config/userrout/out/{k:02}"),
+            X32Query::OutputSource(k) => format!("/outputs/main/{k:02}/src"),
+            X32Query::P16Source(k) => format!("/outputs/p16/{k:02}/src"),
+            X32Query::AuxOutSource(k) => format!("/outputs/aux/{k:02}/src"),
+            X32Query::ChannelSource(n) => format!("/ch/{n:02}/config/source"),
         }
     }
 
@@ -90,8 +131,28 @@ impl X32Query {
             v.extend([X32Query::Fader(n), X32Query::On(n), X32Query::Pan(n)]);
         }
         v.extend((0..X32_SCENES).map(X32Query::SceneName));
+        v.push(X32Query::RoutingSwitch);
+        for b in 0..X32_BLOCKS.len() as u32 {
+            v.extend([
+                X32Query::InputBlock(b),
+                X32Query::PlayBlock(b),
+                X32Query::CardBlock(b),
+            ]);
+        }
+        v.extend((1..=crate::x32_routing::X32_USER_INS).map(X32Query::UserIn));
+        v.extend((1..=crate::x32_routing::X32_USER_OUTS).map(X32Query::UserOut));
+        for k in 1..=crate::x32_routing::X32_OUTPUTS {
+            v.extend([X32Query::OutputSource(k), X32Query::P16Source(k)]);
+        }
+        v.extend((1..=crate::x32_routing::X32_AUX_OUTPUTS).map(X32Query::AuxOutSource));
+        v.extend((1..=X32_CHANNELS).map(X32Query::ChannelSource));
         v
     }
+}
+
+/// A routing block's name (`1-8`…`25-32`); blocks past 3 are clamped to 3.
+fn x32_block(b: u32) -> &'static str {
+    X32_BLOCKS[(b as usize).min(X32_BLOCKS.len() - 1)]
 }
 
 /// Every message the Wing client can send: queries and the change
@@ -797,7 +858,29 @@ mod tests {
         assert_eq!(WingQuery::Fader(1).address(), "/ch/1/fdr");
         assert_eq!(WingQuery::Mute(40).address(), "/ch/40/mute");
         assert_eq!(WingQuery::Pan(7).address(), "/ch/7/pan");
-        assert_eq!(X32Query::all().len(), 262);
+        assert_eq!(X32Query::all().len(), 262 + 1 + 12 + 32 + 48 + 32 + 6 + 32);
+        assert_eq!(
+            X32Query::RoutingSwitch.address(),
+            "/config/routing/routswitch"
+        );
+        assert_eq!(X32Query::InputBlock(0).address(), "/config/routing/IN/1-8");
+        assert_eq!(
+            X32Query::PlayBlock(3).address(),
+            "/config/routing/PLAY/25-32"
+        );
+        assert_eq!(
+            X32Query::CardBlock(1).address(),
+            "/config/routing/CARD/9-16"
+        );
+        assert_eq!(X32Query::UserIn(7).address(), "/config/userrout/in/07");
+        assert_eq!(X32Query::UserOut(48).address(), "/config/userrout/out/48");
+        assert_eq!(X32Query::OutputSource(1).address(), "/outputs/main/01/src");
+        assert_eq!(X32Query::P16Source(16).address(), "/outputs/p16/16/src");
+        assert_eq!(X32Query::AuxOutSource(6).address(), "/outputs/aux/06/src");
+        assert_eq!(
+            X32Query::ChannelSource(32).address(),
+            "/ch/32/config/source"
+        );
         assert_eq!(
             WingQuery::all().len(),
             203 + 40 * 6 + 48 * 2 + 48 * 2 + 40 + 440 * 2

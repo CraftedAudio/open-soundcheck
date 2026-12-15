@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! **Console channels from the Wing** (v0.7.1): reads which channel strip
-//! feeds each USB output of a Behringer Wing on a background thread
-//! (read-only queries), shows each track's console channel before and
-//! after, lets the user pick for tracks whose source is on several strips,
-//! and applies it to the show. Names, colors and the mix grab then follow
-//! each track's console channel.
+//! **Console channels from the console** (v0.7.1 Wing, v0.9 X32/M32):
+//! reads which channel strip feeds each recorder output of the console set
+//! in Options → Console on a background thread (read-only queries), shows
+//! each track's console channel before and after, lets the user pick for
+//! tracks whose source is on several strips, and applies it to the show.
+//! Names, colors and the mix grab then follow each track's console channel.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,8 +14,8 @@ use std::sync::Arc;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Color32, RichText, Ui};
 use osmt_console::{
-    read_wing_routing, ConsoleKind, ConsoleRoute, ConsoleSettings, RouteRow, UsbStrip, WingRouting,
-    MIX_TIMEOUT, WING_USB_OUTPUTS,
+    read_console_routing, supports_routing_read, ConsoleKind, ConsoleRoute, ConsoleRouting,
+    ConsoleSettings, RouteRow, UsbStrip, MIX_TIMEOUT,
 };
 
 use super::OsmtApp;
@@ -25,7 +25,7 @@ const WARN: Color32 = Color32::from_rgb(230, 160, 60);
 
 enum JobMsg {
     Progress(usize, usize),
-    Done(Result<WingRouting, String>),
+    Done(Result<Box<ConsoleRouting>, String>),
 }
 
 struct RoutingJob {
@@ -39,7 +39,7 @@ struct RoutingJob {
 pub struct RoutingWindow {
     open: bool,
     job: Option<RoutingJob>,
-    read: Option<WingRouting>,
+    read: Option<ConsoleRouting>,
     error: Option<String>,
     /// Strips the user picked for ambiguous tracks, by track ID.
     picks: BTreeMap<u32, ConsoleRoute>,
@@ -51,16 +51,16 @@ impl RoutingWindow {
         self.read = None;
         self.error = None;
         self.picks.clear();
-        if console.kind != ConsoleKind::Wing {
+        if !supports_routing_read(console.kind) {
             self.error = Some(format!(
-                "Reading the routing works with a Behringer Wing (Options → Console is set to {}). \
-                 For other consoles, set each track's console channel in the Show editor.",
+                "{} cannot report its routing. Set each track's console channel in the Show \
+                 editor's Console column, from the console's routing or patch screens.",
                 console.kind.label()
             ));
             return;
         }
         if console.address.trim().is_empty() {
-            self.error = Some("Set the Wing's address first (Options → Console).".into());
+            self.error = Some("Set the console's address first (Options → Console).".into());
             return;
         }
         let (tx, rx) = crossbeam_channel::unbounded();
@@ -68,14 +68,14 @@ impl RoutingWindow {
         let stop = cancel.clone();
         let ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
-            .name("osmt-wing-routing".into())
+            .name("osmt-console-routing".into())
             .spawn(move || {
-                let r = read_wing_routing(&console, MIX_TIMEOUT, &mut |d, t| {
+                let r = read_console_routing(&console, MIX_TIMEOUT, &mut |d, t| {
                     let _ = tx.send(JobMsg::Progress(d, t));
                     ctx.request_repaint();
                     !stop.load(Ordering::Relaxed)
                 });
-                let _ = tx.send(JobMsg::Done(r.map_err(|e| e.to_string())));
+                let _ = tx.send(JobMsg::Done(r.map(Box::new).map_err(|e| e.to_string())));
                 ctx.request_repaint();
             });
         match spawned {
@@ -100,7 +100,7 @@ impl RoutingWindow {
                 Ok(JobMsg::Done(r)) => {
                     self.job = None;
                     match r {
-                        Ok(read) => self.read = Some(read),
+                        Ok(read) => self.read = Some(*read),
                         Err(e) => self.error = Some(e),
                     }
                     return;
@@ -132,7 +132,7 @@ pub(super) fn route_text(route: Option<ConsoleRoute>, channel: u32) -> String {
 }
 
 impl OsmtApp {
-    /// Opens the Console channels window and starts reading the Wing.
+    /// Opens the Console channels window and starts reading the console.
     pub(super) fn start_routing(&mut self, ctx: &egui::Context) {
         self.routing.open = true;
         let console = self.ctl.console_settings();
@@ -141,10 +141,10 @@ impl OsmtApp {
 
     /// Opens the Console channels window with a read already made, at its
     /// preview (headless tests).
-    pub fn open_routing_preview(&mut self, read: WingRouting) {
+    pub fn open_routing_preview(&mut self, read: impl Into<ConsoleRouting>) {
         self.close_routing();
         self.routing.open = true;
-        self.routing.read = Some(read);
+        self.routing.read = Some(read.into());
     }
 
     /// Whether the Console channels window is open.
@@ -164,7 +164,7 @@ impl OsmtApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Console channels from the Wing")
+        egui::Window::new("Console channels from the console")
             .open(&mut open)
             .default_width(680.0)
             .default_height(540.0)
@@ -179,15 +179,32 @@ impl OsmtApp {
         ui.label(
             RichText::new(
                 "Which channel strip each track's name, color and fader come from, \
-                 found from the Wing's routing.",
+                 found from the console's routing.",
             )
             .strong(),
         );
-        ui.label(format!(
-            "The track on channel N is recorded from USB output N (1–{WING_USB_OUTPUTS}). \
-             Its strip is the one that mixes the same source, or the strip a User Signal \
-             taps. Read-only: nothing on the Wing changes."
-        ));
+        // What the read is about: the read's console once there is one.
+        let kind = self
+            .routing
+            .read
+            .as_ref()
+            .map_or(console.kind, ConsoleRouting::kind);
+        let how = match kind {
+            ConsoleKind::X32 => {
+                "The track on channel N is recorded from card output N (1–32). Its strip is \
+                 the one whose direct out the output carries, or the one whose source is the \
+                 same input (through the input blocks and User In/Out). A play track plays \
+                 into card input N. Experimental until confirmed on a real X32 or M32 \
+                 (firmware 4.0 or later). Read-only: nothing on the console changes."
+            }
+            ConsoleKind::Wing => {
+                "The track on channel N is recorded from USB output N (1–48). Its strip is \
+                 the one that mixes the same source, or the strip a User Signal taps. A play \
+                 track plays into USB input N. Read-only: nothing on the Wing changes."
+            }
+            _ => "Only the Wing's and the X32/M32's routing can be read.",
+        };
+        ui.label(how);
         ui.horizontal(|ui| {
             ui.label(format!("{} at {}", console.kind.label(), console.address));
             let busy = self.routing.job.is_some();
@@ -281,6 +298,8 @@ impl OsmtApp {
         }
         ui.separator();
         let rows = plan.rows.clone();
+        let out = read.output_name();
+        let header_out = format!("{out} out");
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -291,8 +310,8 @@ impl OsmtApp {
                     .show(ui, |ui| {
                         for h in [
                             "Track",
-                            "USB out",
-                            "Source on the Wing",
+                            header_out.as_str(),
+                            "Source on the console",
                             "Console channel",
                             "",
                         ] {
@@ -300,18 +319,18 @@ impl OsmtApp {
                         }
                         ui.end_row();
                         for row in &rows {
-                            self.routing_row(ui, row);
+                            self.routing_row(ui, row, out);
                         }
                     });
             });
     }
 
-    fn routing_row(&mut self, ui: &mut Ui, row: &RouteRow) {
+    fn routing_row(&mut self, ui: &mut Ui, row: &RouteRow, out: &str) {
         ui.label(format!("{} {}", row.track_number, row.track_name));
         let old = route_text(row.old, row.channel);
         let Some(found) = &row.found else {
             ui.label(format!("{}", row.channel));
-            ui.label(RichText::new("above the Wing's USB outputs").weak());
+            ui.label(RichText::new(format!("above the console's {out} outputs")).weak());
             ui.label(RichText::new(old).weak());
             ui.label("");
             ui.end_row();

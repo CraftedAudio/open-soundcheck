@@ -2494,15 +2494,20 @@ Click to switch on or off; right-click for the length.",
             if ui.button("Import names…").clicked() {
                 self.console.import_open = true;
             }
-            let wing = self.ctl.console_settings().kind == osmt_console::ConsoleKind::Wing;
+            let kind = self.ctl.console_settings().kind;
             if ui
-                .add_enabled(wing, Button::new("Console channels from Wing…"))
-                .on_hover_text(
-                    "Read which Wing channel strip feeds each USB output, so names, colors and the mix grab come from the right strip",
+                .add_enabled(
+                    osmt_console::supports_routing_read(kind),
+                    Button::new("Console channels from console…"),
                 )
-                .on_disabled_hover_text(
-                    "Set Options → Console to a Behringer Wing. Only the Wing's routing can be read for now. For other consoles (X32/M32, dLive, Avantis…), set each track's console channel in the Console column from the console's routing or patch screens.",
-                )
+                .on_hover_text(format!(
+                    "Read which {} channel strip feeds each recorder output, so names, colors and the mix grab come from the right strip",
+                    kind.label()
+                ))
+                .on_disabled_hover_text(format!(
+                    "{} cannot report its routing. Only a Behringer Wing's or X32/M32's routing can be read (Options → Console). For other consoles (dLive, Avantis, Yamaha…), set each track's console channel in the Console column from the console's routing or patch screens.",
+                    kind.label()
+                ))
                 .clicked()
             {
                 let ctx = ui.ctx().clone();

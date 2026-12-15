@@ -16,8 +16,11 @@
 //! - [`read_console_mix`] and [`MixPlan`]: grabbing the fader levels,
 //!   mutes and pans of an X32/M32, Wing or Yamaha console for the mixer
 //!   (FR-41, v0.6), read-only.
-//! - [`read_wing_routing`] and [`RoutePlan`]: which Wing channel strip
-//!   feeds each USB output, for each track's console channel (v0.7.1).
+//! - [`read_console_routing`] and [`RoutePlan`]: which channel strip
+//!   feeds each recorder output, for each track's console channel: a
+//!   Behringer Wing's USB outputs ([`read_wing_routing`], v0.7.1) or a
+//!   Behringer X32 / Midas M32's card outputs ([`read_x32_routing`], v0.9).
+//!   Other consoles cannot report their routing.
 //!
 //! Console colors map to the nearest FR-25 preset ([`colors`]).
 //!
@@ -31,8 +34,10 @@ mod import;
 mod mix;
 mod osc;
 mod read;
+mod routing;
 mod watch;
 mod wing_routing;
+mod x32_routing;
 mod yamaha;
 
 pub use allen_heath::{ah_channel_count, AhQuery, AVANTIS_CHANNELS, DLIVE_CHANNELS};
@@ -50,10 +55,18 @@ pub use osc::{
 pub use read::{
     preflight_console, read_channels, read_console, resolve_address, ConsoleRead, DEFAULT_TIMEOUT,
 };
+pub use routing::{
+    read_console_routing, supports_routing_read, ConsoleRouting, RoutePlan, RouteRow, UsbMatch,
+    UsbStrip,
+};
 pub use watch::{scene_marker_name, SceneWatch, WatchEvent, WatchTiming};
 pub use wing_routing::{
-    read_wing_routing, RoutePlan, RouteRow, StripInput, UsbMatch, UsbStrip, WingRouting,
-    WingSource, WING_USB_OUTPUTS, WING_USER_SIGNALS,
+    read_wing_routing, StripInput, WingRouting, WingSource, WING_USB_OUTPUTS, WING_USER_SIGNALS,
+};
+pub use x32_routing::{
+    card_block_tap, input_block_tap, output_source, read_x32_routing, strip_source, user_in_tap,
+    user_out_tap, X32Input, X32OutputSource, X32Routing, X32StripSource, X32Tap, X32_AUX_OUTPUTS,
+    X32_CARD_OUTPUTS, X32_OUTPUTS, X32_ROUTING_BLOCKS, X32_USER_INS, X32_USER_OUTS,
 };
 pub use yamaha::{yamaha_channel_limit, SceneBook, SceneNumber, YamahaQuery, YAMAHA_MAX_CHANNELS};
 

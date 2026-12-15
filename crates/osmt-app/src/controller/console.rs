@@ -122,7 +122,7 @@ impl Controller {
         Ok(())
     }
 
-    /// Applies console channels read from a Wing's routing ([`RoutePlan`]
+    /// Applies console channels read from a console's routing ([`RoutePlan`]
     /// made from the current show), with `picks` for the ambiguous tracks
     /// the user resolved. Refused while recording. Returns how many tracks
     /// changed.
@@ -136,7 +136,7 @@ impl Controller {
         }
         let n = self.edit_show(|s| plan.apply(s, picks))?;
         self.info(format!(
-            "Console channels read from the Wing's routing: {n} tracks changed."
+            "Console channels read from the console's routing: {n} tracks changed."
         ));
         Ok(n)
     }

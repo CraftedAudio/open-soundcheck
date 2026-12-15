@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use osmt_console::{
-    read_console, read_console_mix, read_wing_raw, read_wing_routing, scene_marker_name,
+    read_console, read_console_mix, read_console_routing, read_wing_raw, scene_marker_name,
     ConsoleKind, ConsoleMixRead, ConsoleRoute, ConsoleSettings, Mapping, MixPlan, SceneWatch,
     UsbStrip, WatchEvent, WatchTiming, WingQuery, WING_CHANNELS, WING_USB_OUTPUTS,
     WING_USER_SIGNALS,
@@ -259,19 +259,22 @@ fn strip_text(s: &UsbStrip) -> String {
     }
 }
 
-/// Reads a Wing's routing and prints which strip feeds each USB output; with
-/// a show, prints each track's console channel before and after and, with
-/// `save`, saves them in the show.
-pub fn wing_routing(
-    address: &str,
+/// Reads a Wing's or X32/M32's routing and prints which strip feeds each
+/// recorder output (USB on a Wing, card on an X32); with a show, prints
+/// each track's console channel before and after and, with `save`, saves
+/// them in the show.
+pub fn console_routing(
+    console: &ConsoleSettings,
     show: Option<&Path>,
     save: bool,
     timeout: Duration,
 ) -> Result<()> {
-    let console = ConsoleSettings::new(ConsoleKind::Wing, address);
-    eprintln!("Reading the routing of {} (read-only)…", describe(&console));
+    eprintln!("Reading the routing of {} (read-only)…", describe(console));
+    if console.kind == ConsoleKind::X32 {
+        eprintln!("  X32/M32 routing is experimental until confirmed on a real console (firmware 4.0 or later).");
+    }
     let mut last = 0;
-    let read = read_wing_routing(&console, timeout, &mut |done, total| {
+    let read = read_console_routing(console, timeout, &mut |done, total| {
         if done >= last + 8 || done == total {
             last = done;
             eprint!("\r  {done}/{total}");
@@ -281,11 +284,12 @@ pub fn wing_routing(
     })?;
     eprintln!();
     let matches = read.matches();
+    let out = read.output_name();
     let Some(path) = show else {
         for m in &matches {
             if m.strip != UsbStrip::NoStrip || m.source != "off" {
                 println!(
-                    "USB {:>2}  {:<20} {}",
+                    "{out} {:>2}  {:<36} {}",
                     m.usb,
                     m.source,
                     strip_text(&m.strip)
@@ -302,7 +306,7 @@ pub fn wing_routing(
         let old = route_text(r.old, r.channel);
         let Some(m) = &r.found else {
             println!(
-                "{track:<24} ch {:>3}  above the USB outputs: {old}",
+                "{track:<24} ch {:>3}  above the {out} outputs: {old}",
                 r.channel
             );
             continue;
@@ -312,7 +316,7 @@ pub fn wing_routing(
             Some(_) => old,
             None => format!("{old} (unchanged: {})", strip_text(&m.strip)),
         };
-        println!("{track:<24} USB {:>2}  {:<20} {new}", m.usb, m.source);
+        println!("{track:<24} {out} {:>2}  {:<36} {new}", m.usb, m.source);
     }
     let n = plan.change_count();
     if !save {

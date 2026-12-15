@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Console channel per track through the app controller (v0.7.1): set by
-//! hand or from a Wing routing read, saved with the show, used by the mix
+//! Console channel per track through the app controller (v0.7.1, v0.9):
+//! set by hand or from a Wing or X32 routing read, saved with the show, used by the mix
 //! grab, refused while recording; the routing preview and the show editor
-//! draw. The Wing side (queries, matching) is tested in `osmt-console`.
+//! draw. The console side (queries, matching) is tested in `osmt-console`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -17,7 +17,7 @@ use osmt_app::settings::Settings;
 use osmt_app::Controller;
 use osmt_console::{
     ChannelMix, ConsoleFader, ConsoleMixRead, ConsoleRoute, Mapping, MixPlan, StripInput,
-    WingRouting, WingSource,
+    WingRouting, WingSource, X32Routing,
 };
 use osmt_core::ShowConfig;
 use osmt_engine::{Device, FakeConfig, FakeSignal, FakeSpeed};
@@ -187,4 +187,27 @@ fn the_routing_preview_and_show_editor_draw() {
     assert!(app.routing_open());
     app.close_routing();
     assert!(!app.routing_open());
+}
+
+#[test]
+fn the_routing_preview_draws_an_x32_read() {
+    // Default X32 routing, but card outputs 1-8 carry Out 1-8 and Out 1 is
+    // strip 12's direct out.
+    let read = X32Routing {
+        inputs: vec![Some(0), Some(1), Some(2), Some(3)],
+        card: vec![Some(20), Some(1), Some(2), Some(3)],
+        strips: (1..=32).map(Some).collect(),
+        outputs: [(1, 26 + 11)].into_iter().collect(),
+        ..X32Routing::default()
+    };
+    let ctl = controller();
+    let plan = osmt_console::ConsoleRouting::from(read.clone()).plan(ctl.show());
+    assert_eq!(plan.rows[0].new, Some(Some(ConsoleRoute::Channel(12))));
+    let mut app = osmt_app::OsmtApp::new(ctl);
+    let ctx = eframe::egui::Context::default();
+    app.open_routing_preview(read);
+    for _ in 0..3 {
+        frame(&ctx, &mut app);
+    }
+    assert!(app.routing_open());
 }

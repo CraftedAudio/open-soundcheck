@@ -362,8 +362,31 @@ enum Command {
         #[arg(long, default_value_t = 1000)]
         timeout_ms: u64,
     },
-    /// Read which channel strip feeds each USB output of a Behringer Wing
+    /// Read which channel strip feeds each recorder output of a Behringer
+    /// Wing (USB) or X32/M32 (card; experimental, firmware 4.0+)
     /// (read-only), and with --show each track's console channel from it.
+    ConsoleRouting {
+        /// Console: x32 (also M32) or wing. Other consoles cannot report
+        /// their routing.
+        #[arg(long)]
+        kind: String,
+        /// Console IP address or host name, optionally with :port.
+        #[arg(long)]
+        address: String,
+        /// Show config (.osmt): print each track's console channel before
+        /// and after (the track on channel N is recorded from output N).
+        #[arg(long)]
+        show: Option<PathBuf>,
+        /// With --show: save the console channels in the show. Tracks whose
+        /// source is on several strips keep theirs.
+        #[arg(long, requires = "show")]
+        save: bool,
+        /// Wait for each reply this long, in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        timeout_ms: u64,
+    },
+    /// Same as `console-routing --kind wing`: read which channel strip
+    /// feeds each USB output of a Behringer Wing (read-only).
     WingRouting {
         /// Wing IP address or host name, optionally with :port.
         #[arg(long)]
@@ -624,13 +647,25 @@ fn main() -> Result<()> {
             }),
             Duration::from_millis(timeout_ms),
         ),
+        Command::ConsoleRouting {
+            kind,
+            address,
+            show,
+            save,
+            timeout_ms,
+        } => console::console_routing(
+            &console::target(&kind, &address, None)?,
+            show.as_deref(),
+            save,
+            Duration::from_millis(timeout_ms),
+        ),
         Command::WingRouting {
             address,
             show,
             save,
             timeout_ms,
-        } => console::wing_routing(
-            &address,
+        } => console::console_routing(
+            &console::target("wing", &address, None)?,
             show.as_deref(),
             save,
             Duration::from_millis(timeout_ms),

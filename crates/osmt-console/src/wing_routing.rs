@@ -29,10 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use osmt_core::{ConsoleKind, ConsoleRoute, ConsoleSettings, ShowConfig, TrackMode};
+use osmt_core::{ConsoleKind, ConsoleSettings, ShowConfig};
 
 use crate::osc::{bool_arg, string_arg, wing_number_arg, OscLink, WingQuery};
 use crate::read::resolve_address;
+use crate::routing::{RoutePlan, UsbMatch, UsbStrip};
 use crate::ConsoleError;
 
 /// USB outputs on a Wing.
@@ -109,30 +110,6 @@ pub struct WingRouting {
     /// The User Signals and Patches that were needed, by number: what each
     /// is set to.
     pub user: BTreeMap<u32, WingSource>,
-}
-
-/// Which strip a USB output comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UsbStrip {
-    /// This channel strip.
-    Strip(u32),
-    /// Several strips use the source: the user picks.
-    Ambiguous(Vec<u32>),
-    /// No channel strip uses the source (or the output is off).
-    NoStrip,
-    /// The Wing did not answer for this output.
-    Unknown,
-}
-
-/// One USB output's strip and the source that told.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsbMatch {
-    /// 1-based USB output.
-    pub usb: u32,
-    /// The source it carries, as the Wing shows it (`USR 3 → CH 7`…).
-    pub source: String,
-    /// Its strip.
-    pub strip: UsbStrip,
 }
 
 impl WingRouting {
@@ -417,117 +394,10 @@ fn read_routing(
     Ok(r)
 }
 
-/// One track in the routing preview.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RouteRow {
-    /// Track ID.
-    pub track_id: u32,
-    /// 1-based track number.
-    pub track_number: usize,
-    /// Track name.
-    pub track_name: String,
-    /// The track's channel: its USB output (a record track) or USB input
-    /// (a play track).
-    pub channel: u32,
-    /// What the Wing said about that USB output (`None`: the channel is
-    /// above the Wing's 48 USB outputs).
-    pub found: Option<UsbMatch>,
-    /// The track's console route now.
-    pub old: Option<ConsoleRoute>,
-    /// The route it gets (`None`: unchanged: ambiguous, no answer, or no
-    /// such USB output).
-    pub new: Option<Option<ConsoleRoute>>,
-}
-
-impl RouteRow {
-    /// Whether this row changes the track.
-    pub fn changes(&self) -> bool {
-        self.new.is_some_and(|n| n != self.old)
-    }
-}
-
-/// What a routing read changes in a show: each track's console channel.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RoutePlan {
-    /// One row per track, in track order.
-    pub rows: Vec<RouteRow>,
-}
-
-impl RoutePlan {
-    /// Works out each track's console channel (the show is not changed): a
-    /// record track on channel N takes the strip of USB output N in
-    /// `outputs`, a play track the strip that USB input N in `inputs` goes
-    /// to. A strip equal to the track's channel is stored as the default.
-    pub fn new(show: &ShowConfig, outputs: &[UsbMatch], inputs: &[UsbMatch]) -> Self {
-        let rows = show
-            .tracks()
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                let side = match t.mode {
-                    TrackMode::Record => outputs,
-                    TrackMode::Play => inputs,
-                };
-                let found = side.iter().find(|m| m.usb == t.channel).cloned();
-                let new = found.as_ref().and_then(|m| match &m.strip {
-                    UsbStrip::Strip(s) if *s == t.channel => Some(None),
-                    UsbStrip::Strip(s) => Some(Some(ConsoleRoute::Channel(*s))),
-                    UsbStrip::NoStrip => Some(Some(ConsoleRoute::None)),
-                    UsbStrip::Ambiguous(_) | UsbStrip::Unknown => None,
-                });
-                RouteRow {
-                    track_id: t.id,
-                    track_number: i + 1,
-                    track_name: t.name.clone(),
-                    channel: t.channel,
-                    found,
-                    old: t.console,
-                    new,
-                }
-            })
-            .collect();
-        RoutePlan { rows }
-    }
-
-    /// How many tracks change.
-    pub fn change_count(&self) -> usize {
-        self.rows.iter().filter(|r| r.changes()).count()
-    }
-
-    /// Applies the plan to `show` (the show it was made from), with
-    /// `picks` (track ID → strip) for ambiguous rows the user resolved.
-    /// Returns how many tracks changed. Tracks that no longer exist are
-    /// skipped.
-    pub fn apply(
-        &self,
-        show: &mut ShowConfig,
-        picks: &BTreeMap<u32, ConsoleRoute>,
-    ) -> Result<usize, osmt_core::CoreError> {
-        let mut n = 0;
-        for row in &self.rows {
-            let Some(t) = show.track(row.track_id) else {
-                continue;
-            };
-            let new = match picks.get(&row.track_id) {
-                Some(ConsoleRoute::Channel(s)) if *s == t.channel => None,
-                Some(p) => Some(*p),
-                None => match row.new {
-                    Some(r) => r,
-                    None => continue,
-                },
-            };
-            if t.console != new {
-                show.set_console_route(row.track_id, new)?;
-                n += 1;
-            }
-        }
-        Ok(n)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use osmt_core::{ConsoleRoute, TrackMode};
 
     fn src(g: &str, i: u32) -> Option<WingSource> {
         Some(WingSource::new(g, i))
@@ -639,36 +509,5 @@ mod tests {
             Some(Some(ConsoleRoute::Channel(39))),
             "play: USB in 2 goes to strip 39, not USB out 2's strip 2"
         );
-    }
-
-    #[test]
-    fn plan_sets_routes_and_keeps_unknowns() {
-        let mut show = ShowConfig::new("t", 5).unwrap();
-        let ids: Vec<u32> = show.tracks().iter().map(|t| t.id).collect();
-        show.set_console_route(ids[4], Some(ConsoleRoute::Channel(20)))
-            .unwrap();
-        let m = |usb, strip| UsbMatch {
-            usb,
-            source: String::new(),
-            strip,
-        };
-        let matches = vec![
-            m(1, UsbStrip::Strip(1)),
-            m(2, UsbStrip::Strip(12)),
-            m(3, UsbStrip::NoStrip),
-            m(4, UsbStrip::Ambiguous(vec![4, 9])),
-            m(5, UsbStrip::Unknown),
-        ];
-        let plan = RoutePlan::new(&show, &matches, &[]);
-        assert_eq!(plan.change_count(), 2);
-        assert_eq!(plan.rows[0].new, Some(None));
-        assert_eq!(plan.rows[3].new, None);
-        assert_eq!(plan.rows[4].new, None, "no answer keeps the route");
-        let mut picks = BTreeMap::new();
-        picks.insert(ids[3], ConsoleRoute::Channel(9));
-        let n = plan.apply(&mut show, &picks).unwrap();
-        assert_eq!(n, 3);
-        let ch: Vec<Option<u32>> = show.tracks().iter().map(|t| t.console_channel()).collect();
-        assert_eq!(ch, vec![Some(1), Some(12), None, Some(9), Some(20)]);
     }
 }
