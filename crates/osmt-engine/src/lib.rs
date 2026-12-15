@@ -113,7 +113,7 @@ pub use recovery::{disk_time_left, needs_recovery, recover, Recovery};
 pub use report::{latest_report, make_report, measure_wav, ReportEvent, Reporter};
 pub use section_mix::RAMP_SECONDS as SECTION_RAMP_SECONDS;
 pub use stereo::{MixBus, StereoOut, StereoStatus, StereoTarget, DEFAULT_STEREO_LATENCY_MS};
-pub use strip::StripProcessor;
+pub use strip::{strip_curve, StripProcessor};
 pub use strip_run::{StripMeters, StripReading};
 
 // Unit tests run the callback under assert_no_alloc; this makes any

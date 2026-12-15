@@ -35,6 +35,7 @@ mod section;
 mod setlist;
 mod share;
 mod stereo;
+mod strip;
 pub use console::ConsoleLink;
 pub use grab::GrabTarget;
 pub use midi::MidiLink;
@@ -196,6 +197,7 @@ pub struct Controller {
     pre_roll: preroll::PreRollCtl,
     midi: midi::MidiCtl,
     stereo: stereo::StereoCtl,
+    strips: strip::StripCtl,
     /// The gain schedule last sent to the player (FR-40).
     sent_schedule: Option<Option<osmt_core::GainSchedule>>,
 }
@@ -249,6 +251,13 @@ impl Controller {
         if let Some(r) = settings.sample_rate {
             show.sample_rate = r;
         }
+        // User strip presets live beside the settings (FR-48).
+        let strips = strip::StripCtl::new(
+            settings_path
+                .as_deref()
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_path_buf),
+        );
         Controller {
             settings,
             settings_path,
@@ -294,6 +303,7 @@ impl Controller {
             pre_roll: preroll::PreRollCtl::default(),
             midi: midi::MidiCtl::default(),
             stereo: stereo::StereoCtl::default(),
+            strips,
             sent_schedule: None,
         }
     }

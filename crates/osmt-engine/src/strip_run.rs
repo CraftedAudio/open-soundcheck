@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
-use osmt_core::StripKind;
 
 use crate::strip::StripProcessor;
 
@@ -92,10 +91,7 @@ impl Work {
 
     /// Rough cost per sample (ns), to share the work out.
     fn cost(&self) -> u64 {
-        match self.strip.kind() {
-            StripKind::Light => 100,
-            StripKind::SChannel => 500,
-        }
+        self.strip.kind().cost_ns()
     }
 }
 
@@ -281,6 +277,7 @@ impl Drop for StripPool {
 mod tests {
     use super::*;
     use osmt_core::strip_presets::factory_presets;
+    use osmt_core::StripKind;
 
     #[test]
     fn workers_change_nothing_and_every_strip_comes_back() {

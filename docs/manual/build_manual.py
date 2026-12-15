@@ -461,6 +461,19 @@ def content():
         "and stops after the last, into a dated folder, every night of a run.",
         "Windows (ASIO), macOS and Linux. Free and open source under the GNU GPL.",
     ])
+    h2(s, "New in version 0.9")
+    s += bullets([
+        "<b>Channel strips</b> for the stereo mix and bounces: each track can have a "
+        "<b>Light</b> strip (filters, four-band EQ, compressor and gate) or an "
+        "<b>S-Channel</b> strip (five modules in any order and a limiter), with "
+        "factory and user presets, copy and paste. The recording, the device outputs "
+        "and the console never hear them (chapter 12).",
+        "The stereo mix is now summed on its own thread, so strips never touch the "
+        "audio callbacks. Preflight adds a <b>Strips</b> check of their load "
+        "(chapter 7).",
+        "Files saved by 0.9 are still format version 2; version 0.8 opens them and "
+        "plays without the strips.",
+    ])
     h2(s, "New in version 0.8")
     s += bullets([
         "<b>Preflight</b>: one button checks the device, the armed tracks and their "
@@ -1044,6 +1057,10 @@ def content():
          "a missing one fails."],
         ["Stereo mix, MIDI, Ports", "When they are on: the stereo-mix device and MIDI "
          "input are connected, and the remote's and sharing's ports are open."],
+        ["Strips", "When a track's channel strip is on (chapter 12): the strips' "
+         "estimated load against the cores the stereo mix may use (half the "
+         "computer's, up to 8). Above 70 % is a warning: the stereo mix might drop "
+         "frames, never the recording."],
     ], [1.5 * inch, CONTENT_W - 1.5 * inch]))
     s.append(picture("preflight", "Preflight on the demo show: two warnings, a device "
                      "that is not ASIO and a backup copy on the same drive as the "
@@ -1511,6 +1528,58 @@ def content():
                "section mixes on. <b>Grab</b> in the Setlist window's Mix column fills "
                "that song's mix: recall the song's scene on the console first."))
 
+    h2(s, "Channel strips")
+    s.append(p("Each track can have a <b>channel strip</b> for the stereo mix: the "
+               "high-pass, EQ, compressor and gate you would use on a console, so the "
+               "headphone mix and the bounces you hand the band sound finished. The "
+               "button under a strip's mute, Ø and solo shows <b>Off</b>, "
+               "<b>Light</b> or <b>S-Ch</b>: click it to open the strip editor, or "
+               "right-click it to choose the type, copy, paste or reset."))
+    s.append(table([
+        ["Strip", "What it has", "Cost"],
+        ["Off", "Nothing: the track plays as it is. The default.", "None"],
+        ["Light", "High- and low-pass filters, a four-band EQ (shelves or bells at "
+         "the ends, two mid bells), a compressor/limiter and an expander/gate, with "
+         "routing switches: dynamics before or after the EQ, filters ahead of the "
+         "dynamics, the EQ in the side chain for de-essing.", "Small: about 250 "
+         "tracks per core"],
+        ["S-Channel", "Five modules in any order: <b>Pre</b> (filters with slope and "
+         "resonance, Thump, saturation), <b>Gate</b>, <b>De-esser</b> (two bands), "
+         "<b>EQ</b> (four bands) and <b>Compressor</b> (four types, side-chain EQ); "
+         "then input and output gain and a limiter.", "About five times Light: "
+         "40 to 75 tracks per core"],
+    ], [1.0 * inch, CONTENT_W - 2.4 * inch, 1.4 * inch]))
+    s += bullets([
+        "<b>Where it sounds</b>: only in the stereo mix and in bounces (chapter 14), "
+        "before the fader, pan, polarity and mute. Never on the device outputs, a "
+        "play track's send level, the recorded or printed files, DAW exports or the "
+        "console.",
+        "<b>The editor</b> shows the EQ curve, gain-reduction meters for each part and "
+        "the strip's input and output. The meters move while the stereo mix is on. "
+        "In an S-Channel strip, <b>drag a module</b> in the Order row onto another "
+        "place to change the order. Changes apply at once, also while recording: "
+        "they change the show, never the recording.",
+        "<b>Switching type</b>: Off keeps the settings, so switching back restores "
+        "them. Switching between Light and S-Channel asks first and starts from the "
+        "new type's defaults.",
+        "<b>Presets</b>: the factory presets for each type (vocals, drums, bass, "
+        "guitars, keys and more), and your own: type a name and <b>Save preset</b> "
+        "(the same name replaces it); rename or delete them under <i>User "
+        "presets</i>. User presets are kept with the app's settings, one file per "
+        "type, not in the show, so every show can use them.",
+        "<b>Copy</b>, <b>Paste</b> and <b>Reset</b> act on the selected tracks when "
+        "the track is selected, else on that track. Pasting over a strip of the "
+        "other type asks first.",
+        "One strip per track for the whole show: section mixes and a console grab "
+        "never change it. S-Channel strips delay their track by about 2 ms; the other "
+        "tracks in the stereo mix wait for it, and bounces line up exactly.",
+        "If the computer cannot keep up, the stereo mix drops frames, shown in the "
+        "Stereo mix window; the recording and the device outputs never notice. "
+        "Preflight's Strips check warns beforehand (chapter 7).",
+    ])
+    s.append(note("Phones and OSC have no strip controls: strips are set in the app. "
+                  "<i>osmt-cli bounce --no-strips</i> bounces without them."))
+
     # 13 ---------------------------------------------------------------
     chapter(s, 13, "Selecting and looping", "Working with songs")
     s.append(picture("selection", "A selection from the Ballad marker to the Closer "
@@ -1903,6 +1972,10 @@ Backup/2026-12-05 Riverside Hall/   the backup copy (Options → Backup), same l
         "(mono 32-bit float WAVs, with its own <i>Peaks</i> cache). The show refers to "
         "them by that relative path; <i>session.json</i> notes where the show was, so "
         "playback finds them.",
+        "A track's channel strip (0.9) is saved in the show with the mix, in plain "
+        "words such as <i>hpf_hz</i>. User strip presets are app settings: "
+        "<i>strip-presets-light.json</i> and <i>strip-presets-s-channel.json</i> next "
+        "to the app's <i>settings.json</i>.",
     ])
     h2(s, "Disk space per hour")
     s.append(table([
@@ -1992,7 +2065,8 @@ osmt-cli media-convert "Intro Stem.flac" --show MyTour.osmt --track 40 --at 0
         "<i>--sections</i> or <i>--range A-B</i>; <i>--format mp3</i> (default), "
         "<i>flac</i> or <i>wav</i>; <i>--bitrate</i> 128 to 320 (default 256); "
         "<i>--lufs -16</i> or <i>--no-normalize</i>; <i>--click</i> includes the "
-        "printed click. Files go into a new <i>Exports/Mix …</i> folder.",
+        "printed click; <i>--no-strips</i> leaves the channel strips out. Files go "
+        "into a new <i>Exports/Mix …</i> folder.",
         "<b>report</b>: writes a show report for any recording folder into "
         "<i>Reports/</i>, measuring older recordings' files first. <b>record</b> "
         "writes one by itself when it stops.",

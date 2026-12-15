@@ -346,3 +346,50 @@ fn listen_time_is_a_show_setting() {
     let back = ShowConfig::from_json(&serde_json::to_string(&s).unwrap()).unwrap();
     assert_eq!(back.preflight_listen_s(), 30);
 }
+
+#[test]
+fn strips_load_passed_warning_and_none() {
+    use crate::{Strip, StripKind};
+    let mut s = ShowConfig::new("Test", 64).unwrap();
+    // No strip, or only strips that are off: no check.
+    assert_eq!(check_strips(&s, 48_000, 2), None);
+    let mut off = Strip::new(StripKind::SChannel);
+    off.set_on(false);
+    s.set_strip(&[1, 2], Some(off)).unwrap();
+    assert_eq!(check_strips(&s, 48_000, 2), None);
+
+    // At 48 kHz a Light strip is 0.0048 cores, an S-Channel 0.024:
+    // 4 Light + 56 S-Channel = 1.3632 cores, 68 % of 2.
+    let ids: Vec<u32> = s.tracks().iter().map(|t| t.id).collect();
+    s.set_strip(&ids[..4], Some(Strip::new(StripKind::Light)))
+        .unwrap();
+    s.set_strip(&ids[4..60], Some(Strip::new(StripKind::SChannel)))
+        .unwrap();
+    let c = check_strips(&s, 48_000, 2).unwrap();
+    assert_eq!(c.kind, CheckKind::Strips);
+    assert_eq!(c.status, CheckStatus::Passed, "{}", c.reason);
+    assert!(
+        c.reason
+            .contains("60 strips (4 Light, 56 S-Channel) need about 1.36 of the 2 cores"),
+        "{}",
+        c.reason
+    );
+    assert!(c.reason.contains("(68 %)"), "{}", c.reason);
+    assert_eq!(c.details.len(), 60);
+    assert!(c.details[0].contains("Light"), "{:?}", c.details);
+    assert!(c.details[4].contains("S-Channel"), "{:?}", c.details);
+
+    // Above 70 % warns: 4 more S-Channel strips make 1.4592 cores, 73 %.
+    s.set_strip(&ids[60..], Some(Strip::new(StripKind::SChannel)))
+        .unwrap();
+    let c = check_strips(&s, 48_000, 2).unwrap();
+    assert_eq!(c.status, CheckStatus::Warning, "{}", c.reason);
+    assert!(c.reason.contains("(73 %)"), "{}", c.reason);
+    // The same strips on more cores, or at a lower rate (67 %), pass.
+    let passes = |rate, threads| check_strips(&s, rate, threads).unwrap().status;
+    assert_eq!(passes(48_000, 3), CheckStatus::Passed);
+    assert_eq!(passes(44_100, 2), CheckStatus::Passed);
+    assert_eq!(passes(96_000, 2), CheckStatus::Warning);
+    // 0 threads counts as 1.
+    assert_eq!(passes(48_000, 0), CheckStatus::Warning);
+}

@@ -202,3 +202,34 @@ fn the_preflight_window_draws_idle_running_and_done() {
     assert!(app.preflight_win.open);
     assert!(app.ctl.preflight_result().is_some());
 }
+
+/// FR-45, FR-48: the Strips check is there only while a strip is on, and
+/// passes for a few strips (the warning case is in `osmt-core`, with the
+/// core count given).
+#[test]
+fn the_strips_check_follows_the_strips() {
+    use osmt_core::StripKind;
+    let dir = TestDir::new("strips");
+    let mut ctl = controller();
+    ctl.new_folder(&dir.0.join("rec")).unwrap();
+    let strips = |ctl: &mut Controller| {
+        ctl.preflight().unwrap();
+        assert!(ctl.wait_preflight(WAIT));
+        let (r, report) = ctl.preflight_result().cloned().unwrap();
+        let html = std::fs::read_to_string(report.unwrap()).unwrap();
+        let c = r.checks.into_iter().find(|c| c.kind == CheckKind::Strips);
+        assert_eq!(c.is_some(), html.contains("Strips"));
+        c
+    };
+    assert_eq!(strips(&mut ctl), None);
+    ctl.set_strip_kind(&[1, 2], Some(StripKind::Light)).unwrap();
+    ctl.set_strip_kind(&[3], Some(StripKind::SChannel)).unwrap();
+    ctl.set_strip_kind(&[4], Some(StripKind::SChannel)).unwrap();
+    ctl.set_strip_kind(&[4], None).unwrap();
+    let c = strips(&mut ctl).expect("a Strips check");
+    assert_eq!(c.status, CheckStatus::Passed, "{c:?}");
+    assert!(
+        c.reason.contains("3 strips (2 Light, 1 S-Channel)"),
+        "{c:?}"
+    );
+}

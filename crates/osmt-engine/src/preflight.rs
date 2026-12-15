@@ -26,8 +26,8 @@ use chrono::Local;
 use crossbeam_channel::{unbounded, Receiver};
 use osmt_core::preflight::{
     bytes_per_second, check_device, check_drive, check_media, check_memory, check_power,
-    check_signal, check_tracks, is_network_fs, planned_show_s, track_levels, WRITE_TEST_FACTOR,
-    WRITE_TEST_SECONDS,
+    check_signal, check_strips, check_tracks, is_network_fs, planned_show_s, track_levels,
+    WRITE_TEST_FACTOR, WRITE_TEST_SECONDS,
 };
 use osmt_core::{
     preflight_file_name, preflight_html, Check, CheckKind, DeviceFacts, DriveFacts, DriveRole,
@@ -253,6 +253,12 @@ pub fn run_preflight(
     // ---- media and the front end's checks
     let show_folder = show_path.as_deref().and_then(Path::parent);
     if let Some(c) = check_media(&show, show_folder, outputs, &|p| p.is_file()) {
+        checks.push(c);
+    }
+    // The stereo mix runs at the device's rate; without a device, the
+    // show's.
+    let rate = device.as_ref().map_or(show.sample_rate, |d| d.sample_rate);
+    if let Some(c) = check_strips(&show, rate, crate::strip_run::strip_threads()) {
         checks.push(c);
     }
     if let Some(extra) = extra {

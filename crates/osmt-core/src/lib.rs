@@ -44,6 +44,7 @@ mod show;
 pub mod stats;
 pub mod strip;
 pub mod strip_presets;
+pub mod user_presets;
 
 pub use automark::{AutoEvent, AutoMarker, AutoMarkerSettings, AutoState};
 pub use bounce::{BounceFormat, BounceItem, BounceRange, BounceSettings, BounceTags};
@@ -64,8 +65,8 @@ pub use mix::{
     StereoMix, TrackGains, TrackMix, MAX_MIX_DB, MAX_SEND_DB, MIN_SEND_DB, MIX_OFF_DB,
 };
 pub use preflight::{
-    preflight_file_name, preflight_html, Check, CheckKind, CheckStatus, DeviceFacts, DriveFacts,
-    DriveRole, PreflightResult, TrackLevel,
+    check_strips, preflight_file_name, preflight_html, Check, CheckKind, CheckStatus, DeviceFacts,
+    DriveFacts, DriveRole, PreflightResult, TrackLevel,
 };
 pub use report::{report_file_name, report_html, ReportInput, ReportRun};
 pub use schedule::{
@@ -87,6 +88,7 @@ pub use show::{
 };
 pub use stats::{FileStats, LevelStats};
 pub use strip::{LightStrip, SChannelStrip, Strip, StripKind};
+pub use user_presets::{PresetError, UserPreset, UserPresets};
 
 /// The short name used for binaries, the config directory and file prefixes.
 pub const SHORT_NAME: &str = "osmt";

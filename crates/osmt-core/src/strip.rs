@@ -48,6 +48,15 @@ impl StripKind {
         }
     }
 
+    /// A rough cost per mono sample in nanoseconds, on the high side
+    /// (FR-48: Light about 80 ns, S-Channel 270 to 560 ns).
+    pub fn cost_ns(self) -> u64 {
+        match self {
+            StripKind::Light => 100,
+            StripKind::SChannel => 500,
+        }
+    }
+
     /// The name shown to people.
     pub fn label(self) -> &'static str {
         match self {
@@ -92,6 +101,13 @@ impl Strip {
             Strip::Light(s) => s.on = on,
             Strip::SChannel(s) => s.on = on,
         }
+    }
+
+    /// A rough cost per mono sample in nanoseconds, on the high side
+    /// (FR-48: Light about 80 ns, S-Channel 270 to 560 ns): to share the
+    /// work out over threads and for Preflight's Strips check (FR-45).
+    pub fn cost_ns(&self) -> u64 {
+        self.kind().cost_ns()
     }
 
     /// Clamps and rounds every value.

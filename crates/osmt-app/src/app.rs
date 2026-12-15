@@ -35,6 +35,7 @@ mod routing_window;
 mod schedule_ui;
 pub mod setlist_window;
 pub mod stereo_window;
+mod strip_editor;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -179,6 +180,8 @@ pub struct OsmtApp {
     bounce: bounce_window::BounceWindow,
     /// The Big clock window (FR-47).
     clock: clock_window::ClockWindow,
+    /// The channel strip editor (FR-48).
+    strip_editor: strip_editor::StripEditor,
 }
 
 impl OsmtApp {
@@ -228,6 +231,7 @@ impl OsmtApp {
             routing: routing_window::RoutingWindow::default(),
             bounce: bounce_window::BounceWindow::default(),
             clock: clock_window::ClockWindow::default(),
+            strip_editor: strip_editor::StripEditor::default(),
         }
     }
 
@@ -281,6 +285,7 @@ impl OsmtApp {
         self.auto_markers_window(&ctx);
         self.console_windows(&ctx);
         self.grab_window(&ctx);
+        self.strip_editor_window(&ctx);
         self.routing_window(&ctx);
         self.bounce_windows(&ctx);
         self.setlist_window(&ctx);
@@ -393,6 +398,16 @@ impl OsmtApp {
         if pressed(Key::C) {
             self.toggle_click();
         }
+    }
+
+    /// Opens the strip editor on a track (FR-48).
+    pub fn open_strip_editor(&mut self, track_id: u32) {
+        self.strip_editor.open(track_id);
+    }
+
+    /// The track the strip editor is open on.
+    pub fn strip_editor_track(&self) -> Option<u32> {
+        self.strip_editor.track()
     }
 
     /// Opens the export dialog for the time selection (FR-16).

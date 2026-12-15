@@ -84,6 +84,8 @@ pub enum CheckKind {
     Media,
     /// The stereo-mix device (when on).
     StereoDevice,
+    /// The channel strips' load (when any is on, FR-48).
+    Strips,
     /// The MIDI input port (when on).
     Midi,
     /// The remote and share ports (when on).
@@ -104,6 +106,7 @@ impl CheckKind {
             CheckKind::Console => "Console",
             CheckKind::Media => "Play-track media",
             CheckKind::StereoDevice => "Stereo-mix device",
+            CheckKind::Strips => "Strips",
             CheckKind::Midi => "MIDI input",
             CheckKind::Ports => "Remote ports",
         }
@@ -699,6 +702,56 @@ pub fn check_power(awake: Result<(), String>, on_battery: Option<bool>) -> Check
             },
         ),
     }
+}
+
+/// Share of the strip threads above which the Strips check warns.
+pub const STRIP_LOAD_WARN: f64 = 0.7;
+
+/// The Strips check (FR-45, FR-48): the estimated load of every strip
+/// that is on ([`crate::Strip::cost_ns`] per sample at `sample_rate`), in
+/// cores, against the `threads` the stereo mix may use for strips: a
+/// warning above [`STRIP_LOAD_WARN`] of them. `None` when no strip is on.
+pub fn check_strips(show: &ShowConfig, sample_rate: u32, threads: usize) -> Option<Check> {
+    let mut light = 0;
+    let mut s_channel = 0;
+    let mut ns = 0u64;
+    let mut details = Vec::new();
+    for (i, t) in show.tracks().iter().enumerate() {
+        let Some(s) = t.mix.running_strip() else {
+            continue;
+        };
+        match s.kind() {
+            crate::StripKind::Light => light += 1,
+            crate::StripKind::SChannel => s_channel += 1,
+        }
+        ns += s.cost_ns();
+        details.push(format!(
+            "{}: {}",
+            track_label(i + 1, &t.name),
+            s.kind().label()
+        ));
+    }
+    if light + s_channel == 0 {
+        return None;
+    }
+    let cores = ns as f64 * f64::from(sample_rate) / 1e9;
+    let threads = threads.max(1);
+    let share = cores / threads as f64;
+    let what = format!(
+        "{} ({light} Light, {s_channel} S-Channel) need about {cores:.2} of the {} the stereo mix may use ({:.0} %)",
+        count(light + s_channel, "strip", "strips"),
+        count(threads, "core", "cores"),
+        share * 100.0
+    );
+    Some(if share > STRIP_LOAD_WARN {
+        Check::warning(
+            CheckKind::Strips,
+            format!("{what}: the stereo mix may drop frames. Switch some S-Channel strips to Light or Off."),
+        )
+    } else {
+        Check::passed(CheckKind::Strips, format!("{what}."))
+    }
+    .with_details(details))
 }
 
 /// The console check (FR-45): `read` is the console's channel names

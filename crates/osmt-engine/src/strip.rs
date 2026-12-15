@@ -164,6 +164,40 @@ impl StripProcessor {
     }
 }
 
+/// A strip's filter and EQ curve (FR-48) in dB at each of `freqs` (Hz),
+/// at `sample_rate`: what the strip editor draws. Light: its filters and
+/// EQ (flat while the EQ is out); S-Channel: Pre's filters and Thump and
+/// the EQ module, each while it is on. The strip's `on` is not looked at.
+/// Allocates: for the app, never an audio callback.
+pub fn strip_curve(strip: &Strip, sample_rate: u32, freqs: &[f64]) -> Vec<f32> {
+    let rate = f64::from(sample_rate);
+    match strip {
+        Strip::Light(s) if !s.eq_on => vec![0.0; freqs.len()],
+        Strip::Light(s) => {
+            let mut c = console::ChannelStrip::new(sample_rate as f32);
+            c.analog = false;
+            c.set_eq(&light_settings(s).0);
+            freqs.iter().map(|&f| c.response_db(f as f32)).collect()
+        }
+        Strip::SChannel(s) => {
+            let set = s_channel_settings(s);
+            freqs
+                .iter()
+                .map(|&f| {
+                    let mut m = 1.0;
+                    if s.pre.on {
+                        m *= session::pre_magnitude(&set.pre[0], f, rate);
+                    }
+                    if s.eq.on {
+                        m *= session::eq_magnitude(&set.eq[0], f, rate);
+                    }
+                    (20.0 * m.max(1e-6).log10()) as f32
+                })
+                .collect()
+        }
+    }
+}
+
 fn light_settings(s: &LightStrip) -> (console::EqSettings, console::DynSettings, console::Routing) {
     let eq = console::EqSettings {
         hpf: s.hpf_hz.map(|f| f as f32),
@@ -401,6 +435,53 @@ mod tests {
         let mut s = SChannelStrip::default();
         edit(&mut s);
         Strip::SChannel(Box::new(s))
+    }
+
+    #[test]
+    fn curves_follow_the_settings_and_the_sound() {
+        let freqs = [50.0, 100.0, 1000.0, 2500.0, 10_000.0];
+        for kind in [StripKind::Light, StripKind::SChannel] {
+            let flat = strip_curve(&Strip::new(kind), 48_000, &freqs);
+            assert!(flat.iter().all(|d| d.abs() < 0.01), "{kind:?} {flat:?}");
+        }
+        // A Light mid band at 2.5 kHz, +6 dB: a boost there, as the strip
+        // plays it.
+        let mut boost = light(|l| l.hmf.gain_db = 6.0);
+        let c = strip_curve(&boost, 48_000, &freqs);
+        assert!(c[3] > 4.5, "{c:?}");
+        assert!(c[0].abs() < 0.3, "{c:?}");
+        assert!((c[3] - gain_at(&boost, 2500.0, 0.01)).abs() < 0.5);
+        // The EQ out: flat.
+        if let Strip::Light(l) = &mut boost {
+            l.eq_on = false;
+        }
+        assert!(strip_curve(&boost, 48_000, &freqs)
+            .iter()
+            .all(|d| *d == 0.0));
+        // A high-pass at 100 Hz cuts 50 Hz.
+        let hp = light(|l| l.hpf_hz = Some(100.0));
+        assert!(strip_curve(&hp, 48_000, &freqs)[0] < -10.0);
+
+        // S-Channel: the EQ module and Pre count only while on.
+        let mut s = s_channel(|s| {
+            s.eq.mid.on = true;
+            s.eq.mid.gain_db = -6.0;
+            s.eq.mid.freq_hz = 1000.0;
+            s.pre.hp.on = true;
+            s.pre.hp.freq_hz = 100.0;
+        });
+        let c = strip_curve(&s, 48_000, &freqs);
+        assert!(c.iter().all(|d| d.abs() < 0.01), "{c:?}");
+        if let Strip::SChannel(x) = &mut s {
+            x.eq.on = true;
+        }
+        let c = strip_curve(&s, 48_000, &freqs);
+        assert!((c[2] + 6.0).abs() < 0.5, "{c:?}");
+        assert!(c[0].abs() < 0.3, "{c:?}");
+        if let Strip::SChannel(x) = &mut s {
+            x.pre.on = true;
+        }
+        assert!(strip_curve(&s, 48_000, &freqs)[0] < -3.0);
     }
 
     #[test]

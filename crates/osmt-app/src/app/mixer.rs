@@ -26,6 +26,7 @@ const MUTE_ON: Color32 = Color32::from_rgb(200, 140, 30);
 const SOLO_ON: Color32 = Color32::from_rgb(40, 150, 60);
 const INVERT_ON: Color32 = Color32::from_rgb(150, 70, 200);
 const SEND_SET: Color32 = Color32::from_rgb(230, 170, 40);
+const STRIP_ON: Color32 = Color32::from_rgb(60, 110, 170);
 
 /// Fader travel (0 = bottom, 1 = top) against dB, console-like: half the
 /// travel covers the top 20 dB, so the region around 0 dB is fine.
@@ -129,8 +130,8 @@ impl OsmtApp {
             })
             .collect();
         let master_w = STRIP_W + 30.0;
-        // Everything on a strip but the fader takes about 250 points.
-        let fader_h = (ui.available_height() - 270.0).clamp(*FADER_H.start(), *FADER_H.end());
+        // Everything on a strip but the fader takes about 275 points.
+        let fader_h = (ui.available_height() - 295.0).clamp(*FADER_H.start(), *FADER_H.end());
         ui.horizontal_top(|ui| {
             let w = (ui.available_width() - master_w - 12.0).max(STRIP_W);
             ui.allocate_ui(vec2(w, ui.available_height()), |ui| {
@@ -324,6 +325,10 @@ impl OsmtApp {
                     }
                 });
 
+                // Channel strip (FR-48): opens the editor; right-click
+                // for the type, copy, paste and reset.
+                self.strip_button(ui, t, &targets);
+
                 // Fader and post-fader meter.
                 let meter = if available && !t.mix.mute {
                     self.ctl
@@ -372,6 +377,41 @@ impl OsmtApp {
                     self.apply_fader(Some(FaderEdit::To(db)), t, &targets);
                 }
             });
+        });
+    }
+
+    /// A track's strip button (FR-48): its strip type, lit while on.
+    fn strip_button(&mut self, ui: &mut Ui, t: &Track, targets: &[u32]) {
+        let kind = self.ctl.strip_choice(t.id);
+        let stored = self.ctl.track_strip(t.id).is_some();
+        let text = super::strip_editor::strip_button_text(kind, stored);
+        let editing = self.strip_editor.track() == Some(t.id);
+        let r = ui
+            .add_sized(
+                vec2(STRIP_W - 10.0, 18.0),
+                Button::new(RichText::new(text).small().strong())
+                    .selected(editing)
+                    .fill(if kind.is_some() {
+                        STRIP_ON
+                    } else {
+                        ui.visuals().widgets.inactive.weak_bg_fill
+                    }),
+            )
+            .on_hover_text(match kind {
+                Some(k) => format!("{} strip in the stereo mix and bounces: click to edit, right-click for the type, copy, paste and reset", k.label()),
+                None if stored => "Strip Off, its settings kept: click to edit, right-click for the type, copy, paste and reset".to_owned(),
+                None => "No strip: click to open the strip editor, right-click for the type".to_owned(),
+            });
+        if r.clicked() {
+            self.strip_editor.open(t.id);
+        }
+        let id = t.id;
+        r.context_menu(|ui| {
+            self.strip_actions(ui, id, targets);
+            if ui.button("Edit…").clicked() {
+                self.strip_editor.open(id);
+                ui.close();
+            }
         });
     }
 
