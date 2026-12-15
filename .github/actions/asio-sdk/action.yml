@@ -23,6 +23,16 @@ runs:
           choco install llvm -y --no-progress
         }
         if (-not (Test-Path "$llvm\libclang.dll")) { throw "libclang.dll not found" }
+        # The MSVC STL of Visual Studio 18 (14.5x) refuses Clang older than 22
+        # (STL1000), and ASIO SDK 2.3.5's asio.h includes <cstdint>, so bindgen's
+        # libclang must be new enough. Upgrade the runner's LLVM if it is older.
+        $ver = (& "$llvm\clang.exe" --version | Select-Object -First 1)
+        Write-Host "LLVM: $ver"
+        if ($ver -match 'clang version (\d+)\.' -and [int]$Matches[1] -lt 22) {
+          choco upgrade llvm -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "LLVM upgrade failed" }
+          Write-Host "LLVM now: $(& "$llvm\clang.exe" --version | Select-Object -First 1)"
+        }
         "LIBCLANG_PATH=$llvm" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
     - name: Steinberg ASIO SDK
@@ -53,6 +63,8 @@ runs:
         # bindgen splits its extra args shell-style and eats backslashes.
         $inc = "-I" + ($sdk -replace '\\', '/')
         "CXXFLAGS=$inc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-        "BINDGEN_EXTRA_CLANG_ARGS=$inc" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+        # bindgen only parses headers; if the STL ever runs ahead of the
+        # runner's LLVM again, let it parse rather than stop on STL1000.
+        "BINDGEN_EXTRA_CLANG_ARGS=$inc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
         "dir=$sdk" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "zip=$dest\asiosdk.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
